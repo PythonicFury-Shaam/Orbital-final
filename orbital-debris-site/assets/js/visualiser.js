@@ -1,470 +1,601 @@
 import {
-  DEG,
   EARTH_RADIUS_KM,
-  computePopulationStats,
-  eciToGeodetic,
-  formatCatalogTimestamp,
-  formatKm,
   loadFullCatalogue,
-  orbitalPeriodSeconds,
   propagateObject,
   stateToElements,
-  vectorMagnitude
+  orbitalPeriodSeconds,
+  vectorMagnitude,
+  formatCatalogTimestamp
 } from './orbital-core.js';
-import { createOrbitalScene } from './orbital-scene.js';
+import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 
-const $ = (id) => document.getElementById(id);
-const canvas = $('visualiserCanvas');
+const CATEGORY_DEFS = [
+  { key: 'Starlink', label: 'Starlink', color: '#38d9f5', test: (o) => o.constellation === 'Starlink' },
+  { key: 'OneWeb', label: 'OneWeb', color: '#60a5fa', test: (o) => o.constellation === 'OneWeb' },
+  { key: 'GPS', label: 'GPS', color: '#34d399', test: (o) => o.constellation === 'GPS' },
+  { key: 'Galileo', label: 'Galileo', color: '#2dd4bf', test: (o) => o.constellation === 'Galileo' },
+  { key: 'GLONASS', label: 'GLONASS', color: '#4ade80', test: (o) => o.constellation === 'GLONASS' },
+  { key: 'BeiDou', label: 'BeiDou', color: '#10b981', test: (o) => o.constellation === 'BeiDou' },
+  { key: 'Debris', label: 'Debris', color: '#fb7185', test: (o) => o.objectType === 'DEBRIS' },
+  { key: 'RocketBody', label: 'Rocket Bodies', color: '#f59e0b', test: (o) => o.objectType === 'ROCKET BODY' },
+  { key: 'Stations', label: 'Space Stations', color: '#fde68a', test: (o) => o.constellation === 'Space Stations' },
+  { key: 'Defunct', label: 'Defunct', color: '#c084fc', test: (o) => o.status === 'Defunct' && o.objectType === 'PAYLOAD' },
+  { key: 'Other', label: 'Other Payloads', color: '#93c5fd', test: (o) => !isSpecificCategory(o) }
+];
 
-let orbitalScene = null;
-try {
-  orbitalScene = createOrbitalScene(canvas);
-  orbitalScene.addLayer('LEO', 2000, 0x54bfd7, false);
-  orbitalScene.addLayer('MEO', 20200, 0x6a8cb3, false);
-  orbitalScene.addLayer('GEO', 35786, 0xe7a35f, false);
-} catch (error) {
-  console.error('Unable to initialise Visualiser WebGL scene:', error);
-  $('dataBadge').classList.add('demo');
-  $('dataStatus').textContent = '3D VIEW UNAVAILABLE — WEBGL FAILED TO INITIALISE';
+function isSpecificCategory(o) {
+  return o.constellation === 'Starlink' ||
+    o.constellation === 'OneWeb' ||
+    o.constellation === 'GPS' ||
+    o.constellation === 'Galileo' ||
+    o.constellation === 'GLONASS' ||
+    o.constellation === 'BeiDou' ||
+    o.constellation === 'Space Stations' ||
+    o.objectType === 'DEBRIS' ||
+    o.objectType === 'ROCKET BODY' ||
+    (o.status === 'Defunct' && o.objectType === 'PAYLOAD');
 }
 
-let allObjects = [];
-let filteredObjects = [];
-let selectedObject = null;
-let lastSelectedState = null;
-let catalogMeta = null;
-let baseTime = new Date();
-let timeOffsetMinutes = 0;
-let playing = true;
-const MAX_LIST_ITEMS = 120;
-
-$('menuBtn').addEventListener('click', () => {
-  const nav = document.querySelector('.module-topbar nav');
-  const open = nav.classList.toggle('open');
-  $('menuBtn').setAttribute('aria-expanded', String(open));
-});
-document.querySelectorAll('.module-topbar nav a').forEach((link) => {
-  link.addEventListener('click', () => {
-    document.querySelector('.module-topbar nav').classList.remove('open');
-    $('menuBtn').setAttribute('aria-expanded', 'false');
-  });
-});
-
-function currentSimDate() {
-  return new Date(baseTime.getTime() + timeOffsetMinutes * 60000);
+function getCategoryKey(o) {
+  if (o.objectType === 'DEBRIS') return 'Debris';
+  if (o.objectType === 'ROCKET BODY') return 'RocketBody';
+  if (o.constellation === 'Starlink') return 'Starlink';
+  if (o.constellation === 'OneWeb') return 'OneWeb';
+  if (o.constellation === 'GPS') return 'GPS';
+  if (o.constellation === 'Galileo') return 'Galileo';
+  if (o.constellation === 'GLONASS') return 'GLONASS';
+  if (o.constellation === 'BeiDou') return 'BeiDou';
+  if (o.constellation === 'Space Stations') return 'Stations';
+  if (o.status === 'Defunct' && o.objectType === 'PAYLOAD') return 'Defunct';
+  return 'Other';
 }
 
-function populateSelectWithCounts(select, countsObj, labelAll = 'All') {
-  const current = select.value || 'ALL';
-  select.replaceChildren();
-  const allOpt = document.createElement('option');
-  allOpt.value = 'ALL';
-  const total = Object.values(countsObj).reduce((acc, v) => acc + v, 0);
-  allOpt.textContent = `${labelAll} (${total.toLocaleString()})`;
-  select.append(allOpt);
+function makeSpacecraftSvg(type, constellation) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 220 120');
+  const el = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
 
-  Object.entries(countsObj)
-    .sort((a, b) => b[1] - a[1])
-    .forEach(([name, count]) => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = `${name} (${count.toLocaleString()})`;
-      select.append(opt);
-    });
-
-  if (current !== 'ALL' && Object.prototype.hasOwnProperty.call(countsObj, current)) {
-    select.value = current;
+  if (type === 'ROCKET BODY') {
+    svg.append(
+      el('rect', { x: 58, y: 46, width: 92, height: 28, rx: 6, fill: '#cbd5e1', stroke: '#f59e0b', 'stroke-width': 2 }),
+      el('rect', { x: 112, y: 46, width: 14, height: 28, fill: '#f59e0b', opacity: 0.85 }),
+      el('polygon', { points: '150,48 172,56 172,64 150,72', fill: '#64748b' }),
+      el('polygon', { points: '58,48 40,42 40,78 58,72', fill: '#475569' }),
+      el('line', { x1: 68, y1: 54, x2: 108, y2: 54, stroke: '#f8fafc', 'stroke-width': 1.5, opacity: 0.6 })
+    );
+  } else if (type === 'DEBRIS') {
+    svg.append(
+      el('polygon', { points: '88,36 128,28 148,58 124,90 82,82 72,54', fill: '#475569', stroke: '#fb7185', 'stroke-width': 2 }),
+      el('polygon', { points: '88,36 112,56 82,82 72,54', fill: '#64748b', opacity: 0.8 }),
+      el('polygon', { points: '112,56 128,28 148,58', fill: '#94a3b8', opacity: 0.7 })
+    );
+  } else if (constellation === 'Space Stations') {
+    svg.append(
+      el('rect', { x: 40, y: 57, width: 140, height: 6, rx: 2, fill: '#cbd5e1' }),
+      el('rect', { x: 96, y: 46, width: 28, height: 28, rx: 5, fill: '#e2e8f0', stroke: '#fde68a', 'stroke-width': 1.8 }),
+      el('rect', { x: 48, y: 18, width: 18, height: 34, fill: '#1e3a5f', stroke: '#38d9f5', 'stroke-width': 1.4 }),
+      el('rect', { x: 48, y: 68, width: 18, height: 34, fill: '#1e3a5f', stroke: '#38d9f5', 'stroke-width': 1.4 }),
+      el('rect', { x: 154, y: 18, width: 18, height: 34, fill: '#1e3a5f', stroke: '#38d9f5', 'stroke-width': 1.4 }),
+      el('rect', { x: 154, y: 68, width: 18, height: 34, fill: '#1e3a5f', stroke: '#38d9f5', 'stroke-width': 1.4 })
+    );
   } else {
-    select.value = 'ALL';
+    svg.append(
+      el('g', { transform: 'rotate(-16 110 60)' }, []),
+    );
+    const g = svg.firstChild;
+    g.append(
+      el('rect', { x: 24, y: 42, width: 62, height: 36, rx: 2, fill: '#133b63', stroke: '#60a5fa', 'stroke-width': 1.6 }),
+      el('line', { x1: 44, y1: 42, x2: 44, y2: 78, stroke: '#38d9f5', 'stroke-width': 0.9, opacity: 0.7 }),
+      el('line', { x1: 65, y1: 42, x2: 65, y2: 78, stroke: '#38d9f5', 'stroke-width': 0.9, opacity: 0.7 }),
+      el('line', { x1: 24, y1: 60, x2: 86, y2: 60, stroke: '#38d9f5', 'stroke-width': 0.9, opacity: 0.7 }),
+      el('rect', { x: 134, y: 42, width: 62, height: 36, rx: 2, fill: '#133b63', stroke: '#60a5fa', 'stroke-width': 1.6 }),
+      el('line', { x1: 154, y1: 42, x2: 154, y2: 78, stroke: '#38d9f5', 'stroke-width': 0.9, opacity: 0.7 }),
+      el('line', { x1: 175, y1: 42, x2: 175, y2: 78, stroke: '#38d9f5', 'stroke-width': 0.9, opacity: 0.7 }),
+      el('line', { x1: 134, y1: 60, x2: 196, y2: 60, stroke: '#38d9f5', 'stroke-width': 0.9, opacity: 0.7 }),
+      el('rect', { x: 86, y: 57, width: 48, height: 6, fill: '#94a3b8' }),
+      el('rect', { x: 94, y: 41, width: 32, height: 38, rx: 6, fill: '#cbd5e1', stroke: '#38d9f5', 'stroke-width': 1.8 }),
+      el('circle', { cx: 110, cy: 52, r: 5, fill: '#0f172a', stroke: '#94a3b8', 'stroke-width': 1.4 }),
+      el('path', { d: 'M102 79 L118 79 L114 91 L106 91 Z', fill: '#64748b' })
+    );
+  }
+  return svg;
+}
+
+function drawAxesGizmo(svgEl, rotX, rotY) {
+  if (!svgEl) return;
+  const cosX = Math.cos(rotX);
+  const sinX = Math.sin(rotX);
+  const cosY = Math.cos(rotY);
+  const sinY = Math.sin(rotY);
+  const proj = (x, y, z) => {
+    const x1 = x * cosY + z * sinY;
+    const z1 = -x * sinY + z * cosY;
+    const y2 = y * cosX - z1 * sinX;
+    return { x: x1 * 29, y: -y2 * 29, z: z1 * cosX + y * sinX };
+  };
+  const axes = [
+    { label: 'X', v: proj(1, 0, 0), color: '#f87171' },
+    { label: 'Y', v: proj(0, 1, 0), color: '#4ade80' },
+    { label: 'Z', v: proj(0, 0, 1), color: '#60a5fa' }
+  ].sort((a, b) => a.v.z - b.v.z);
+
+  const ns = 'http://www.w3.org/2000/svg';
+  svgEl.replaceChildren();
+  for (const a of axes) {
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', '0');
+    line.setAttribute('y1', '0');
+    line.setAttribute('x2', a.v.x.toFixed(1));
+    line.setAttribute('y2', a.v.y.toFixed(1));
+    line.setAttribute('stroke', a.color);
+    line.setAttribute('stroke-width', '2.5');
+    line.setAttribute('stroke-linecap', 'round');
+
+    const tip = document.createElementNS(ns, 'circle');
+    tip.setAttribute('cx', a.v.x.toFixed(1));
+    tip.setAttribute('cy', a.v.y.toFixed(1));
+    tip.setAttribute('r', '2.8');
+    tip.setAttribute('fill', a.color);
+
+    const text = document.createElementNS(ns, 'text');
+    text.setAttribute('x', (a.v.x * 1.32).toFixed(1));
+    text.setAttribute('y', (a.v.y * 1.32 + 4).toFixed(1));
+    text.setAttribute('fill', a.color);
+    text.setAttribute('font-size', '11');
+    text.setAttribute('font-family', 'JetBrains Mono, monospace');
+    text.setAttribute('font-weight', '600');
+    text.setAttribute('text-anchor', 'middle');
+    text.textContent = a.label;
+
+    svgEl.append(line, tip, text);
   }
 }
 
-function updateSummaryStats(stats) {
-  $('statTotal').textContent = stats.total.toLocaleString();
-  $('statPayloads').textContent = (stats.byType.PAYLOAD || 0).toLocaleString();
-  $('statStarlink').textContent = (stats.byConstellation.Starlink || 0).toLocaleString();
-  $('statRockets').textContent = (stats.byType['ROCKET BODY'] || 0).toLocaleString();
-  $('statDebris').textContent = (stats.byType.DEBRIS || 0).toLocaleString();
-  $('statUpdated').textContent = catalogMeta?.sourceUpdatedAt
-    ? catalogMeta.sourceUpdatedAt.toISOString().slice(5, 16).replace('T', ' ') + 'Z'
-    : '—';
+function formatUtcClock(date) {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-function renderFilterChips() {
-  const container = $('activeFilterSummary');
-  container.replaceChildren();
-  const addChip = (label, value) => {
-    const span = document.createElement('span');
-    span.className = 'count-chip';
-    span.append(document.createTextNode(`${label}: `));
-    const strong = document.createElement('strong');
-    strong.textContent = value;
-    span.append(strong);
-    container.append(span);
-  };
-  const cStats = computePopulationStats(filteredObjects);
-  addChip('MATCH', filteredObjects.length.toLocaleString());
-  if (cStats.byType.PAYLOAD) addChip('PAY', cStats.byType.PAYLOAD.toLocaleString());
-  if (cStats.byType['ROCKET BODY']) addChip('R/B', cStats.byType['ROCKET BODY'].toLocaleString());
-  if (cStats.byType.DEBRIS) addChip('DEB', cStats.byType.DEBRIS.toLocaleString());
+const el = (id) => document.getElementById(id);
+const canvas = el('orbitalCanvas');
+const sceneApi = createOrbitalScene(canvas);
+
+// Mobile nav toggle
+el('menuBtn')?.addEventListener('click', () => {
+  const nav = el('crNav');
+  const open = nav.classList.toggle('open');
+  el('menuBtn').setAttribute('aria-expanded', String(open));
+});
+
+// Add LEO / MEO / GEO reference shells
+sceneApi.addLayer('LEO', 2000, 0x38d9f5, true);
+sceneApi.addLayer('MEO', 20200, 0x34d399, true);
+sceneApi.addLayer('GEO', 35786, 0xf59e0b, true);
+
+// State
+let catalogData = null;
+let allObjects = [];
+let selectedObject = null;
+let playing = true;
+let speed = 60;
+let simDate = new Date();
+let lastFrameMs = performance.now();
+let lastPopUpdateMs = 0;
+let lastClockDrawMs = 0;
+let hoverEnabled = true;
+
+// Filter state: ALL ON by default (strict separation of catalogue vs visibility)
+const enabledCategories = new Set(CATEGORY_DEFS.map((d) => d.key));
+const urlParams = new URLSearchParams(window.location.search);
+const initialConstParam = (urlParams.get('constellation') || '').trim();
+const initialSelectId = (urlParams.get('select') || '').trim();
+
+if (initialConstParam) {
+  const match = CATEGORY_DEFS.find((d) => d.key.toLowerCase() === initialConstParam.toLowerCase() || d.label.toLowerCase() === initialConstParam.toLowerCase());
+  if (match) {
+    enabledCategories.clear();
+    enabledCategories.add(match.key);
+  }
 }
 
-function renderObjectList() {
-  const list = $('objectList');
-  list.replaceChildren();
-  const slice = filteredObjects.slice(0, MAX_LIST_ITEMS);
-  slice.forEach((object) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'object-option';
-    button.dataset.objectId = object.id;
-    button.dataset.type = object.objectType;
-    button.dataset.constellation = object.constellation;
-    button.setAttribute('aria-pressed', String(selectedObject?.id === object.id));
+const isObjVisible = (obj) => enabledCategories.has(getCategoryKey(obj));
 
-    const row = document.createElement('span');
-    row.className = 'object-option-row';
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = object.name;
-    const metaSpan = document.createElement('span');
-    metaSpan.className = 'object-option-meta';
-    metaSpan.textContent = `${object.id} · ${object.regime}`;
-    row.append(nameSpan, metaSpan);
-    button.append(row);
+function renderCategoryToggles() {
+  const host = el('categoryToggles');
+  host.replaceChildren();
 
-    button.addEventListener('click', () => selectObject(object, true));
-    list.append(button);
+  const counts = {};
+  for (const d of CATEGORY_DEFS) counts[d.key] = 0;
+  for (const o of allObjects) counts[getCategoryKey(o)] += 1;
+
+  // Master toggle
+  const masterLabel = document.createElement('label');
+  masterLabel.className = 'vis-toggle';
+  const masterSpan = document.createElement('span');
+  masterSpan.className = 'vis-toggle-label';
+  const masterName = document.createElement('span');
+  masterName.className = 'vis-toggle-name';
+  masterName.textContent = 'All Satellites';
+  masterName.style.fontWeight = '600';
+  masterSpan.append(masterName);
+  const masterCount = document.createElement('span');
+  masterCount.className = 'vis-toggle-count';
+  masterCount.textContent = allObjects.length.toLocaleString();
+  const masterInput = document.createElement('input');
+  masterInput.type = 'checkbox';
+  masterInput.checked = enabledCategories.size === CATEGORY_DEFS.length;
+  masterInput.addEventListener('change', () => {
+    if (masterInput.checked) {
+      CATEGORY_DEFS.forEach((d) => enabledCategories.add(d.key));
+    } else {
+      enabledCategories.clear();
+    }
+    syncCategoryUI();
+    applyFilters();
   });
+  const masterTrack = document.createElement('span');
+  masterTrack.className = 'vis-toggle-track';
+  masterLabel.append(masterSpan, masterCount, masterInput, masterTrack);
+  host.append(masterLabel);
 
-  $('objectCount').textContent = filteredObjects.length > MAX_LIST_ITEMS
-    ? `${MAX_LIST_ITEMS} OF ${filteredObjects.length.toLocaleString()}`
-    : `${filteredObjects.length.toLocaleString()} OBJECTS`;
+  for (const def of CATEGORY_DEFS) {
+    const label = document.createElement('label');
+    label.className = 'vis-toggle';
+    const left = document.createElement('span');
+    left.className = 'vis-toggle-label';
+    const dot = document.createElement('span');
+    dot.className = 'vis-toggle-dot';
+    dot.style.background = def.color;
+    const name = document.createElement('span');
+    name.className = 'vis-toggle-name';
+    name.textContent = def.label;
+    left.append(dot, name);
+
+    const countSpan = document.createElement('span');
+    countSpan.className = 'vis-toggle-count';
+    countSpan.textContent = (counts[def.key] || 0).toLocaleString();
+
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.catKey = def.key;
+    input.checked = enabledCategories.has(def.key);
+    input.addEventListener('change', () => {
+      if (input.checked) enabledCategories.add(def.key);
+      else enabledCategories.delete(def.key);
+      masterInput.checked = enabledCategories.size === CATEGORY_DEFS.length;
+      applyFilters();
+    });
+
+    const track = document.createElement('span');
+    track.className = 'vis-toggle-track';
+    label.append(left, countSpan, input, track);
+    host.append(label);
+  }
+}
+
+function syncCategoryUI() {
+  el('categoryToggles').querySelectorAll('input[data-cat-key]').forEach((input) => {
+    input.checked = enabledCategories.has(input.dataset.catKey);
+  });
 }
 
 function applyFilters() {
-  const query = $('searchInput').value.trim().toUpperCase();
-  const constellation = $('filterConstellation').value;
-  const objectType = $('filterType').value;
-  const regime = $('filterRegime').value;
-  const status = $('filterStatus').value;
-  const country = $('filterCountry').value;
-
-  filteredObjects = allObjects.filter((obj) => {
-    if (constellation !== 'ALL' && obj.constellation !== constellation) return false;
-    if (objectType !== 'ALL' && obj.objectType !== objectType) return false;
-    if (regime !== 'ALL' && obj.regime !== regime) return false;
-    if (status !== 'ALL' && obj.status !== status) return false;
-    if (country !== 'ALL' && obj.country !== country) return false;
-    if (query) {
-      const hay = `${obj.id} ${obj.name} ${obj.altName || ''} ${obj.constellation}`.toUpperCase();
-      if (!hay.includes(query)) return false;
-    }
-    return true;
-  });
-
-  $('statFiltered').textContent = filteredObjects.length.toLocaleString();
-  renderFilterChips();
-  renderObjectList();
-
-  const date = currentSimDate();
-  if (orbitalScene) {
-    orbitalScene.setPopulation(filteredObjects, date);
+  const { visible } = sceneApi.applyVisibilityFilter(isObjVisible);
+  const stats = sceneApi.getPopulationStats();
+  el('visibleCountLabel').textContent = `Visible: ${visible.toLocaleString()}`;
+  el('loadedCountLabel').textContent = `Loaded: ${stats.totalLoaded.toLocaleString()}`;
+  if (el('togglePaths').checked) {
+    const visSubset = allObjects.filter(isObjVisible);
+    sceneApi.setSampleOrbits(visSubset, simDate, { maxPaths: 110, opacity: 0.2, visible: true });
   }
+  renderSearchResults();
+}
 
-  if (selectedObject && !filteredObjects.some((o) => o.id === selectedObject.id)) {
-    const next = filteredObjects[0] || null;
-    if (next) selectObject(next, false);
-  } else if (!selectedObject && filteredObjects.length) {
-    const iss = filteredObjects.find((o) => o.id === '25544' || /^ISS\b/i.test(o.name));
-    selectObject(iss || filteredObjects[0], false);
+function renderSearchResults() {
+  const query = el('searchInput').value.trim().toLowerCase();
+  const list = el('searchResults');
+  list.replaceChildren();
+  const pool = query
+    ? allObjects.filter((o) => o.name.toLowerCase().includes(query) || String(o.id).toLowerCase().includes(query) || (o.constellation || '').toLowerCase().includes(query))
+    : allObjects.filter(isObjVisible);
+  el('searchCount').textContent = pool.length.toLocaleString();
+
+  const shown = pool.slice(0, 35);
+  for (const obj of shown) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'vis-search-item';
+    btn.setAttribute('aria-pressed', String(selectedObject?.id === obj.id));
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = obj.name;
+    nameSpan.style.overflow = 'hidden';
+    nameSpan.style.textOverflow = 'ellipsis';
+    nameSpan.style.whiteSpace = 'nowrap';
+    const idSpan = document.createElement('span');
+    idSpan.textContent = `${obj.id} · ${obj.regime}`;
+    btn.append(nameSpan, idSpan);
+    btn.addEventListener('click', () => selectObject(obj, true));
+    list.append(btn);
+  }
+  if (!shown.length) {
+    const empty = document.createElement('div');
+    empty.className = 'field-note';
+    empty.textContent = 'No matching objects in catalogue.';
+    list.append(empty);
   }
 }
 
-function selectObject(object, focusCamera = false) {
-  if (!object) return;
-  selectedObject = object;
-  $('focusSelected').disabled = false;
-  $('selectedName').textContent = object.name;
-  $('selectedId').textContent = object.id;
-  $('selectedClass').textContent = `${object.objectType} · ${object.status}`;
-  $('selectedConstellation').textContent = object.constellation;
-  $('selectedCategory').textContent = object.category;
-  $('selectedCountry').textContent = `${object.country}${object.rcs ? ` · RCS ${object.rcs}` : ''}`;
-  $('selectedLaunch').textContent = object.launchDate || '—';
+function selectObject(obj, focusCamera = false) {
+  if (!obj) return;
+  selectedObject = obj;
+  sceneApi.setFocusedObject(obj, simDate, { showPlane: el('togglePlane').checked });
+  if (focusCamera) sceneApi.focusCameraOnObject(obj, simDate);
 
-  if (object.dims && (object.dims.l || object.dims.d || object.dims.s || object.dims.mass)) {
-    const parts = [];
-    if (object.dims.l) parts.push(`L ${object.dims.l}m`);
-    if (object.dims.d) parts.push(`D ${object.dims.d}m`);
-    if (object.dims.s) parts.push(`Span ${object.dims.s}m`);
-    if (object.dims.mass) parts.push(`${object.dims.mass}kg`);
-    $('selectedDims').textContent = parts.join(' · ');
+  el('objRegimeTag').textContent = obj.regime || '—';
+  el('objName').textContent = obj.name || 'Unnamed';
+  el('objId').textContent = obj.id || '—';
+  el('objType').textContent = obj.objectType || '—';
+  el('objConst').textContent = obj.constellation || '—';
+  el('objStatus').textContent = obj.status || '—';
+  el('objCountry').textContent = obj.country || '—';
+  el('objSource').textContent = obj.source || '—';
+
+  const svgWrap = el('objSvgWrap');
+  svgWrap.replaceChildren(makeSpacecraftSvg(obj.objectType, obj.constellation));
+
+  if (obj.epoch && Number.isFinite(obj.epoch.getTime())) {
+    const ageDays = Math.max(0, (Date.now() - obj.epoch.getTime()) / 86400000);
+    el('objEpoch').textContent = `${obj.epoch.toISOString().slice(0, 16).replace('T', ' ')}${ageDays > 14 ? ` (${ageDays.toFixed(0)}d stale)` : ''}`;
   } else {
-    $('selectedDims').textContent = 'Representative model (no catalogue dims)';
+    el('objEpoch').textContent = '—';
   }
 
-  const epochEl = $('selectedEpoch');
-  if (object.epoch) {
-    const ageHours = (Date.now() - object.epoch.getTime()) / 3600000;
-    const isStale = ageHours > 14 * 24;
-    epochEl.textContent = `${formatCatalogTimestamp(object.epoch)}${ageHours >= 0 ? ` (${(ageHours / 24).toFixed(1)}d old)` : ''}`;
-    epochEl.classList.toggle('stale-warn', isStale);
-  } else {
-    epochEl.textContent = '—';
-    epochEl.classList.remove('stale-warn');
-  }
-
-  const mean = object.meanElements;
-  $('selectedMeanMotion').textContent = mean && Number.isFinite(mean.meanMotionRevPerDay)
-    ? `${mean.meanMotionRevPerDay.toFixed(5)} rev/day`
-    : '—';
-  $('selectedMeanElements').textContent = mean
-    ? `e ${mean.eccentricity.toFixed(5)} · i ${mean.inclinationDeg.toFixed(2)}° · Ω ${mean.raanDeg.toFixed(1)}° · ω ${mean.argPericenterDeg.toFixed(1)}°`
-    : '—';
-
-  $('selectedSource').textContent = `Source: ${object.source || 'catalogue'} · ${object.kind === 'sgp4' ? 'SGP4/TEME' : 'Synthetic two-body'}${catalogMeta?.fetchedAt ? ` · Retrieved ${formatCatalogTimestamp(catalogMeta.fetchedAt)}` : ''}`;
-
-  document.querySelectorAll('.object-option').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(btn.dataset.objectId === object.id));
-  });
-
-  const date = currentSimDate();
-  if (orbitalScene) {
-    lastSelectedState = orbitalScene.setFocusedObject(object, date, {
-      showPlane: $('showPlane').checked
-    });
-    if (focusCamera) orbitalScene.focusCameraOnObject(object, date);
-  }
-  updateClock(date, lastSelectedState);
+  el('compareObjLink').href = `/traffic-analysis?objectA=${encodeURIComponent(obj.id)}`;
+  updateSelectedLiveTelemetry();
+  renderSearchResults();
 }
 
-function updateClock(date = currentSimDate(), stateOverride) {
-  $('timeOffsetValue').textContent = `${timeOffsetMinutes > 0 ? '+' : ''}${timeOffsetMinutes.toFixed(0)} min`;
-  $('timeReadout').textContent = date.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-  $('sceneClock').textContent = date.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-
+function updateSelectedLiveTelemetry() {
   if (!selectedObject) return;
-  const state = stateOverride !== undefined ? stateOverride : propagateObject(selectedObject, date);
-  lastSelectedState = state;
-  if (state) {
-    const alt = vectorMagnitude(state.position) - EARTH_RADIUS_KM;
-    const speed = vectorMagnitude(state.velocity);
-    const geo = eciToGeodetic(state.position, date);
-    const osc = stateToElements(state);
-    $('selectedAltitude').textContent = formatKm(alt);
-    $('selectedSpeed').textContent = `${speed.toFixed(3)} km/s`;
-    $('selectedPosition').textContent = `${state.position.x.toFixed(0)}, ${state.position.y.toFixed(0)}, ${state.position.z.toFixed(0)}`;
-    $('selectedLatLon').textContent = geo
-      ? `${geo.latitudeDeg.toFixed(2)}°, ${geo.longitudeDeg.toFixed(2)}°`
-      : '—';
-    if (Number.isFinite(osc.a) && osc.a > 0) {
-      $('selectedOsculating').textContent = `a ${osc.a.toFixed(1)} km · e ${osc.e.toFixed(4)} · i ${(osc.i / DEG).toFixed(2)}°`;
-      $('selectedPeriod').textContent = `${(orbitalPeriodSeconds(osc.a) / 60).toFixed(1)} min`;
-    } else {
-      $('selectedOsculating').textContent = '—';
-      $('selectedPeriod').textContent = '—';
-    }
-  } else {
-    $('selectedAltitude').textContent = 'Propagation unavailable';
-    $('selectedSpeed').textContent = '—';
-    $('selectedPosition').textContent = '—';
-    $('selectedLatLon').textContent = '—';
-    $('selectedOsculating').textContent = '—';
-    $('selectedPeriod').textContent = '—';
-  }
+  const state = propagateObject(selectedObject, simDate);
+  if (!state) return;
+  const rKm = vectorMagnitude(state.position);
+  const altKm = rKm - EARTH_RADIUS_KM;
+  const osc = stateToElements(state);
+  const periodSec = orbitalPeriodSeconds(osc.a);
+  el('objAlt').textContent = Number.isFinite(altKm) ? `${altKm.toFixed(1)} km` : '—';
+  el('objInc').textContent = Number.isFinite(osc.i) ? `${(osc.i * 180 / Math.PI).toFixed(2)}°` : '—';
+  el('objPeriod').textContent = Number.isFinite(periodSec) ? `${(periodSec / 60).toFixed(1)} min` : '—';
+  el('objEcc').textContent = Number.isFinite(osc.e) ? osc.e.toFixed(5) : '—';
 }
 
-async function loadAndPopulate(forceRefresh = false) {
-  $('dataStatus').textContent = forceRefresh ? 'REFRESHING CATALOGUE…' : 'LOADING ORBITAL CATALOGUE…';
-  $('refreshCatalogue').disabled = true;
+// Hover & Click callbacks
+const hoverCard = el('hoverCard');
+sceneApi.onHover((hit) => {
+  if (!hoverEnabled || !hit?.object) {
+    hoverCard.hidden = true;
+    return;
+  }
+  const obj = hit.object;
+  el('hoverName').textContent = `${obj.name} (${obj.regime || '—'})`;
+  el('hoverMeta').textContent = `NORAD ${obj.id} · ${obj.constellation !== 'Other' ? obj.constellation : obj.objectType}`;
+  hoverCard.hidden = false;
+  const hostW = el('canvasHost').clientWidth;
+  const hostH = el('canvasHost').clientHeight;
+  const clampedX = Math.min(Math.max(hit.x, 12), hostW - 250);
+  const clampedY = Math.min(Math.max(hit.y, 44), hostH - 44);
+  hoverCard.style.left = `${clampedX}px`;
+  hoverCard.style.top = `${clampedY}px`;
+});
 
-  const catalog = await loadFullCatalogue({ refresh: forceRefresh });
-  catalogMeta = catalog;
-  allObjects = catalog.objects || [];
-  baseTime = catalog.fetchedAt || new Date();
+sceneApi.onSelect((obj) => selectObject(obj, false));
+sceneApi.onOrientationChange(({ rotationX, rotationY }) => drawAxesGizmo(el('axesGizmo'), rotationX, rotationY));
 
-  const badge = $('dataBadge');
-  badge.classList.remove('demo', 'warn');
-  if (catalog.source === 'keeptrack') {
-    $('dataStatus').textContent = `KEEPTRACK V4 · ${allObjects.length.toLocaleString()} OBJECTS · ${formatCatalogTimestamp(catalog.sourceUpdatedAt)}`;
-    if (catalog.warning) badge.classList.add('warn');
-  } else if (catalog.source === 'celestrak-fallback' || catalog.source === 'live') {
-    badge.classList.add('warn');
-    $('dataStatus').textContent = `CELESTRAK FALLBACK · ${allObjects.length.toLocaleString()} OBJECTS · ${formatCatalogTimestamp(catalog.fetchedAt)}`;
+// View Options Toggles
+el('togglePaths').addEventListener('change', (e) => {
+  const show = e.target.checked;
+  if (show) {
+    sceneApi.setSampleOrbits(allObjects.filter(isObjVisible), simDate, { maxPaths: 110, opacity: 0.2, visible: true });
   } else {
-    badge.classList.add('demo');
-    $('dataStatus').textContent = 'SYNTHETIC DEMO · LIVE FEED UNAVAILABLE';
+    sceneApi.setSampleOrbitsVisible(false);
   }
-  if (catalog.warning) $('dataStatus').title = catalog.warning;
+});
+el('toggleShells').addEventListener('change', (e) => {
+  const show = e.target.checked;
+  sceneApi.layers.forEach((mesh) => { mesh.visible = show; });
+});
+el('togglePlane').addEventListener('change', (e) => {
+  if (selectedObject) sceneApi.setFocusedObject(selectedObject, simDate, { showPlane: e.target.checked });
+});
+el('toggleHover').addEventListener('change', (e) => {
+  hoverEnabled = e.target.checked;
+  if (!hoverEnabled) hoverCard.hidden = true;
+});
+el('resetCameraBtn').addEventListener('click', () => sceneApi.resetCamera());
+el('focusObjBtn').addEventListener('click', () => {
+  if (selectedObject) sceneApi.focusCameraOnObject(selectedObject, simDate);
+});
+el('searchInput').addEventListener('input', renderSearchResults);
 
-  if (catalog.attribution) {
-    $('catalogueAttribution').textContent = catalog.attribution;
+// Clock Dock
+const playBtn = el('playPauseBtn');
+const playIcon = el('playIcon');
+function updatePlayButtonUI() {
+  playBtn.setAttribute('aria-pressed', String(playing));
+  playBtn.setAttribute('aria-label', playing ? 'Pause simulation' : 'Play simulation');
+  playIcon.replaceChildren();
+  const ns = 'http://www.w3.org/2000/svg';
+  if (playing) {
+    const r1 = document.createElementNS(ns, 'rect');
+    r1.setAttribute('x', '3'); r1.setAttribute('y', '2.5'); r1.setAttribute('width', '3.5'); r1.setAttribute('height', '11'); r1.setAttribute('rx', '1');
+    const r2 = document.createElementNS(ns, 'rect');
+    r2.setAttribute('x', '9.5'); r2.setAttribute('y', '2.5'); r2.setAttribute('width', '3.5'); r2.setAttribute('height', '11'); r2.setAttribute('rx', '1');
+    playIcon.append(r1, r2);
+  } else {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M4.5 2.6l8.8 5.4-8.8 5.4V2.6z');
+    playIcon.append(p);
   }
+}
+playBtn.addEventListener('click', () => {
+  playing = !playing;
+  updatePlayButtonUI();
+});
+el('stepBackBtn').addEventListener('click', () => {
+  simDate = new Date(simDate.getTime() - 5 * 60 * 1000);
+  sceneApi.updatePopulation(simDate, allObjects.length);
+  sceneApi.updateFocusedObject(simDate);
+  updateSelectedLiveTelemetry();
+  el('utcClock').textContent = formatUtcClock(simDate);
+});
+el('stepFwdBtn').addEventListener('click', () => {
+  simDate = new Date(simDate.getTime() + 5 * 60 * 1000);
+  sceneApi.updatePopulation(simDate, allObjects.length);
+  sceneApi.updateFocusedObject(simDate);
+  updateSelectedLiveTelemetry();
+  el('utcClock').textContent = formatUtcClock(simDate);
+});
+el('speedSelect').addEventListener('change', (e) => { speed = Number(e.target.value) || 60; });
+el('nowBtn').addEventListener('click', () => {
+  simDate = new Date();
+  sceneApi.updatePopulation(simDate, allObjects.length);
+  sceneApi.updateFocusedObject(simDate);
+  updateSelectedLiveTelemetry();
+  el('utcClock').textContent = formatUtcClock(simDate);
+});
 
-  const stats = computePopulationStats(allObjects);
-  updateSummaryStats(stats);
-  populateSelectWithCounts($('filterConstellation'), stats.byConstellation, 'All');
-  populateSelectWithCounts($('filterType'), stats.byType, 'All');
-  populateSelectWithCounts($('filterRegime'), stats.byRegime, 'All');
-  populateSelectWithCounts($('filterStatus'), stats.byStatus, 'All');
-  populateSelectWithCounts($('filterCountry'), stats.byCountry, 'All');
+// Accounting Dialog
+const accDialog = el('accountingDialog');
+el('accountingBtn').addEventListener('click', () => {
+  const stats = sceneApi.getPopulationStats();
+  const acc = catalogData?.accounting || {};
+  el('accSourceLine').textContent = `Source: ${catalogData?.format || '—'} · Retrieved: ${formatCatalogTimestamp(catalogData?.fetchedAt)} · Catalogue Updated: ${formatCatalogTimestamp(catalogData?.sourceUpdatedAt)}`;
+  const items = [
+    ['Raw Returned', acc.rawReturned ?? allObjects.length],
+    ['Deduplicated Loaded', allObjects.length],
+    ['Duplicates Removed', acc.duplicatesRemoved ?? 0],
+    ['Missing / Invalid', acc.missingOrInvalidElements ?? 0],
+    ['Usable Elements', acc.usableElements ?? allObjects.length],
+    ['TLE / OMM Records', `${acc.tleRecords ?? 0} / ${acc.ommRecords ?? 0}`],
+    ['Propagated OK', stats.propagated],
+    ['Propagation Failed', stats.failed],
+    ['Visible / Hidden', `${stats.visible} / ${stats.hiddenByFilter}`]
+  ];
+  const grid = el('accGrid');
+  grid.replaceChildren();
+  for (const [k, v] of items) {
+    const box = document.createElement('div');
+    box.className = 'acc-box';
+    const s = document.createElement('span'); s.textContent = k;
+    const st = document.createElement('strong'); st.textContent = typeof v === 'number' ? v.toLocaleString() : v;
+    box.append(s, st);
+    grid.append(box);
+  }
+  const ex = acc.excludedSamples || [];
+  el('accExcludedList').textContent = ex.length
+    ? ex.map((item) => `[${item.id}] ${item.name} — ${item.reason}`).join('\n')
+    : 'No malformed or excluded records reported.';
+  accDialog.showModal();
+});
+el('closeAccountingBtn').addEventListener('click', () => accDialog.close());
 
-  applyFilters();
-  $('refreshCatalogue').disabled = false;
+// Animation Loop
+function tick(nowMs) {
+  const dt = Math.min((nowMs - lastFrameMs) / 1000, 0.1);
+  lastFrameMs = nowMs;
+  if (playing) {
+    simDate = new Date(simDate.getTime() + dt * speed * 1000);
+  }
+  if (nowMs - lastPopUpdateMs > 180) {
+    lastPopUpdateMs = nowMs;
+    sceneApi.updatePopulation(simDate, 5500);
+    sceneApi.updateFocusedObject(simDate);
+  }
+  if (nowMs - lastClockDrawMs > 400) {
+    lastClockDrawMs = nowMs;
+    el('utcClock').textContent = formatUtcClock(simDate);
+    updateSelectedLiveTelemetry();
+  }
+  sceneApi.render(simDate);
+  requestAnimationFrame(tick);
 }
 
-function getSelectedObjectAiContext() {
-  if (!selectedObject) return { filteredCount: filteredObjects.length };
-  const state = lastSelectedState;
-  return {
-    catalogueSource: catalogMeta?.source || 'unknown',
-    sourceUpdatedAt: catalogMeta?.sourceUpdatedAt?.toISOString?.() || null,
-    activeFilterMatches: filteredObjects.length,
-    selectedObject: {
+// Mount AI Analyst
+mountAiAnalyst(el('aiAnalyst'), {
+  title: 'AI Orbital Analyst',
+  mode: 'visualiser',
+  presets: [
+    'Summarise the selected object and orbital regime',
+    'Explain why LEO hosts the densest constellation traffic',
+    'What are the limitations of SGP4 TLE propagation?'
+  ],
+  getContext: () => ({
+    source: catalogData?.format || 'unknown',
+    fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
+    totalLoaded: allObjects.length,
+    visibleCount: sceneApi.getPopulationStats().visible,
+    enabledCategories: Array.from(enabledCategories),
+    selectedObject: selectedObject ? {
       id: selectedObject.id,
       name: selectedObject.name,
-      objectType: selectedObject.objectType,
-      status: selectedObject.status,
+      type: selectedObject.objectType,
       constellation: selectedObject.constellation,
-      category: selectedObject.category,
+      status: selectedObject.status,
       regime: selectedObject.regime,
       country: selectedObject.country,
-      launchDate: selectedObject.launchDate,
-      rcs: selectedObject.rcs,
-      source: selectedObject.source,
-      dims: selectedObject.dims,
-      epochUtc: selectedObject.epoch?.toISOString?.() || null,
-      meanElements: selectedObject.meanElements,
-      instantaneousState: state ? {
-        altitudeKm: Number((vectorMagnitude(state.position) - EARTH_RADIUS_KM).toFixed(2)),
-        speedKmS: Number(vectorMagnitude(state.velocity).toFixed(3)),
-        positionTemeKm: [
-          Number(state.position.x.toFixed(1)),
-          Number(state.position.y.toFixed(1)),
-          Number(state.position.z.toFixed(1))
-        ]
-      } : null
-    }
-  };
-}
+      epoch: selectedObject.epoch?.toISOString?.() || null
+    } : null
+  })
+});
 
-function initialise() {
-  let previousTick = performance.now();
-  let lastUiUpdate = previousTick;
-  let lastPopUpdate = previousTick;
-  let animationHandle = 0;
+// Boot Catalogue
+(async () => {
+  try {
+    catalogData = await loadFullCatalogue();
+    allObjects = catalogData.objects || [];
 
-  const animate = (now) => {
-    const elapsedSeconds = Math.min((now - previousTick) / 1000, 0.25);
-    previousTick = now;
-
-    if (playing && allObjects.length) {
-      timeOffsetMinutes += (Number($('timeRate').value) * elapsedSeconds) / 60;
-      if (timeOffsetMinutes > 180) timeOffsetMinutes = 180;
+    const pill = el('statusPill');
+    pill.classList.remove('loading', 'warn', 'fallback', 'demo');
+    if (catalogData.source === 'keeptrack') {
+      el('statusText').textContent = 'Live';
+    } else if (catalogData.source === 'demo') {
+      pill.classList.add('demo');
+      el('statusText').textContent = 'Demo Mode';
+    } else {
+      pill.classList.add('fallback');
+      el('statusText').textContent = 'Fallback';
     }
 
-    const simDate = currentSimDate();
-    let focusedState;
-    if (orbitalScene && selectedObject) {
-      focusedState = orbitalScene.updateFocusedObject(simDate);
+    if (catalogData.warning) {
+      el('feedBanner').hidden = false;
+      el('feedBanner').textContent = catalogData.warning;
     }
 
-    // Time-slice instanced SGP4 propagation so even 51,000+ objects stay smooth
-    if (orbitalScene && filteredObjects.length && now - lastPopUpdate >= 120) {
-      orbitalScene.updatePopulation(simDate, filteredObjects.length > 10000 ? 4500 : filteredObjects.length);
-      lastPopUpdate = now;
-    }
+    el('footerSourceInfo').textContent = `Source: ${catalogData.format} · Updated ${formatCatalogTimestamp(catalogData.sourceUpdatedAt)} · SGP4/SDP4 (TEME / GMST / UTC)`;
 
-    if (now - lastUiUpdate >= 250) {
-      $('timeOffset').value = String(Math.round(timeOffsetMinutes));
-      updateClock(simDate, focusedState);
-      lastUiUpdate = now;
-      if (timeOffsetMinutes >= 180 && playing) {
-        playing = false;
-        $('timePlay').textContent = '▶ RESUME';
-      }
-    }
-
-    orbitalScene?.render(simDate);
-    animationHandle = requestAnimationFrame(animate);
-  };
-
-  if (orbitalScene) animate(performance.now());
-  window.addEventListener('pagehide', () => {
-    cancelAnimationFrame(animationHandle);
-    orbitalScene?.dispose();
-  }, { once: true });
-
-  if (orbitalScene) {
-    orbitalScene.onSelect((obj) => selectObject(obj, true));
-  }
-
-  let searchDebounce = 0;
-  $('searchInput').addEventListener('input', () => {
-    clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(applyFilters, 180);
-  });
-  ['filterConstellation', 'filterType', 'filterRegime', 'filterStatus', 'filterCountry'].forEach((id) => {
-    $(id).addEventListener('change', applyFilters);
-  });
-  $('resetFilters').addEventListener('click', () => {
-    $('searchInput').value = '';
-    ['filterConstellation', 'filterType', 'filterRegime', 'filterStatus', 'filterCountry'].forEach((id) => {
-      $(id).value = 'ALL';
-    });
+    renderCategoryToggles();
+    sceneApi.setPopulation(allObjects, simDate, { colorFn: getObjectColorHex, visibilityFn: isObjVisible });
     applyFilters();
-  });
-  $('showPlane').addEventListener('change', () => {
-    if (selectedObject && orbitalScene) {
-      orbitalScene.setFocusedObject(selectedObject, currentSimDate(), { showPlane: $('showPlane').checked });
-    }
-  });
-  $('showShells').addEventListener('change', (e) => {
-    const visible = e.target.checked;
-    ['LEO', 'MEO', 'GEO'].forEach((name) => {
-      const layer = orbitalScene?.layers.get(name);
-      if (layer) layer.visible = visible;
-    });
-  });
-  $('resetCamera').addEventListener('click', () => orbitalScene?.resetCamera());
-  $('focusSelected').addEventListener('click', () => {
-    if (selectedObject && orbitalScene) orbitalScene.focusCameraOnObject(selectedObject, currentSimDate());
-  });
-  $('timeOffset').addEventListener('input', (e) => {
-    timeOffsetMinutes = Number(e.target.value);
-    const d = currentSimDate();
-    if (orbitalScene && selectedObject) orbitalScene.updateFocusedObject(d);
-    if (orbitalScene && filteredObjects.length) orbitalScene.updatePopulation(d, Math.min(filteredObjects.length, 6000));
-    updateClock(d);
-  });
-  $('resetTime').addEventListener('click', () => {
-    baseTime = new Date();
-    timeOffsetMinutes = 0;
-    $('timeOffset').value = '0';
-    playing = true;
-    $('timePlay').textContent = 'Ⅱ PAUSE';
-    updateClock(currentSimDate());
-  });
-  $('timePlay').addEventListener('click', () => {
-    playing = !playing;
-    $('timePlay').textContent = playing ? 'Ⅱ PAUSE' : '▶ RESUME';
-  });
-  $('refreshCatalogue').addEventListener('click', () => loadAndPopulate(true));
 
-  mountAiAnalyst($('visualiserAiPanel'), {
-    title: 'AI Orbital Analyst',
-    subtitle: 'GEMINI · OBJECT & CATALOGUE INTERPRETATION',
-    mode: 'object',
-    presets: [
-      { label: 'Explain selected orbit', question: 'Explain the selected object’s orbital regime, inclination, and key physical characteristics based strictly on its telemetry.' },
-      { label: 'Check data freshness', question: 'Assess the TLE epoch age and explain how stale elements affect SGP4 position uncertainty.' },
-      { label: 'Constellation & debris context', question: 'Summarize what the active filter count tells us about this population segment in the current catalogue.' }
-    ],
-    getContext: getSelectedObjectAiContext
-  });
-
-  loadAndPopulate(false);
-}
-
-initialise();
+    const defaultPick =
+      (initialSelectId && allObjects.find((o) => String(o.id) === initialSelectId)) ||
+      allObjects.find((o) => isObjVisible(o) && o.constellation === 'Starlink') ||
+      allObjects.find((o) => /ISS|ZARYA/i.test(o.name)) ||
+      allObjects.find(isObjVisible) ||
+      allObjects[0];
+    if (defaultPick) selectObject(defaultPick, false);
+  } catch (err) {
+    el('statusPill').classList.add('warn');
+    el('statusText').textContent = 'Error';
+    el('feedBanner').hidden = false;
+    el('feedBanner').textContent = `Catalogue load failed: ${err?.message || 'Unknown error'}`;
+  } finally {
+    el('utcClock').textContent = formatUtcClock(simDate);
+    requestAnimationFrame(tick);
+  }
+})();

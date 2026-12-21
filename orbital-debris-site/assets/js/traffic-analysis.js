@@ -1,636 +1,711 @@
-import * as THREE from 'three';
 import {
-  EARTH_RADIUS_KM,
-  closestApproach,
-  formatCatalogTimestamp,
-  formatEci,
-  formatKm,
-  formatKmS,
   loadFullCatalogue,
   loadSocrates,
+  closestApproach,
   propagateObject,
-  stateDistanceKm,
-  stateToElements
+  formatCatalogTimestamp
 } from './orbital-core.js';
 import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 
-const $ = (id) => document.getElementById(id);
-let scene = null;
-const trajectoryGroup = new THREE.Group();
-const fragmentGroup = new THREE.Group();
-try {
-  scene = createOrbitalScene($('analysisCanvas'));
-  scene.root.add(trajectoryGroup, fragmentGroup);
-} catch (error) {
-  console.error('Unable to initialise Traffic Analysis WebGL scene:', error);
-  $('analysisMessage').textContent = '3D view unavailable — WebGL could not be initialised.';
-  $('analysisMessage').classList.add('error');
-}
+const el = (id) => document.getElementById(id);
 
-const chartCanvas = $('separationChart');
-const chartContext = chartCanvas.getContext('2d');
-let objects = [];
-let objectById = new Map();
-let summaryData = null;
-let socratesData = null;
-let analysis = null;
-let analysisDurationSeconds = 0;
-let chartObserver;
-let animationHandle = 0;
-let lastPairObjects = [null, null];
-
-$('menuBtn').addEventListener('click', () => {
-  const nav = document.querySelector('.module-topbar nav');
+el('menuBtn')?.addEventListener('click', () => {
+  const nav = el('crNav');
   const open = nav.classList.toggle('open');
-  $('menuBtn').setAttribute('aria-expanded', String(open));
+  el('menuBtn').setAttribute('aria-expanded', String(open));
 });
-document.querySelectorAll('.module-topbar nav a').forEach((link) => {
-  link.addEventListener('click', () => {
-    document.querySelector('.module-topbar nav').classList.remove('open');
-    $('menuBtn').setAttribute('aria-expanded', 'false');
+
+// Mini 3D orbital pair view
+const pairScene = createOrbitalScene(el('pairCanvas'));
+pairScene.camera.position.set(0, 1.8, 6.2);
+let pairMarkers = [];
+let pairLineGroup = null;
+let pairSeries = [];
+let pairCurrentDate = new Date();
+
+function renderPairScene(objA, objB, caResult) {
+  if (pairLineGroup) {
+    pairScene.root.remove(pairLineGroup);
+    pairLineGroup.traverse?.((n) => { n.geometry?.dispose(); n.material?.dispose(); });
+    pairLineGroup = null;
+  }
+  pairMarkers.forEach((m) => pairScene.root.remove(m));
+  pairMarkers = [];
+
+  if (!caResult?.series?.length) return;
+  pairSeries = caResult.series;
+  const group = pairScene.root.clone(false);
+  group.position.set(0, 0, 0);
+  group.rotation.set(0, 0, 0);
+  group.scale.set(1, 1, 1);
+
+  const ptsA = caResult.series.map((s) => s.stateA.position);
+  const ptsB = caResult.series.map((s) => s.stateB.position);
+  pairScene.addOrbitLine(ptsA, 0x38d9f5, 0.9, group, false);
+  pairScene.addOrbitLine(ptsB, 0xf59e0b, 0.9, group, false);
+
+  const closest = caResult.closest;
+  if (closest?.stateA && closest?.stateB) {
+    pairScene.addDashedOrbitLine([closest.stateA.position, closest.stateB.position], 0xfb7185, 0.95, group, 0.08, 0.06);
+  }
+  pairScene.root.add(group);
+  pairLineGroup = group;
+
+  const mA = pairScene.addMarker(objA, 0x38d9f5, 0.9);
+  const mB = pairScene.addMarker(objB, 0xf59e0b, 0.9);
+  pairMarkers = [mA, mB];
+  pairCurrentDate = closest?.date || new Date();
+  updatePairMarkers(pairCurrentDate);
+}
+
+function updatePairMarkers(date) {
+  if (!pairMarkers.length) return;
+  pairCurrentDate = date;
+  pairMarkers.forEach((m) => {
+    const st = propagateObject(m.userData.object, date);
+    if (st?.position) m.position.copy(pairScene.toSceneVector(st.position));
   });
-});
+}
 
-function drawBarChart(canvasId, items, { labelKey = 'label', color = '#61d5e8', horizontal = false } = {}) {
-  const canvas = $(canvasId);
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  const bounds = canvas.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return;
+(function animatePair() {
+  pairScene.render(pairCurrentDate);
+  requestAnimationFrame(animatePair);
+})();
+
+// State
+let catalogData = null;
+let allObjects = [];
+let socratesEvents = [];
+let altMode = 'leo';
+let lastAltBins = [];
+let lastIncBins = [];
+let lastCountryBins = [];
+let lastSepSeries = [];
+
+// Canvas DPI helper
+function prepCanvas(canvas) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(bounds.width * dpr);
-  canvas.height = Math.round(bounds.height * dpr);
+  const w = Math.max(canvas.clientWidth || 300, 1);
+  const h = Math.max(canvas.clientHeight || 200, 1);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, bounds.width, bounds.height);
+  return { ctx, w, h };
+}
 
-  if (!Array.isArray(items) || !items.length) {
-    ctx.fillStyle = '#73889c';
-    ctx.font = '10px "DM Mono", monospace';
-    ctx.fillText('No catalogue data available', 16, bounds.height / 2);
-    return;
+function drawBarChart(canvas, bins, { color = '#38d9f5', hoverIndex = -1, xSuffix = '', maxLabels = 6 } = {}) {
+  const { ctx, w, h } = prepCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  if (!bins.length) {
+    ctx.fillStyle = '#7e98b0';
+    ctx.font = '12px Inter, sans-serif';
+    ctx.fillText('No catalogue data loaded.', 16, h / 2);
+    return { padL: 42, padR: 12, padT: 14, padB: 28, plotW: w - 54, plotH: h - 42 };
+  }
+  const padL = 42, padR = 14, padT = 14, padB = 28;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const maxVal = Math.max(...bins.map((b) => b.count), 1);
+
+  // Horizontal grid lines
+  ctx.strokeStyle = 'rgba(116,192,226,0.12)';
+  ctx.lineWidth = 1;
+  ctx.fillStyle = '#7e98b0';
+  ctx.font = '10.5px JetBrains Mono, monospace';
+  ctx.textAlign = 'right';
+  for (let i = 0; i <= 3; i += 1) {
+    const y = padT + (plotH * i) / 3;
+    const val = Math.round(maxVal * (1 - i / 3));
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(w - padR, y);
+    ctx.stroke();
+    ctx.fillText(val >= 1000 ? `${(val / 1000).toFixed(1)}k` : String(val), padL - 7, y + 3.5);
   }
 
-  const maxVal = Math.max(...items.map((it) => it.count || 0), 1);
-  ctx.font = '8px "DM Mono", monospace';
-
-  if (horizontal) {
-    const pad = { left: 96, right: 48, top: 8, bottom: 8 };
-    const w = Math.max(bounds.width - pad.left - pad.right, 20);
-    const rowH = (bounds.height - pad.top - pad.bottom) / items.length;
-    items.forEach((it, idx) => {
-      const y = pad.top + idx * rowH;
-      const barH = Math.max(rowH * 0.56, 4);
-      const barW = (it.count / maxVal) * w;
-      ctx.fillStyle = '#9bb0c2';
-      ctx.textAlign = 'right';
-      const label = String(it[labelKey] || it.name || '').slice(0, 14);
-      ctx.fillText(label, pad.left - 8, y + barH * 0.78 + 2);
-      ctx.fillStyle = 'rgba(130,160,185,0.1)';
-      ctx.fillRect(pad.left, y + 2, w, barH);
-      ctx.fillStyle = color;
-      ctx.fillRect(pad.left, y + 2, barW, barH);
-      ctx.fillStyle = '#d7e4ee';
-      ctx.textAlign = 'left';
-      ctx.fillText(it.count.toLocaleString(), pad.left + barW + 6, y + barH * 0.78 + 2);
-    });
-  } else {
-    const pad = { left: 42, right: 12, top: 14, bottom: 34 };
-    const w = Math.max(bounds.width - pad.left - pad.right, 20);
-    const h = Math.max(bounds.height - pad.top - pad.bottom, 20);
-
-    ctx.strokeStyle = 'rgba(170,195,216,0.12)';
-    ctx.lineWidth = 1;
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#758b9e';
-    for (let t = 0; t <= 3; t += 1) {
-      const y = pad.top + (h * t) / 3;
-      ctx.beginPath();
-      ctx.moveTo(pad.left, y);
-      ctx.lineTo(bounds.width - pad.right, y);
-      ctx.stroke();
-      ctx.fillText(Math.round(maxVal * (1 - t / 3)).toLocaleString(), pad.left - 6, y + 3);
+  const slotW = plotW / bins.length;
+  const barW = Math.max(3, slotW * 0.72);
+  bins.forEach((b, i) => {
+    const bh = (b.count / maxVal) * plotH;
+    const x = padL + i * slotW + (slotW - barW) / 2;
+    const y = padT + plotH - bh;
+    const grad = ctx.createLinearGradient(0, y, 0, padT + plotH);
+    if (i === hoverIndex) {
+      grad.addColorStop(0, '#9bf2ff');
+      grad.addColorStop(1, color);
+    } else {
+      grad.addColorStop(0, color);
+      grad.addColorStop(1, color === '#f59e0b' ? 'rgba(180,83,9,0.45)' : 'rgba(8,145,178,0.45)');
     }
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    const r = Math.min(3, barW / 2, bh / 2);
+    ctx.roundRect(x, y, barW, bh, [r, r, 0, 0]);
+    ctx.fill();
+  });
 
-    const slotW = w / items.length;
-    const barW = Math.max(slotW * 0.62, 6);
-    ctx.textAlign = 'center';
-    items.forEach((it, idx) => {
-      const x = pad.left + idx * slotW + (slotW - barW) / 2;
-      const barH = (it.count / maxVal) * h;
-      const y = pad.top + h - barH;
-      ctx.fillStyle = color;
-      ctx.fillRect(x, y, barW, barH);
-      ctx.fillStyle = '#92a8bc';
-      const label = String(it[labelKey] || it.name || '').replace(' km', '');
-      ctx.fillText(label.length > 9 ? label.slice(0, 8) : label, x + barW / 2, bounds.height - 14);
-    });
+  // X labels
+  ctx.fillStyle = '#8aa4bc';
+  ctx.textAlign = 'center';
+  ctx.font = '10.5px JetBrains Mono, monospace';
+  const step = Math.max(1, Math.ceil(bins.length / maxLabels));
+  for (let i = 0; i < bins.length; i += step) {
+    const x = padL + i * slotW + slotW / 2;
+    ctx.fillText(`${bins[i].shortLabel || bins[i].label}${xSuffix}`, x, h - 8);
   }
+  return { padL, padR, padT, padB, plotW, plotH };
 }
 
-function renderIntelligenceCharts() {
-  if (!summaryData) return;
-  $('kpiTotal').textContent = (summaryData.totalObjects ?? 0).toLocaleString();
-  $('kpiSource').textContent = summaryData.source === 'keeptrack' ? 'KeepTrack API V4' : (summaryData.sourceLabel || 'Fallback');
-  $('kpiPayloads').textContent = (summaryData.objectTypes?.PAYLOAD || 0).toLocaleString();
-  const starlink = summaryData.constellations?.find((c) => c.name === 'Starlink')?.count ?? 0;
-  $('kpiStarlink').textContent = `Starlink: ${starlink.toLocaleString()}`;
-  $('kpiRockets').textContent = (summaryData.objectTypes?.['ROCKET BODY'] || 0).toLocaleString();
-  $('kpiDebris').textContent = (summaryData.objectTypes?.DEBRIS || 0).toLocaleString();
-  $('kpiReportedDebris').textContent = summaryData.reportedDebrisCount
-    ? `KeepTrack metric: ${summaryData.reportedDebrisCount.toLocaleString()}`
-    : 'Tracked debris entries';
-  $('kpiStale').textContent = (summaryData.staleTleCount ?? 0).toLocaleString();
-  $('kpiMeanAge').textContent = summaryData.meanTleAgeHours !== null && summaryData.meanTleAgeHours !== undefined
-    ? `Mean age: ${(summaryData.meanTleAgeHours / 24).toFixed(1)} days`
-    : 'Mean age: —';
-
-  drawBarChart('chartLeoShells', summaryData.leoShellDistribution || [], { labelKey: 'label', color: '#58cfe2' });
-  drawBarChart('chartInclination', summaryData.inclinationDistribution || [], { labelKey: 'label', color: '#7ea8e8' });
-  drawBarChart('chartConstellations', (summaryData.constellations || []).slice(0, 8), { labelKey: 'name', color: '#7fe3a8', horizontal: true });
-  drawBarChart('chartDebrisCountries', (summaryData.debrisCountries || []).slice(0, 8), { labelKey: 'name', color: '#f29f58', horizontal: true });
+function wireBarHover(canvas, tooltipEl, getBins, drawFn, fmt) {
+  canvas.addEventListener('pointermove', (e) => {
+    const bins = getBins();
+    if (!bins.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const padL = 42, padR = 14;
+    const plotW = rect.width - padL - padR;
+    const idx = Math.floor(((x - padL) / plotW) * bins.length);
+    if (idx < 0 || idx >= bins.length) {
+      tooltipEl.hidden = true;
+      drawFn(-1);
+      return;
+    }
+    drawFn(idx);
+    const info = fmt(bins[idx]);
+    tooltipEl.replaceChildren();
+    const strong = document.createElement('strong');
+    strong.textContent = info.title;
+    tooltipEl.append(strong);
+    info.lines.forEach((line) => {
+      const s = document.createElement('span');
+      s.textContent = line;
+      tooltipEl.append(s);
+    });
+    tooltipEl.hidden = false;
+    tooltipEl.style.left = `${Math.min(Math.max(x + 12, 8), rect.width - 170)}px`;
+    tooltipEl.style.top = `${Math.max(y - 54, 8)}px`;
+  });
+  canvas.addEventListener('pointerleave', () => {
+    tooltipEl.hidden = true;
+    drawFn(-1);
+  });
 }
 
-function renderSocratesTable(data) {
-  socratesData = data;
-  const tbody = $('socratesRows');
-  tbody.replaceChildren();
-  const events = Array.isArray(data?.events) ? data.events : [];
-  if (!events.length) {
-    $('socratesStatus').textContent = 'UNAVAILABLE';
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 8;
-    td.style.color = '#d9a473';
-    td.textContent = data?.warning || 'No SOCRATES conjunction records returned.';
-    tr.append(td);
-    tbody.append(tr);
-    return;
+function buildAltitudeBins(mode) {
+  if (mode === 'leo') {
+    const edges = [];
+    for (let a = 200; a <= 2000; a += 100) edges.push(a);
+    const bins = edges.slice(0, -1).map((lo) => ({ lo, hi: lo + 100, label: `${lo}–${lo + 100} km`, shortLabel: `${lo}`, count: 0 }));
+    for (const o of allObjects) {
+      const alt = o.meanElements?.meanAltKm;
+      if (!Number.isFinite(alt) || alt < 200 || alt >= 2000) continue;
+      const idx = Math.min(bins.length - 1, Math.floor((alt - 200) / 100));
+      bins[idx].count += 1;
+    }
+    return bins;
   }
+  const defs = [
+    { label: '<400 km', shortLabel: '<400', test: (a) => a < 400 },
+    { label: '400–600 km', shortLabel: '400', test: (a) => a >= 400 && a < 600 },
+    { label: '600–800 km', shortLabel: '600', test: (a) => a >= 600 && a < 800 },
+    { label: '800–1200 km', shortLabel: '800', test: (a) => a >= 800 && a < 1200 },
+    { label: '1200–2000 km', shortLabel: '1.2k', test: (a) => a >= 1200 && a < 2000 },
+    { label: 'MEO (2–35k)', shortLabel: 'MEO', test: (a) => a >= 2000 && a < 35000 },
+    { label: 'GEO (~35.8k)', shortLabel: 'GEO', test: (a) => a >= 35000 && a < 36800 },
+    { label: 'HEO / >36.8k', shortLabel: '>GEO', test: (a) => a >= 36800 }
+  ].map((d) => ({ ...d, count: 0 }));
+  for (const o of allObjects) {
+    const alt = o.meanElements?.meanAltKm;
+    if (!Number.isFinite(alt)) continue;
+    const hit = defs.find((d) => d.test(alt));
+    if (hit) hit.count += 1;
+  }
+  return defs;
+}
 
-  $('socratesStatus').textContent = `${events.length} EVENTS · ${formatCatalogTimestamp(data.fetchedAt)}`;
-  events.forEach((ev) => {
-    const tr = document.createElement('tr');
-    const id1 = String(ev.SAT1 ?? '').trim();
-    const id2 = String(ev.SAT2 ?? '').trim();
-    const canLoad = objectById.has(id1) && objectById.has(id2);
-    const maxProb = Number(ev.MAX_PROB);
-    const probText = Number.isFinite(maxProb) ? maxProb.toExponential(2) : '—';
-    const cells = [
-      `${ev.SAT1_NAME || 'UNKNOWN'} (${id1})`,
-      `${ev.SAT2_NAME || 'UNKNOWN'} (${id2})`,
-      ev.TOCA ? String(ev.TOCA).slice(0, 19).replace('T', ' ') : '—',
-      Number.isFinite(Number(ev.MIN_RNG)) ? `${Number(ev.MIN_RNG).toFixed(2)} km` : '—',
-      Number.isFinite(Number(ev.REL_SPEED)) ? `${Number(ev.REL_SPEED).toFixed(2)} km/s` : '—',
-      probText,
-      `${ev.SAT1_AGE_OF_TLE ?? '—'}d / ${ev.SAT2_AGE_OF_TLE ?? '—'}d`
-    ];
-    cells.forEach((text) => {
-      const td = document.createElement('td');
-      td.textContent = text;
-      tr.append(td);
-    });
-    const actionTd = document.createElement('td');
+function buildInclinationBins() {
+  const bins = Array.from({ length: 12 }, (_, i) => ({
+    lo: i * 15,
+    hi: (i + 1) * 15,
+    label: `${i * 15}°–${(i + 1) * 15}°`,
+    shortLabel: `${i * 15}°`,
+    count: 0
+  }));
+  for (const o of allObjects) {
+    const inc = o.meanElements?.inclinationDeg;
+    if (!Number.isFinite(inc)) continue;
+    const idx = Math.min(bins.length - 1, Math.max(0, Math.floor(inc / 15)));
+    bins[idx].count += 1;
+  }
+  return bins;
+}
+
+function buildCountryBins() {
+  const map = new Map();
+  for (const o of allObjects) {
+    if (o.objectType !== 'DEBRIS' && o.objectType !== 'ROCKET BODY') continue;
+    const c = o.country || 'UNKNOWN';
+    map.set(c, (map.get(c) || 0) + 1);
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([label, count]) => ({ label, shortLabel: label.slice(0, 6), count }));
+}
+
+function drawDonutChart() {
+  const total = Math.max(allObjects.length, 1);
+  const groups = [
+    { label: 'Starlink', param: 'Starlink', color: '#38d9f5', count: allObjects.filter((o) => o.constellation === 'Starlink').length },
+    { label: 'OneWeb', param: 'OneWeb', color: '#f59e0b', count: allObjects.filter((o) => o.constellation === 'OneWeb').length },
+    { label: 'GNSS', param: 'GPS', color: '#34d399', count: allObjects.filter((o) => ['GPS', 'Galileo', 'GLONASS', 'BeiDou'].includes(o.constellation)).length },
+    { label: 'Debris & R/B', param: 'Debris', color: '#fb7185', count: allObjects.filter((o) => o.objectType === 'DEBRIS' || o.objectType === 'ROCKET BODY').length }
+  ];
+  const assigned = groups.reduce((acc, g) => acc + g.count, 0);
+  groups.push({ label: 'Other', param: 'Other', color: '#93c5fd', count: Math.max(0, allObjects.length - assigned) });
+
+  const svg = el('donutSvg');
+  const legend = el('donutLegend');
+  svg.replaceChildren();
+  legend.replaceChildren();
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const r = 56;
+  const cx = 77, cy = 77;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+
+  groups.forEach((g) => {
+    const frac = g.count / total;
+    if (frac <= 0) return;
+    const len = frac * circ;
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', String(cx));
+    circle.setAttribute('cy', String(cy));
+    circle.setAttribute('r', String(r));
+    circle.setAttribute('fill', 'none');
+    circle.setAttribute('stroke', g.color);
+    circle.setAttribute('stroke-width', '24');
+    circle.setAttribute('stroke-dasharray', `${Math.max(len - 1.5, 1)} ${circ}`);
+    circle.setAttribute('stroke-dashoffset', String(-offset));
+    circle.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
+    circle.setAttribute('class', 'ta-donut-slice');
+    circle.setAttribute('tabindex', '0');
+    circle.setAttribute('role', 'link');
+    circle.setAttribute('aria-label', `${g.label}: ${g.count.toLocaleString()} (${(frac * 100).toFixed(1)}%) — Open in Visualiser`);
+    const go = () => { window.location.href = `/visualiser?constellation=${encodeURIComponent(g.param)}`; };
+    circle.addEventListener('click', go);
+    circle.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    svg.append(circle);
+    offset += len;
+
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'socrates-load-btn';
-    btn.textContent = canLoad ? 'LOAD IN 3D' : 'NOT IN FEED';
-    btn.disabled = !canLoad;
+    btn.className = 'ta-legend-btn';
+    btn.addEventListener('click', go);
+    const left = document.createElement('span');
+    left.className = 'ta-legend-left';
+    const sw = document.createElement('span');
+    sw.className = 'ta-legend-swatch';
+    sw.style.background = g.color;
+    const name = document.createElement('span');
+    name.textContent = g.label;
+    left.append(sw, name);
+    const pct = document.createElement('span');
+    pct.className = 'ta-legend-pct';
+    pct.textContent = `${(frac * 100).toFixed(1)}%`;
+    btn.append(left, pct);
+    legend.append(btn);
+  });
+
+  const centerText = document.createElementNS(ns, 'text');
+  centerText.setAttribute('x', String(cx));
+  centerText.setAttribute('y', String(cy - 2));
+  centerText.setAttribute('text-anchor', 'middle');
+  centerText.setAttribute('fill', '#f4fbff');
+  centerText.setAttribute('font-size', '18');
+  centerText.setAttribute('font-family', 'JetBrains Mono, monospace');
+  centerText.setAttribute('font-weight', '600');
+  centerText.textContent = allObjects.length >= 1000 ? `${(allObjects.length / 1000).toFixed(1)}k` : String(allObjects.length);
+  const centerSub = document.createElementNS(ns, 'text');
+  centerSub.setAttribute('x', String(cx));
+  centerSub.setAttribute('y', String(cy + 14));
+  centerSub.setAttribute('text-anchor', 'middle');
+  centerSub.setAttribute('fill', '#7e98b0');
+  centerSub.setAttribute('font-size', '10');
+  centerSub.setAttribute('font-family', 'Inter, sans-serif');
+  centerSub.textContent = 'objects';
+  svg.append(centerText, centerSub);
+}
+
+function redrawAlt(hoverIdx = -1) {
+  drawBarChart(el('altChart'), lastAltBins, { color: '#38d9f5', hoverIndex: hoverIdx, maxLabels: altMode === 'leo' ? 6 : 8 });
+}
+function redrawInc(hoverIdx = -1) {
+  drawBarChart(el('incChart'), lastIncBins, { color: '#34d399', hoverIndex: hoverIdx, maxLabels: 6 });
+}
+function redrawCountry(hoverIdx = -1) {
+  drawBarChart(el('countryChart'), lastCountryBins, { color: '#f59e0b', hoverIndex: hoverIdx, maxLabels: 8 });
+}
+
+wireBarHover(el('altChart'), el('altTooltip'), () => lastAltBins, redrawAlt, (b) => {
+  const total = Math.max(allObjects.length, 1);
+  return {
+    title: b.label,
+    lines: [`~${b.count.toLocaleString()} objects`, `${((b.count / total) * 100).toFixed(1)}% of catalogue`]
+  };
+});
+wireBarHover(el('incChart'), el('incTooltip'), () => lastIncBins, redrawInc, (b) => ({
+  title: `Inclination ${b.label}`,
+  lines: [`${b.count.toLocaleString()} objects`]
+}));
+wireBarHover(el('countryChart'), el('countryTooltip'), () => lastCountryBins, redrawCountry, (b) => ({
+  title: `Code: ${b.label}`,
+  lines: [`${b.count.toLocaleString()} debris & R/B`]
+}));
+
+document.querySelectorAll('[data-alt-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    altMode = btn.dataset.altMode;
+    document.querySelectorAll('[data-alt-mode]').forEach((b) => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-selected', String(b === btn));
+    });
+    lastAltBins = buildAltitudeBins(altMode);
+    redrawAlt();
+  });
+});
+
+// Separation over time chart
+function drawSepChart(hoverIdx = -1) {
+  const canvas = el('sepChart');
+  const { ctx, w, h } = prepCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  if (!lastSepSeries.length) return;
+  const padL = 52, padR = 16, padT = 16, padB = 26;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const maxD = Math.max(...lastSepSeries.map((s) => s.separationKm), 1);
+
+  ctx.strokeStyle = 'rgba(116,192,226,0.12)';
+  ctx.fillStyle = '#7e98b0';
+  ctx.font = '10.5px JetBrains Mono, monospace';
+  ctx.textAlign = 'right';
+  for (let i = 0; i <= 3; i += 1) {
+    const y = padT + (plotH * i) / 3;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillText(`${Math.round(maxD * (1 - i / 3))} km`, padL - 7, y + 3.5);
+  }
+
+  ctx.strokeStyle = '#38d9f5';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  lastSepSeries.forEach((s, i) => {
+    const x = padL + (i / (lastSepSeries.length - 1)) * plotW;
+    const y = padT + plotH - (s.separationKm / maxD) * plotH;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  if (hoverIdx >= 0 && lastSepSeries[hoverIdx]) {
+    const s = lastSepSeries[hoverIdx];
+    const x = padL + (hoverIdx / (lastSepSeries.length - 1)) * plotW;
+    const y = padT + plotH - (s.separationKm / maxD) * plotH;
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+el('sepChart').addEventListener('pointermove', (e) => {
+  if (!lastSepSeries.length) return;
+  const rect = e.target.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const idx = Math.min(lastSepSeries.length - 1, Math.max(0, Math.round(((x - 52) / (rect.width - 68)) * (lastSepSeries.length - 1))));
+  drawSepChart(idx);
+  const s = lastSepSeries[idx];
+  const tip = el('sepTooltip');
+  tip.replaceChildren();
+  const st = document.createElement('strong');
+  st.textContent = `${s.separationKm.toFixed(2)} km separation`;
+  const sp = document.createElement('span');
+  sp.textContent = `${s.date.toISOString().slice(11, 19)} UTC · ${s.relativeVelocityKmS.toFixed(2)} km/s`;
+  tip.append(st, sp);
+  tip.hidden = false;
+  tip.style.left = `${Math.min(Math.max(x + 12, 8), rect.width - 190)}px`;
+  tip.style.top = '12px';
+});
+el('sepChart').addEventListener('pointerleave', () => {
+  el('sepTooltip').hidden = true;
+  drawSepChart(-1);
+});
+
+el('sepScrub').addEventListener('input', (e) => {
+  if (!lastSepSeries.length) return;
+  const idx = Math.min(lastSepSeries.length - 1, Math.round((Number(e.target.value) / 100) * (lastSepSeries.length - 1)));
+  const s = lastSepSeries[idx];
+  el('sepScrubVal').textContent = `${s.date.toISOString().slice(11, 19)} UTC · ${s.separationKm.toFixed(2)} km`;
+  updatePairMarkers(s.date);
+  drawSepChart(idx);
+});
+
+// Pair Selectors & Closest Approach
+function populatePairSelect(selectEl, query = '', preferredId = '') {
+  const q = query.trim().toLowerCase();
+  const pool = q
+    ? allObjects.filter((o) => o.name.toLowerCase().includes(q) || String(o.id).includes(q))
+    : allObjects;
+  const shown = pool.slice(0, 120);
+  selectEl.replaceChildren();
+  for (const o of shown) {
+    const opt = document.createElement('option');
+    opt.value = o.id;
+    opt.textContent = `${o.name} (${o.id})`;
+    selectEl.append(opt);
+  }
+  if (preferredId && allObjects.some((o) => String(o.id) === String(preferredId))) {
+    if (!Array.from(selectEl.options).some((op) => op.value === String(preferredId))) {
+      const target = allObjects.find((o) => String(o.id) === String(preferredId));
+      const opt = document.createElement('option');
+      opt.value = target.id;
+      opt.textContent = `${target.name} (${target.id})`;
+      selectEl.prepend(opt);
+    }
+    selectEl.value = String(preferredId);
+  }
+}
+
+el('searchA').addEventListener('input', () => populatePairSelect(el('selectA'), el('searchA').value));
+el('searchB').addEventListener('input', () => populatePairSelect(el('selectB'), el('searchB').value));
+
+function runClosestApproach() {
+  const idA = el('selectA').value;
+  const idB = el('selectB').value;
+  const objA = allObjects.find((o) => String(o.id) === String(idA));
+  const objB = allObjects.find((o) => String(o.id) === String(idB));
+  if (!objA || !objB) return;
+  if (objA.id === objB.id) {
+    el('caStatusMsg').textContent = 'Select two distinct objects to compute separation.';
+    return;
+  }
+  const startRaw = el('caStart').value;
+  const start = startRaw ? new Date(`${startRaw}Z`) : new Date();
+  const hours = Number(el('caHours').value) || 6;
+
+  try {
+    const result = closestApproach(objA, objB, start, hours * 3600, 180);
+    el('caNameA').textContent = objA.name;
+    el('caNameB').textContent = objB.name;
+    el('caMinDist').textContent = `${result.closest.separationKm.toFixed(2)} km`;
+    el('caRelSpeed').textContent = `${result.closest.relativeVelocityKmS.toFixed(3)} km/s`;
+    el('caTca').textContent = result.closest.date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+    el('caEpochs').textContent = `A: ${objA.epoch ? objA.epoch.toISOString().slice(0, 10) : '—'} · B: ${objB.epoch ? objB.epoch.toISOString().slice(0, 10) : '—'}`;
+    el('caStatusMsg').textContent = `Refined via golden-section search over ${hours}h window. Geometric screening only — not covariance Pc.`;
+    el('caOpenVisLink').href = `/visualiser?select=${encodeURIComponent(objA.id)}`;
+
+    lastSepSeries = result.series;
+    el('sepCard').hidden = false;
+    el('sepReadout').textContent = `Min ${result.closest.separationKm.toFixed(2)} km at ${result.closest.date.toISOString().slice(11, 19)} UTC`;
+    el('sepScrubVal').textContent = `${result.series[0].date.toISOString().slice(11, 19)} UTC`;
+    drawSepChart();
+    renderPairScene(objA, objB, result);
+  } catch (err) {
+    el('caStatusMsg').textContent = err?.message || 'Unable to propagate pair.';
+  }
+}
+
+el('computeCaBtn').addEventListener('click', runClosestApproach);
+
+// SOCRATES Rendering
+function renderSocrates(payload) {
+  const list = el('socratesList');
+  const modalBody = el('socModalBody');
+  list.replaceChildren();
+  modalBody.replaceChildren();
+  socratesEvents = Array.isArray(payload?.events) ? payload.events : [];
+
+  if (!socratesEvents.length) {
+    el('socSourceTag').textContent = payload?.warning ? 'Provider feed unavailable' : 'No events returned';
+    const p = document.createElement('p');
+    p.className = 'field-note';
+    p.textContent = payload?.warning || 'No SOCRATES conjunction events available. Configure KEEPTRACK_API_KEY in server secrets for live KeepTrack V4 conjunction alerts.';
+    list.append(p);
+    el('kpiClose').textContent = '0';
+    el('socViewAllBtn').hidden = true;
+    return;
+  }
+
+  const closeCount = socratesEvents.filter((e) => Number(e.MIN_RNG ?? e.minRange ?? 999) < 10).length;
+  el('kpiClose').textContent = closeCount.toLocaleString();
+  el('socSourceTag').textContent = `KeepTrack V4 SOCRATES · ${socratesEvents.length} events`;
+
+  const top3 = socratesEvents.slice(0, 3);
+  top3.forEach((ev) => {
+    const row = document.createElement('div');
+    row.className = 'ta-soc-row';
+    const main = document.createElement('div');
+    main.className = 'ta-soc-main';
+    const tca = document.createElement('div');
+    tca.className = 'ta-soc-tca';
+    const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
+    tca.textContent = `▲ TCA: ${tcaRaw ? String(tcaRaw).slice(0, 16).replace('T', ' ') + ' UTC' : '—'}`;
+    const objs = document.createElement('div');
+    objs.className = 'ta-soc-objs';
+    const n1 = ev.SAT1_NAME || ev.OBJECT_NAME_1 || ev.name1 || ev.SAT1 || 'Obj 1';
+    const n2 = ev.SAT2_NAME || ev.OBJECT_NAME_2 || ev.name2 || ev.SAT2 || 'Obj 2';
+    objs.textContent = `${n1} ↔ ${n2}`;
+    main.append(tca, objs);
+
+    const right = document.createElement('div');
+    right.className = 'ta-soc-right';
+    const prob = document.createElement('span');
+    prob.className = 'ta-soc-prob';
+    const pVal = Number(ev.MAX_PROB ?? ev.maxProb);
+    prob.textContent = Number.isFinite(pVal) ? `Prob: ${pVal >= 0.01 ? pVal.toFixed(2) : pVal.toExponential(1)}` : 'Reported';
+    const rng = document.createElement('span');
+    rng.className = 'ta-soc-range';
+    const rVal = Number(ev.MIN_RNG ?? ev.minRange);
+    rng.textContent = Number.isFinite(rVal) ? `${rVal.toFixed(2)} km` : '—';
+    right.append(prob, rng);
+
+    row.append(main, right);
+    list.append(row);
+  });
+
+  socratesEvents.slice(0, 50).forEach((ev) => {
+    const tr = document.createElement('tr');
+    const id1 = String(ev.SAT1 || ev.NORAD_CAT_ID_1 || ev.id1 || '').trim();
+    const id2 = String(ev.SAT2 || ev.NORAD_CAT_ID_2 || ev.id2 || '').trim();
+    const n1 = ev.SAT1_NAME || ev.OBJECT_NAME_1 || ev.name1 || id1 || '—';
+    const n2 = ev.SAT2_NAME || ev.OBJECT_NAME_2 || ev.name2 || id2 || '—';
+    const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
+    const age1 = Number(ev.SAT1_AGE_OF_TLE);
+    const age2 = Number(ev.SAT2_AGE_OF_TLE);
+    const ageTag = Number.isFinite(age1) && Number.isFinite(age2) ? ` (TLE ${age1.toFixed(1)}d / ${age2.toFixed(1)}d)` : '';
+    [
+      tcaRaw ? `${String(tcaRaw).slice(0, 16).replace('T', ' ')}` : '—',
+      `${n1} (${id1 || '?'})`,
+      `${n2} (${id2 || '?'})`,
+      Number.isFinite(Number(ev.MIN_RNG ?? ev.minRange)) ? `${Number(ev.MIN_RNG ?? ev.minRange).toFixed(2)} km` : '—',
+      Number.isFinite(Number(ev.REL_SPEED ?? ev.relSpeed)) ? `${Number(ev.REL_SPEED ?? ev.relSpeed).toFixed(2)} km/s` : '—',
+      Number.isFinite(Number(ev.MAX_PROB ?? ev.maxProb))
+        ? `${Number(ev.MAX_PROB ?? ev.maxProb) >= 0.01 ? Number(ev.MAX_PROB ?? ev.maxProb).toFixed(2) : Number(ev.MAX_PROB ?? ev.maxProb).toExponential(2)}${ageTag}`
+        : '—'
+    ].forEach((val) => {
+      const td = document.createElement('td');
+      td.textContent = val;
+      tr.append(td);
+    });
+    const tdAct = document.createElement('td');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cr-btn cr-btn-sm';
+    btn.textContent = 'Load in 3D';
+    btn.disabled = !id1 || !id2;
     btn.addEventListener('click', () => {
-      if (!canLoad) return;
-      $('searchA').value = id1;
-      $('searchB').value = id2;
-      fillObjectSelect($('objectA'), id1, id1);
-      fillObjectSelect($('objectB'), id2, id2);
-      if (ev.TOCA) {
-        const tca = new Date(ev.TOCA);
-        if (Number.isFinite(tca.getTime())) {
-          const start = new Date(tca.getTime() - 2 * 3600 * 1000);
-          $('analysisStart').value = start.toISOString().slice(0, 16);
-          $('analysisHours').value = '6';
-        }
-      }
-      calculate();
-      $('analysisMessage').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      populatePairSelect(el('selectA'), '', id1);
+      populatePairSelect(el('selectB'), '', id2);
+      el('socModal').close();
+      runClosestApproach();
     });
-    actionTd.append(btn);
-    tr.append(actionTd);
-    tbody.append(tr);
+    tdAct.append(btn);
+    tr.append(tdAct);
+    modalBody.append(tr);
   });
+  el('socViewAllBtn').hidden = false;
 }
 
-function fillObjectSelect(select, selectedId, query = '') {
-  const q = String(query || '').trim().toUpperCase();
-  const matches = [];
-  if (selectedId && objectById.has(selectedId)) {
-    matches.push(objectById.get(selectedId));
-  }
-  for (let i = 0; i < objects.length && matches.length < 80; i += 1) {
-    const obj = objects[i];
-    if (selectedId && obj.id === selectedId) continue;
-    if (q) {
-      const hay = `${obj.id} ${obj.name} ${obj.constellation}`.toUpperCase();
-      if (!hay.includes(q)) continue;
+el('socViewAllBtn').addEventListener('click', () => el('socModal').showModal());
+el('closeSocModalBtn').addEventListener('click', () => el('socModal').close());
+
+// AI Analyst
+mountAiAnalyst(el('aiAnalyst'), {
+  title: 'AI Traffic Analyst',
+  mode: 'traffic',
+  presets: [
+    'Which altitude shells are most congested right now?',
+    'Explain why SOCRATES Pc differs from geometric miss distance',
+    'How does Starlink share compare to tracked debris?'
+  ],
+  getContext: () => ({
+    source: catalogData?.format || 'unknown',
+    totalObjects: allObjects.length,
+    starlinkCount: allObjects.filter((o) => o.constellation === 'Starlink').length,
+    debrisCount: allObjects.filter((o) => o.objectType === 'DEBRIS').length,
+    rocketBodyCount: allObjects.filter((o) => o.objectType === 'ROCKET BODY').length,
+    socratesCount: socratesEvents.length
+  })
+});
+
+// Resize listener
+window.addEventListener('resize', () => {
+  redrawAlt();
+  redrawInc();
+  redrawCountry();
+  if (lastSepSeries.length) drawSepChart();
+});
+
+// Init datetime default
+el('caStart').value = new Date().toISOString().slice(0, 16);
+
+// Load catalogue + SOCRATES
+(async () => {
+  const [catResult, socResult] = await Promise.allSettled([loadFullCatalogue(), loadSocrates()]);
+  if (catResult.status === 'fulfilled') {
+    catalogData = catResult.value;
+    allObjects = catalogData.objects || [];
+
+    const pill = el('statusPill');
+    pill.classList.remove('loading', 'warn', 'fallback', 'demo');
+    if (catalogData.source === 'keeptrack') {
+      el('statusText').textContent = 'Live';
+    } else if (catalogData.source === 'demo') {
+      pill.classList.add('demo');
+      el('statusText').textContent = 'Demo Mode';
+    } else {
+      pill.classList.add('fallback');
+      el('statusText').textContent = 'Fallback';
     }
-    matches.push(obj);
-  }
-  select.replaceChildren();
-  matches.forEach((object) => {
-    const option = document.createElement('option');
-    option.value = object.id;
-    option.textContent = `${object.name} (${object.id})`;
-    select.append(option);
-  });
-  if (selectedId && matches.some((o) => o.id === selectedId)) select.value = selectedId;
-  select.disabled = matches.length < 1;
-}
-
-function selectedObjects() {
-  return [
-    objectById.get($('objectA').value),
-    objectById.get($('objectB').value)
-  ];
-}
-
-function tracksAreIndistinguishable(objectA, objectB, start) {
-  if (objectA.kind !== 'sgp4' || objectB.kind !== 'sgp4') return false;
-  return [start, new Date(start.getTime() + 3600 * 1000)].every((date) => {
-    const stateA = propagateObject(objectA, date);
-    const stateB = propagateObject(objectB, date);
-    if (!stateA || !stateB) return false;
-    const relativeSpeed = Math.hypot(
-      stateA.velocity.x - stateB.velocity.x,
-      stateA.velocity.y - stateB.velocity.y,
-      stateA.velocity.z - stateB.velocity.z
-    );
-    return stateDistanceKm(stateA.position, stateB.position) < 1e-6 && relativeSpeed < 1e-9;
-  });
-}
-
-function clearSceneGroup(group = trajectoryGroup) {
-  for (const child of [...group.children]) {
-    group.remove(child);
-    child.geometry?.dispose();
-    child.material?.dispose();
-  }
-}
-
-function clearAnalysisReadouts() {
-  analysis = null;
-  clearSceneGroup();
-  clearSceneGroup(fragmentGroup);
-  $('hypotheticalCollision').disabled = true;
-  $('clearCollision').disabled = true;
-  $('collisionStatus').textContent = 'Calculate closest approach for a selected pair to enable this hypothetical scenario.';
-  chartContext.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
-  $('minimumSeparation').textContent = '—';
-  $('closestTime').textContent = 'No valid result for this pair';
-  $('relativeSpeed').textContent = '—';
-  $('propagationModel').textContent = '—';
-  $('sampleSummary').textContent = 'No samples';
-  $('sampleIndex').disabled = true;
-  $('sampleSeparation').textContent = '—';
-  $('positionA').textContent = '—';
-  $('positionB').textContent = '—';
-  $('sampleRelativeSpeed').textContent = '—';
-}
-
-function renderTrajectory() {
-  if (!analysis || !scene) return;
-  clearSceneGroup();
-  const positionsA = analysis.series.map((sample) => sample.stateA.position);
-  const positionsB = analysis.series.map((sample) => sample.stateB.position);
-  scene.addOrbitLine(positionsA, 0x65d6e8, 0.9, trajectoryGroup);
-  scene.addOrbitLine(positionsB, 0xe7a15f, 0.9, trajectoryGroup);
-  scene.addOrbitalPlane(positionsA.slice(0, Math.min(positionsA.length, 90)), 0x65d6e8, 0.065, trajectoryGroup);
-  scene.addOrbitalPlane(positionsB.slice(0, Math.min(positionsB.length, 90)), 0xe7a15f, 0.065, trajectoryGroup);
-
-  const closestA = scene.toSceneVector(analysis.closest.stateA.position);
-  const closestB = scene.toSceneVector(analysis.closest.stateB.position);
-  const markerA = new THREE.Mesh(
-    new THREE.SphereGeometry(0.055, 14, 12),
-    new THREE.MeshBasicMaterial({ color: 0x69d8e9 })
-  );
-  const markerB = new THREE.Mesh(
-    new THREE.SphereGeometry(0.055, 14, 12),
-    new THREE.MeshBasicMaterial({ color: 0xe9a15d })
-  );
-  markerA.position.copy(closestA);
-  markerB.position.copy(closestB);
-  trajectoryGroup.add(markerA, markerB);
-  const connector = new THREE.BufferGeometry().setFromPoints([closestA, closestB]);
-  const line = new THREE.Line(connector, new THREE.LineDashedMaterial({
-    color: 0xf2eee1,
-    dashSize: 0.07,
-    gapSize: 0.05,
-    transparent: true,
-    opacity: 0.85
-  }));
-  line.computeLineDistances();
-  trajectoryGroup.add(line);
-}
-
-function drawChart() {
-  if (!analysis) return;
-  const bounds = chartCanvas.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return;
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-  chartCanvas.width = Math.round(bounds.width * pixelRatio);
-  chartCanvas.height = Math.round(bounds.height * pixelRatio);
-  chartContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  chartContext.clearRect(0, 0, bounds.width, bounds.height);
-
-  const pad = { left: 49, right: 14, top: 16, bottom: 30 };
-  const plotWidth = bounds.width - pad.left - pad.right;
-  const plotHeight = bounds.height - pad.top - pad.bottom;
-  const maxDistance = Math.max(...analysis.series.map((item) => item.separationKm), 1);
-  const yMax = Math.ceil(maxDistance / 100) * 100 || 1;
-  const pointX = (index) => pad.left + (index / Math.max(analysis.series.length - 1, 1)) * plotWidth;
-  const pointY = (distance) => pad.top + (1 - distance / yMax) * plotHeight;
-
-  chartContext.font = '8px "DM Mono", monospace';
-  chartContext.fillStyle = '#8193a5';
-  chartContext.strokeStyle = 'rgba(170,195,216,.15)';
-  chartContext.lineWidth = 1;
-  for (let tick = 0; tick <= 4; tick += 1) {
-    const y = pad.top + (plotHeight * tick) / 4;
-    chartContext.beginPath();
-    chartContext.moveTo(pad.left, y);
-    chartContext.lineTo(bounds.width - pad.right, y);
-    chartContext.stroke();
-    chartContext.fillText(`${Math.round(yMax * (1 - tick / 4)).toLocaleString()}`, 4, y + 3);
-  }
-  chartContext.fillText('0 h', pad.left, bounds.height - 8);
-  chartContext.fillText(`${(analysisDurationSeconds / 3600).toFixed(0)} h`, bounds.width - 35, bounds.height - 8);
-
-  chartContext.beginPath();
-  analysis.series.forEach((sample, index) => {
-    const x = pointX(index);
-    const y = pointY(sample.separationKm);
-    if (index === 0) chartContext.moveTo(x, y);
-    else chartContext.lineTo(x, y);
-  });
-  chartContext.strokeStyle = '#71d5e5';
-  chartContext.lineWidth = 2;
-  chartContext.stroke();
-
-  let minimumIndex = 0;
-  analysis.series.forEach((sample, index) => {
-    if (sample.separationKm < analysis.series[minimumIndex].separationKm) minimumIndex = index;
-  });
-  const sliderIndex = Math.max(0, Math.min(Number($('sampleIndex').value), analysis.series.length - 1));
-  const selected = analysis.series[sliderIndex];
-  chartContext.beginPath();
-  chartContext.moveTo(pointX(sliderIndex), pad.top);
-  chartContext.lineTo(pointX(sliderIndex), pad.top + plotHeight);
-  chartContext.strokeStyle = 'rgba(239,169,100,.8)';
-  chartContext.stroke();
-  chartContext.beginPath();
-  chartContext.arc(pointX(minimumIndex), pointY(analysis.series[minimumIndex].separationKm), 4, 0, Math.PI * 2);
-  chartContext.fillStyle = '#f1a662';
-  chartContext.fill();
-  $('sampleSeparation').textContent = formatKm(selected.separationKm);
-}
-
-function updateSample() {
-  if (!analysis) return;
-  const index = Math.max(0, Math.min(Number($('sampleIndex').value), analysis.series.length - 1));
-  const sample = analysis.series[index];
-  $('positionA').textContent = formatEci(sample.stateA.position);
-  $('positionB').textContent = formatEci(sample.stateB.position);
-  $('sampleRelativeSpeed').textContent = formatKmS(sample.relativeVelocityKmS);
-  $('sampleSeparation').textContent = formatKm(sample.separationKm);
-  drawChart();
-}
-
-function calculate() {
-  const [objectA, objectB] = selectedObjects();
-  if (!objectA || !objectB || objectA.id === objectB.id) {
-    $('analysisMessage').textContent = 'Choose two different orbital objects to compare.';
-    $('analysisMessage').classList.add('error');
-    return;
-  }
-  const start = new Date(`${$('analysisStart').value}:00Z`);
-  if (!Number.isFinite(start.getTime())) {
-    $('analysisMessage').textContent = 'Enter a valid analysis start time in UTC.';
-    $('analysisMessage').classList.add('error');
-    return;
-  }
-  if (tracksAreIndistinguishable(objectA, objectB, start)) {
-    clearAnalysisReadouts();
-    $('analysisMessage').textContent = 'These SGP4 records produce indistinguishable propagated tracks. Choose two distinct objects.';
-    $('analysisMessage').classList.add('error');
-    return;
-  }
-
-  $('analyseButton').disabled = true;
-  $('hypotheticalCollision').disabled = true;
-  $('clearCollision').disabled = true;
-  clearSceneGroup(fragmentGroup);
-  $('analysisMessage').textContent = 'Propagating both objects across the selected interval…';
-  $('analysisMessage').classList.remove('error', 'caution');
-
-  requestAnimationFrame(() => {
-    try {
-      lastPairObjects = [objectA, objectB];
-      analysisDurationSeconds = Number($('analysisHours').value) * 3600;
-      analysis = closestApproach(objectA, objectB, start, analysisDurationSeconds, 240);
-      const closest = analysis.closest;
-      $('minimumSeparation').textContent = formatKm(closest.separationKm);
-      $('closestTime').textContent = `${closest.date.toISOString().replace('T', ' ').slice(0, 19)} UTC · within selected window`;
-      $('relativeSpeed').textContent = formatKmS(closest.relativeVelocityKmS);
-      $('propagationModel').textContent = objectA.kind === 'sgp4' && objectB.kind === 'sgp4' ? 'SGP4 / GP ELEMENTS' : 'TWO-BODY DEMO';
-      $('sampleSummary').textContent = `${analysis.series.length} propagated samples · refined local minimum`;
-      $('sampleIndex').max = String(analysis.series.length - 1);
-      $('sampleIndex').value = '0';
-      $('sampleIndex').disabled = analysis.series.length < 2;
-      const mayBeCoLocated = closest.separationKm < 1 && closest.relativeVelocityKmS < 0.01;
-      $('analysisMessage').textContent = mayBeCoLocated
-        ? 'Separation below 1 km with low relative speed; these records may represent co-orbital or docked components. Not a collision probability.'
-        : `Analysis complete for ${objectA.name} and ${objectB.name}. Geometric separation only — no covariance or collision probability is computed locally.`;
-      $('analysisMessage').classList.toggle('caution', mayBeCoLocated);
-      $('hypotheticalCollision').disabled = false;
-      $('collisionStatus').textContent = 'Optional: forces contact at Object A’s state at the calculated minimum with synthetic impulses.';
-      renderTrajectory();
-      updateSample();
-    } catch (error) {
-      $('analysisMessage').textContent = error instanceof Error ? error.message : 'The selected interval could not be propagated.';
-      $('analysisMessage').classList.add('error');
-    } finally {
-      $('analyseButton').disabled = false;
+    if (catalogData.warning) {
+      el('feedWarning').hidden = false;
+      el('feedWarning').textContent = catalogData.warning;
     }
-  });
-}
 
-function runHypotheticalCollision() {
-  if (!analysis || !scene) return;
-  clearSceneGroup(fragmentGroup);
-  const { date, stateA, separationKm } = analysis.closest;
-  const contactPosition = stateA.position;
-  const contactVelocity = stateA.velocity;
-  if (Math.hypot(contactPosition.x, contactPosition.y, contactPosition.z) <= EARTH_RADIUS_KM + 80) {
-    $('collisionStatus').textContent = 'Contact position is within 80 km of Earth’s reference surface; no fragment trajectories generated.';
-    $('clearCollision').disabled = true;
-    return;
-  }
+    // KPIs
+    const active = allObjects.filter((o) => o.objectType === 'PAYLOAD' && o.status !== 'Defunct').length;
+    const debRb = allObjects.filter((o) => o.objectType === 'DEBRIS' || o.objectType === 'ROCKET BODY').length;
+    const stale = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > 14 * 86400000).length;
+    el('kpiTotal').textContent = allObjects.length.toLocaleString();
+    el('kpiActive').textContent = active.toLocaleString();
+    el('kpiDebrisPct').textContent = allObjects.length ? `${((debRb / allObjects.length) * 100).toFixed(1)}%` : '0%';
+    el('kpiFreshness').textContent = `${catalogData.format} · ${formatCatalogTimestamp(catalogData.sourceUpdatedAt)} · Stale (>14d): ${stale.toLocaleString()}`;
 
-  const [objectA, objectB] = lastPairObjects;
-  const seed = [...`${objectA?.id}:${objectB?.id}`].reduce((v, ch) => (v * 31 + ch.charCodeAt(0)) >>> 0, 90210);
-  let randomState = seed;
-  const random = () => {
-    randomState = (1664525 * randomState + 1013904223) >>> 0;
-    return randomState / 4294967296;
-  };
-  const fragmentCount = 18;
-  const fragmentLifetimeSeconds = 20 * 60;
-  let generated = 0;
-  for (let index = 0; index < fragmentCount; index += 1) {
-    const dir = { x: random() * 2 - 1, y: random() * 2 - 1, z: random() * 2 - 1 };
-    const mag = Math.hypot(dir.x, dir.y, dir.z) || 1;
-    const impulse = 0.01 + random() * 0.07;
-    const elements = stateToElements({
-      position: contactPosition,
-      velocity: {
-        x: contactVelocity.x + (dir.x / mag) * impulse,
-        y: contactVelocity.y + (dir.y / mag) * impulse,
-        z: contactVelocity.z + (dir.z / mag) * impulse
-      }
-    });
-    if (!Number.isFinite(elements.a) || elements.e >= 1 || elements.a * (1 - elements.e) <= EARTH_RADIUS_KM + 80) continue;
+    lastAltBins = buildAltitudeBins(altMode);
+    lastIncBins = buildInclinationBins();
+    lastCountryBins = buildCountryBins();
+    redrawAlt();
+    redrawInc();
+    redrawCountry();
+    drawDonutChart();
 
-    const trail = Array.from({ length: 21 }, (_, sIdx) => {
-      const sampleDate = new Date(date.getTime() + (fragmentLifetimeSeconds * sIdx) / 20 * 1000);
-      return propagateObject({ kind: 'kepler', elements, epoch: date }, sampleDate)?.position;
-    }).filter(Boolean);
-    if (trail.length < 2) continue;
-    const color = index % 4 === 0 ? 0xf0a15e : 0xb9c7d2;
-    scene.addOrbitLine(trail, color, 0.34, fragmentGroup);
-    const marker = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.018, 0),
-      new THREE.MeshBasicMaterial({ color })
-    );
-    marker.position.copy(scene.toSceneVector(trail[trail.length - 1]));
-    fragmentGroup.add(marker);
-    generated += 1;
-  }
-  if (generated) $('clearCollision').disabled = false;
-  $('collisionStatus').textContent = generated
-    ? `Illustrative breakup only: displaced to Object A’s state at ${date.toISOString().replace('T', ' ').slice(0, 19)} UTC (${formatKm(separationKm)} calculated separation). ${generated} synthetic fragments propagated for 20 min with two-body mechanics.`
-    : 'No bound above-surface fragment trajectories resulted.';
-}
-
-async function initialise() {
-  const animate = () => {
-    scene?.render();
-    animationHandle = requestAnimationFrame(animate);
-  };
-  if (scene) animate();
-  window.addEventListener('pagehide', () => {
-    cancelAnimationFrame(animationHandle);
-    chartObserver?.disconnect();
-    scene?.dispose();
-  }, { once: true });
-
-  $('analysisStart').value = new Date().toISOString().slice(0, 16);
-
-  mountAiAnalyst($('trafficAiPanel'), {
-    title: 'AI Traffic & Conjunction Analyst',
-    subtitle: 'GEMINI · GROUNDED IN CATALOGUE & SOCRATES',
-    mode: 'traffic',
-    presets: [
-      { label: 'Interpret LEO congestion', question: 'Analyze the current LEO altitude shell and inclination distributions shown in the dashboard.', mode: 'traffic' },
-      { label: 'Explain closest approach', question: 'Interpret the currently calculated pairwise closest-approach result and explain what it can and cannot tell us about collision risk.', mode: 'conjunction' },
-      { label: 'Debris & constellation mix', question: 'Compare the debris, rocket body, and Starlink shares in the loaded catalogue and note any data gaps or stale TLE counts.', mode: 'traffic' }
-    ],
-    getContext: () => ({
-      summary: summaryData ? {
-        source: summaryData.source,
-        totalObjects: summaryData.totalObjects,
-        objectTypes: summaryData.objectTypes,
-        leoShells: summaryData.leoShellDistribution,
-        inclinations: summaryData.inclinationDistribution,
-        topConstellations: summaryData.constellations?.slice(0, 8),
-        debrisCountries: summaryData.debrisCountries?.slice(0, 8),
-        staleTleCount: summaryData.staleTleCount
-      } : null,
-      socratesTopEvents: socratesData?.events?.slice(0, 5) || [],
-      pairwiseAnalysis: analysis ? {
-        objectA: { id: lastPairObjects[0]?.id, name: lastPairObjects[0]?.name, type: lastPairObjects[0]?.objectType },
-        objectB: { id: lastPairObjects[1]?.id, name: lastPairObjects[1]?.name, type: lastPairObjects[1]?.objectType },
-        windowHours: analysisDurationSeconds / 3600,
-        closestUtc: analysis.closest.date.toISOString(),
-        minSeparationKm: Number(analysis.closest.separationKm.toFixed(3)),
-        relativeSpeedKmS: Number(analysis.closest.relativeVelocityKmS.toFixed(3))
-      } : null
-    })
-  });
-
-  const [catalog, socrates] = await Promise.all([
-    loadFullCatalogue(),
-    loadSocrates().catch((err) => ({ events: [], warning: err.message }))
-  ]);
-
-  objects = catalog.objects || [];
-  objectById = new Map(objects.map((o) => [o.id, o]));
-  summaryData = catalog.summary || null;
-
-  const badge = $('dataBadge');
-  badge.classList.remove('demo', 'warn');
-  if (catalog.source === 'keeptrack') {
-    $('dataStatus').textContent = `KEEPTRACK V4 · ${objects.length.toLocaleString()} OBJECTS · ${formatCatalogTimestamp(catalog.sourceUpdatedAt)}`;
-  } else if (catalog.source === 'celestrak-fallback' || catalog.source === 'live') {
-    badge.classList.add('warn');
-    $('dataStatus').textContent = `CELESTRAK FALLBACK · ${objects.length.toLocaleString()} OBJECTS`;
+    const params = new URLSearchParams(window.location.search);
+    const prefA = params.get('objectA') || allObjects[0]?.id || '';
+    const prefB = allObjects[1]?.id || allObjects[0]?.id || '';
+    populatePairSelect(el('selectA'), '', prefA);
+    populatePairSelect(el('selectB'), '', prefB);
+    if (allObjects.length >= 2) runClosestApproach();
   } else {
-    badge.classList.add('demo');
-    $('dataStatus').textContent = 'DEMO DATA · LIVE FEED UNAVAILABLE';
+    el('statusPill').classList.add('warn');
+    el('statusText').textContent = 'Error';
   }
-  if (catalog.attribution) $('catalogueAttribution').textContent = catalog.attribution;
 
-  renderIntelligenceCharts();
-  renderSocratesTable(socrates);
-
-  // Pick two distinct recognizable default objects (e.g., ISS and first distinct object)
-  const defaultA = objectById.get('25544') || objects[0];
-  const defaultB = objects.find((o) => o.id !== defaultA?.id && o.constellation !== defaultA?.constellation) || objects[1];
-  fillObjectSelect($('objectA'), defaultA?.id);
-  fillObjectSelect($('objectB'), defaultB?.id);
-  $('analyseButton').disabled = objects.length < 2;
-
-  let tA = 0;
-  let tB = 0;
-  $('searchA').addEventListener('input', () => {
-    clearTimeout(tA);
-    tA = setTimeout(() => fillObjectSelect($('objectA'), $('objectA').value, $('searchA').value), 160);
-  });
-  $('searchB').addEventListener('input', () => {
-    clearTimeout(tB);
-    tB = setTimeout(() => fillObjectSelect($('objectB'), $('objectB').value, $('searchB').value), 160);
-  });
-
-  ['objectA', 'objectB', 'analysisStart', 'analysisHours'].forEach((id) => {
-    $(id).addEventListener('change', () => {
-      clearAnalysisReadouts();
-      $('analysisMessage').textContent = 'Inputs changed. Recalculate closest approach.';
-    });
-  });
-  $('analyseButton').addEventListener('click', calculate);
-  $('hypotheticalCollision').addEventListener('click', runHypotheticalCollision);
-  $('clearCollision').addEventListener('click', () => {
-    clearSceneGroup(fragmentGroup);
-    $('clearCollision').disabled = true;
-    $('collisionStatus').textContent = 'Hypothetical fragments cleared.';
-  });
-  $('sampleIndex').addEventListener('input', updateSample);
-
-  chartObserver = new ResizeObserver(() => {
-    drawChart();
-    renderIntelligenceCharts();
-  });
-  chartObserver.observe(chartCanvas);
-  chartObserver.observe($('chartLeoShells'));
-
-  if (objects.length >= 2) calculate();
-}
-
-initialise();
+  if (socResult.status === 'fulfilled') {
+    renderSocrates(socResult.value);
+  } else {
+    renderSocrates({ events: [], warning: 'SOCRATES endpoint unavailable.' });
+  }
+})();

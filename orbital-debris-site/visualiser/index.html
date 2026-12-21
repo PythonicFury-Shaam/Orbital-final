@@ -1,128 +1,205 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#050a12">
-  <meta name="description" content="Explore the tracked Earth-orbital catalogue with SGP4 propagation, constellation and debris filters, and AI-assisted analysis.">
-  <title>Orbital Visualiser — ORBITAL</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/modules.css">
-  <script type="importmap">{"imports":{"three":"/assets/vendor/three.module.js","satellite.js":"/assets/vendor/satellite.es.js"}}</script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORBITAL — 3D Visualiser</title>
+  <meta name="description" content="Real-time SGP4/SDP4 orbital intelligence visualiser displaying the tracked Earth satellite, constellation, rocket body, and debris population." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/modules.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/assets/vendor/three.module.js",
+        "satellite.js": "/assets/vendor/satellite.es.js"
+      }
+    }
+  </script>
 </head>
-<body class="module-page">
-  <header class="topbar module-topbar">
-    <a class="brand" href="/"><span class="brand-symbol">◉</span><span>ORBITAL<span class="brand-sub">SPACE TRAFFIC / RESEARCH</span></span></a>
-    <nav aria-label="Platform navigation"><a href="/" class="module-home">HOME</a><a href="/visualiser" class="active">VISUALISER</a><a href="/traffic-analysis">TRAFFIC ANALYSIS</a><a href="/trajectory-lab">TRAJECTORY LAB</a></nav>
-    <a class="top-cta" href="/traffic-analysis">ANALYSE TRAFFIC <span>↗</span></a>
-    <button class="menu-btn" id="menuBtn" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+<body class="cr-page">
+  <header class="cr-topbar">
+    <a class="cr-brand" href="/" aria-label="ORBITAL Home">
+      <svg viewBox="0 0 46 34" fill="none" aria-hidden="true">
+        <ellipse cx="23" cy="17" rx="20" ry="7.5" transform="rotate(-24 23 17)" stroke="#38d9f5" stroke-width="2" opacity="0.92"/>
+        <circle cx="23" cy="17" r="9.5" fill="url(#orbG1)" stroke="#7cebff" stroke-width="1.2"/>
+        <path d="M5.5 23.2C9.8 25.4 20.4 23.8 30.8 18.7C35.9 16.2 39.8 13.4 41.3 11.2" stroke="#9bf2ff" stroke-width="2.1" stroke-linecap="round"/>
+        <defs>
+          <radialGradient id="orbG1" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#38d9f5"/>
+            <stop offset="65%" stop-color="#0b4f73"/>
+            <stop offset="100%" stop-color="#041c2c"/>
+          </radialGradient>
+        </defs>
+      </svg>
+      <span>ORBITAL</span>
+    </a>
+
+    <nav class="cr-nav" id="crNav" aria-label="Primary modules">
+      <a href="/visualiser" class="active" aria-current="page">Visualiser</a>
+      <a href="/traffic-analysis">Traffic Analysis</a>
+      <a href="/trajectory-lab">Trajectory Lab</a>
+      <a href="#aiAnalyst">AI Analyst</a>
+    </nav>
+
+    <div class="cr-status-wrap">
+      <a class="cr-home-link" href="/">Home</a>
+      <div class="cr-status-pill loading" id="statusPill" role="status" aria-live="polite">
+        <span class="cr-status-dot"></span>
+        <span id="statusText">Loading…</span>
+      </div>
+      <button class="cr-menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="crNav" aria-label="Toggle navigation">☰</button>
+    </div>
   </header>
-  <main class="module-main">
-    <section class="module-hero">
-      <div><p class="eyebrow"><span class="live-dot"></span> ORBITAL ENVIRONMENT / 01</p><h1>Orbital<br><em>visualiser.</em></h1><p class="module-lede">Explore tracked satellites, constellations, rocket bodies, and orbital debris propagated locally with SGP4 in an Earth-centred TEME view.</p></div>
-      <div class="data-badge" id="dataBadge" role="status"><span class="status-pulse"></span><span id="dataStatus">LOADING ORBITAL CATALOGUE…</span></div>
-    </section>
 
-    <section class="visualiser-toolbar" aria-label="Catalogue population totals">
-      <div class="visualiser-stat"><span>TOTAL TRACKED</span><strong id="statTotal">—</strong></div>
-      <div class="visualiser-stat"><span>SHOWING</span><strong id="statFiltered">—</strong></div>
-      <div class="visualiser-stat"><span>PAYLOADS</span><strong id="statPayloads">—</strong></div>
-      <div class="visualiser-stat"><span>STARLINK</span><strong id="statStarlink">—</strong></div>
-      <div class="visualiser-stat"><span>ROCKET BODIES</span><strong id="statRockets">—</strong></div>
-      <div class="visualiser-stat"><span>DEBRIS</span><strong id="statDebris">—</strong></div>
-      <div class="visualiser-stat"><span>UPDATED</span><strong id="statUpdated">—</strong></div>
-      <button id="refreshCatalogue" type="button" class="control-button">REFRESH FEED</button>
-    </section>
-
-    <section class="module-layout visualiser-layout">
-      <div class="scene-panel">
-        <canvas id="visualiserCanvas" aria-label="Interactive Earth-centred orbital visualisation"></canvas>
-        <div class="scene-hud hud-top"><span>TEME / GMST · LOCAL SGP4 PROPAGATION</span><span id="sceneClock">—</span></div>
-        <div class="scene-hud hud-bottom"><span>DRAG TO ROTATE · SCROLL TO ZOOM · CLICK OBJECT TO INSPECT</span><span id="sceneRenderNote">INSTANCED 3D MODELS · SCHEMATIC SCALE</span></div>
-        <div class="scene-legend">
-          <span><i class="legend-dot live-dot-color"></i> Starlink / Comms</span>
-          <span><i class="legend-dot oneweb-dot-color"></i> OneWeb</span>
-          <span><i class="legend-dot gnss-dot-color"></i> GNSS (GPS/Galileo/GLONASS/BeiDou)</span>
-          <span><i class="legend-dot station-dot-color"></i> Space Stations</span>
-          <span><i class="legend-dot rb-dot-color"></i> Rocket Bodies</span>
-          <span><i class="legend-dot debris-real-dot-color"></i> Tracked Debris</span>
-          <span><i class="legend-dot unclass-dot-color"></i> Unclassified / Other</span>
+  <main>
+    <section class="vis-viewport" aria-label="Interactive 3D orbital visualiser">
+      <div class="vis-canvas-host" id="canvasHost">
+        <canvas id="orbitalCanvas" aria-label="3D Earth with live tracked orbital objects"></canvas>
+        <div class="vis-hover-card" id="hoverCard" hidden>
+          <div class="vis-hover-name" id="hoverName">—</div>
+          <div class="vis-hover-meta" id="hoverMeta">—</div>
         </div>
       </div>
 
-      <aside class="module-sidebar">
-        <section class="control-card">
-          <div class="card-heading"><h2>Catalogue filters</h2><button id="resetFilters" class="text-button" type="button">RESET</button></div>
-          <input id="searchInput" class="search-input" type="search" placeholder="Search name or NORAD ID (e.g. ISS, STARLINK, 25544)…" aria-label="Search satellites by name or NORAD ID">
-          <div class="filter-grid">
-            <div class="filter-field"><label for="filterConstellation">CONSTELLATION</label><select id="filterConstellation" class="select-control"><option value="ALL">All</option></select></div>
-            <div class="filter-field"><label for="filterType">OBJECT TYPE</label><select id="filterType" class="select-control"><option value="ALL">All</option></select></div>
-            <div class="filter-field"><label for="filterRegime">REGIME</label><select id="filterRegime" class="select-control"><option value="ALL">All</option></select></div>
-            <div class="filter-field"><label for="filterStatus">STATUS</label><select id="filterStatus" class="select-control"><option value="ALL">All</option></select></div>
-            <div class="filter-field" style="grid-column:1/-1"><label for="filterCountry">COUNTRY / OPERATOR</label><select id="filterCountry" class="select-control"><option value="ALL">All</option></select></div>
-          </div>
-          <div class="count-pills" id="activeFilterSummary"></div>
-          <label class="check-row"><span>Show selected orbital plane</span><input id="showPlane" type="checkbox" checked><i></i></label>
-          <label class="check-row"><span>Reference LEO / MEO / GEO shells</span><input id="showShells" type="checkbox"><i></i></label>
-          <div class="selected-actions">
-            <button id="resetCamera" class="control-button" type="button">RESET CAMERA</button>
-          </div>
-        </section>
+      <div class="vis-banner-note" id="feedBanner" hidden role="status"></div>
 
-        <section class="control-card">
-          <div class="card-heading"><h2>Simulation clock</h2><span class="small-status">UTC / SGP4</span></div>
-          <output id="timeReadout" class="time-readout">—</output>
-          <div class="time-controls">
-            <button id="timePlay" type="button" class="control-button">Ⅱ PAUSE</button>
-            <label class="sr-only" for="timeRate">Simulation rate</label>
-            <select id="timeRate" class="select-control"><option value="1">1×</option><option value="60" selected>60×</option><option value="300">300×</option><option value="1800">1800×</option></select>
-            <button id="resetTime" type="button" class="control-button">NOW</button>
+      <!-- Floating Left Rail: Categories & View Options -->
+      <aside class="vis-left-rail" aria-label="Filters and view options">
+        <div class="cr-card vis-panel">
+          <div class="vis-panel-head">
+            <h2>Categories</h2>
+            <button type="button" class="cr-btn cr-btn-sm" id="accountingBtn" aria-haspopup="dialog">Accounting</button>
           </div>
-          <label class="field-label" for="timeOffset">OFFSET <output id="timeOffsetValue">0 min</output></label>
-          <input id="timeOffset" class="range-control" type="range" min="-180" max="180" step="1" value="0">
-        </section>
+          <div id="categoryToggles"></div>
+          <div class="vis-mini-stats">
+            <span id="visibleCountLabel">Visible: —</span>
+            <span id="loadedCountLabel">Loaded: —</span>
+          </div>
+        </div>
 
-        <section class="control-card object-card-panel">
-          <div class="card-heading"><h2>Matching objects</h2><span id="objectCount" class="small-status">LOADING</span></div>
-          <div id="objectList" class="object-list" aria-label="Select an orbital object"></div>
-          <div class="selected-object">
-            <span class="eyebrow">SELECTED OBJECT</span>
-            <h3 id="selectedName">Loading ephemerides…</h3>
-            <div class="selected-actions">
-              <button id="focusSelected" type="button" class="control-button" disabled>FOCUS CAMERA</button>
-            </div>
-            <dl>
-              <div><dt>NORAD ID</dt><dd id="selectedId">—</dd></div>
-              <div><dt>TYPE / STATUS</dt><dd id="selectedClass">—</dd></div>
-              <div><dt>CONSTELLATION</dt><dd id="selectedConstellation">—</dd></div>
-              <div><dt>CATEGORY</dt><dd id="selectedCategory">—</dd></div>
-              <div><dt>COUNTRY / RCS</dt><dd id="selectedCountry">—</dd></div>
-              <div><dt>LAUNCH DATE</dt><dd id="selectedLaunch">—</dd></div>
-              <div><dt>DIMENSIONS</dt><dd id="selectedDims">—</dd></div>
-              <div><dt>TLE EPOCH</dt><dd id="selectedEpoch">—</dd></div>
-              <div><dt>MEAN MOTION</dt><dd id="selectedMeanMotion">—</dd></div>
-              <div><dt>GP ELEMENTS</dt><dd id="selectedMeanElements">—</dd></div>
-              <div><dt>ALTITUDE</dt><dd id="selectedAltitude">—</dd></div>
-              <div><dt>LAT / LON</dt><dd id="selectedLatLon">—</dd></div>
-              <div><dt>SPEED</dt><dd id="selectedSpeed">—</dd></div>
-              <div><dt>OSCULATING</dt><dd id="selectedOsculating">—</dd></div>
-              <div><dt>PERIOD</dt><dd id="selectedPeriod">—</dd></div>
-              <div><dt>TEME · km</dt><dd id="selectedPosition">—</dd></div>
-            </dl>
-            <p id="selectedSource" class="field-note">—</p>
+        <div class="cr-card vis-panel">
+          <div class="vis-panel-head">
+            <h2>View Options</h2>
+            <button type="button" class="cr-btn cr-btn-sm" id="resetCameraBtn">Reset</button>
           </div>
-        </section>
+          <label class="vis-toggle">
+            <span class="vis-toggle-label"><span class="vis-toggle-name">Orbital Paths</span></span>
+            <input type="checkbox" id="togglePaths" checked />
+            <span class="vis-toggle-track" aria-hidden="true"></span>
+          </label>
+          <label class="vis-toggle">
+            <span class="vis-toggle-label"><span class="vis-toggle-name">LEO / MEO / GEO</span></span>
+            <input type="checkbox" id="toggleShells" checked />
+            <span class="vis-toggle-track" aria-hidden="true"></span>
+          </label>
+          <label class="vis-toggle">
+            <span class="vis-toggle-label"><span class="vis-toggle-name">Selected Plane</span></span>
+            <input type="checkbox" id="togglePlane" checked />
+            <span class="vis-toggle-track" aria-hidden="true"></span>
+          </label>
+          <label class="vis-toggle">
+            <span class="vis-toggle-label"><span class="vis-toggle-name">Labels / Reticle</span></span>
+            <input type="checkbox" id="toggleHover" checked />
+            <span class="vis-toggle-track" aria-hidden="true"></span>
+          </label>
+        </div>
+
+        <div class="cr-card vis-panel">
+          <div class="vis-panel-head">
+            <h2>Search Catalogue</h2>
+            <span class="cr-card-sub" id="searchCount">0</span>
+          </div>
+          <div class="vis-search-box">
+            <input type="search" id="searchInput" class="cr-input" placeholder="Name or NORAD ID…" aria-label="Search satellites by name or NORAD ID" autocomplete="off" />
+          </div>
+          <div class="vis-search-results" id="searchResults" role="listbox" aria-label="Matching orbital objects"></div>
+        </div>
       </aside>
+
+      <!-- Floating Right Rail: Object Info -->
+      <aside class="vis-right-rail" aria-label="Selected object telemetry">
+        <div class="cr-card vis-panel">
+          <div class="vis-panel-head">
+            <h2>Object Info</h2>
+            <span class="cr-card-sub" id="objRegimeTag">LEO</span>
+          </div>
+          <div class="vis-obj-preview" id="objPreview">
+            <div id="objSvgWrap" aria-hidden="true"></div>
+            <span class="vis-obj-preview-tag">Representative silhouette · not to scale</span>
+          </div>
+          <dl class="vis-obj-dl">
+            <div><dt>Name</dt><dd id="objName">Select an object</dd></div>
+            <div><dt>NORAD ID</dt><dd id="objId">—</dd></div>
+            <div><dt>Type</dt><dd id="objType">—</dd></div>
+            <div><dt>Constellation</dt><dd id="objConst">—</dd></div>
+            <div><dt>Status</dt><dd id="objStatus">—</dd></div>
+            <div><dt>Country</dt><dd id="objCountry">—</dd></div>
+            <div><dt>Altitude</dt><dd id="objAlt">—</dd></div>
+            <div><dt>Inclination</dt><dd id="objInc">—</dd></div>
+            <div><dt>Period</dt><dd id="objPeriod">—</dd></div>
+            <div><dt>Eccentricity</dt><dd id="objEcc">—</dd></div>
+            <div><dt>Epoch (UTC)</dt><dd id="objEpoch">—</dd></div>
+            <div><dt>Source</dt><dd id="objSource">—</dd></div>
+          </dl>
+          <div class="vis-obj-actions">
+            <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="focusObjBtn">Focus Camera</button>
+            <a class="cr-btn cr-btn-sm" id="compareObjLink" href="/traffic-analysis">Compare ↗</a>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Bottom Floating Clock Dock -->
+      <div class="vis-clock-dock" role="group" aria-label="Simulation clock controls">
+        <button type="button" class="vis-play-btn" id="playPauseBtn" aria-label="Pause simulation" aria-pressed="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" id="playIcon" aria-hidden="true">
+            <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
+            <rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>
+          </svg>
+        </button>
+        <button type="button" class="vis-step-btn" id="stepBackBtn" title="Step back 5 minutes" aria-label="Step back 5 minutes">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.5 3.5v9L3 8l5.5-4.5zm5.5 0v9L8.5 8 14 3.5z"/></svg>
+        </button>
+        <button type="button" class="vis-step-btn" id="stepFwdBtn" title="Step forward 5 minutes" aria-label="Step forward 5 minutes">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.5 3.5v9L13 8 7.5 3.5zM2 3.5v9L7.5 8 2 3.5z"/></svg>
+        </button>
+        <select id="speedSelect" class="vis-rate-select" aria-label="Simulation speed multiplier">
+          <option value="1">1×</option>
+          <option value="10">10×</option>
+          <option value="60" selected>60×</option>
+          <option value="300">300×</option>
+          <option value="1800">1800×</option>
+        </select>
+        <div class="vis-utc-pill" aria-live="off"><span>UTC:</span><strong id="utcClock">—</strong></div>
+        <button type="button" class="cr-btn cr-btn-sm" id="nowBtn">Now</button>
+      </div>
+
+      <!-- Bottom-Right Live XYZ Axes Gizmo -->
+      <svg class="vis-axes-gizmo" id="axesGizmo" viewBox="-46 -46 92 92" aria-hidden="true"></svg>
     </section>
 
-    <section class="ai-analyst-wrap" id="visualiserAiPanel" aria-label="AI Orbital Analyst"></section>
-
-    <p class="scientific-note"><strong>DATA NOTE</strong> Orbital elements are propagated locally using Vallado SGP4/SDP4 in the TEME frame with GMST Earth rotation. Raw GP mean elements are displayed separately from instantaneous osculating elements. Geometry sizes are enlarged for visibility; where real physical dimensions are unavailable from the catalogue, proxy silhouettes are representative only. No covariance or collision probability is implied.</p>
-    <p class="module-footer-attribution" id="catalogueAttribution">Orbital catalogue data via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0 — non-commercial use) aggregating Space-Track, CelesTrak, Vimpel, and SatNOGS.</p>
+    <section class="cr-below-wrap">
+      <div class="ai-analyst-wrap" id="aiAnalyst"></div>
+      <footer class="cr-footer-attr">
+        <span id="footerSourceInfo">Propagation: SGP4/SDP4 in TEME frame · GMST Earth rotation · UTC</span>
+        <span>Orbital catalogue via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0, non-commercial use) &amp; <a href="https://celestrak.org/" target="_blank" rel="noopener noreferrer">CelesTrak</a>.</span>
+      </footer>
+    </section>
   </main>
+
+  <!-- Catalogue Accounting Modal -->
+  <dialog class="cr-dialog" id="accountingDialog" aria-labelledby="accountingTitle">
+    <div class="cr-dialog-head">
+      <h3 id="accountingTitle">Catalogue Accounting &amp; Freshness</h3>
+      <button type="button" class="cr-btn cr-btn-sm" id="closeAccountingBtn">Close</button>
+    </div>
+    <p class="field-note" id="accSourceLine">Source: —</p>
+    <div class="acc-grid" id="accGrid"></div>
+    <p class="field-note" style="margin-bottom:6px">Excluded record samples (malformed / missing elements):</p>
+    <div class="acc-list" id="accExcludedList">None recorded.</div>
+  </dialog>
+
   <script type="module" src="/assets/js/visualiser.js"></script>
 </body>
 </html>

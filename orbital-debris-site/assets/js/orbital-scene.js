@@ -90,11 +90,21 @@ function createStarSpriteTexture() {
   return texture;
 }
 
-// Build a crisp merged satellite proxy geometry (bus + dual solar array wings) for InstancedMesh
-function createPayloadProxyGeometry() {
-  // Single clean winged-prism using BufferGeometry so we render 30k+ payloads in 1 draw call
-  const g = new THREE.BoxGeometry(1.9, 0.35, 0.85);
-  return g;
+function createSatPointTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.22, 'rgba(240,252,255,0.95)');
+  gradient.addColorStop(0.5, 'rgba(180,235,255,0.42)');
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  return texture;
 }
 
 function buildDetailedModel(object, colorHex = 0x70d9eb) {
@@ -190,23 +200,23 @@ function buildDetailedModel(object, colorHex = 0x70d9eb) {
 }
 
 export function getObjectColorHex(object) {
-  if (!object) return 0x70d9eb;
-  if (object.objectType === 'ROCKET BODY') return 0xf29f58;
-  if (object.objectType === 'DEBRIS') return 0xef5a5a;
-  if (object.objectType === 'UNCLASSIFIED') return 0x7f8ea3;
+  if (!object) return 0x38d9f5;
+  if (object.objectType === 'ROCKET BODY') return 0xf59e0b;
+  if (object.objectType === 'DEBRIS') return 0xfb7185;
+  if (object.objectType === 'UNCLASSIFIED') return 0x94a3b8;
   switch (object.constellation) {
-    case 'Space Stations': return 0xfff3b0;
-    case 'Starlink': return 0x56d8e8;
-    case 'OneWeb': return 0x7c9eff;
+    case 'Space Stations': return 0xfde68a;
+    case 'Starlink': return 0x38d9f5;
+    case 'OneWeb': return 0x60a5fa;
     case 'GPS':
     case 'Galileo':
     case 'GLONASS':
-    case 'BeiDou': return 0x7fe3a8;
-    case 'Iridium': return 0x62b6ff;
+    case 'BeiDou': return 0x34d399;
+    case 'Iridium': return 0x7dd3fc;
     default:
-      if (object.status === 'Defunct') return 0xc08497;
+      if (object.status === 'Defunct') return 0xc084fc;
       if (object.category === 'Weather') return 0x67e8f9;
-      if (object.category === 'Science / Earth Obs') return 0xa7f3d0;
+      if (object.category === 'Science / Earth Obs') return 0x6ee7b7;
       return 0x93c5fd;
   }
 }
@@ -260,6 +270,7 @@ export function createOrbitalScene(canvas) {
   const fallbackCloudTexture = createSolidTexture(0, 0, 0, 255);
   const fallbackNormalTexture = createSolidTexture(128, 128, 255, 255);
   const starSpriteTexture = createStarSpriteTexture();
+  const satPointTexture = createSatPointTexture();
 
   const earthUniforms = {
     uDayMap: { value: fallbackDayTexture },
@@ -474,11 +485,11 @@ export function createOrbitalScene(canvas) {
     };
   })();
 
-  const starCount = isSoftwareRenderer ? 1400 : 2800;
+  const starCount = isSoftwareRenderer ? 1200 : 2200;
   const starPositions = new Float32Array(starCount * 3);
   const starColors = new Float32Array(starCount * 3);
   for (let i = 0; i < starCount; i += 1) {
-    const radius = 32 + random() * 68;
+    const radius = 38 + random() * 82;
     const theta = random() * Math.PI * 2;
     const phi = Math.acos(2 * random() - 1);
     starPositions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
@@ -486,30 +497,30 @@ export function createOrbitalScene(canvas) {
     starPositions[i * 3 + 2] = radius * Math.cos(phi);
 
     const tint = random();
+    const dim = 0.45 + random() * 0.45;
     if (tint < 0.25) {
-      starColors[i * 3] = 0.78;
-      starColors[i * 3 + 1] = 0.88;
-      starColors[i * 3 + 2] = 1.0;
-    } else if (tint < 0.45) {
-      starColors[i * 3] = 1.0;
-      starColors[i * 3 + 1] = 0.90;
-      starColors[i * 3 + 2] = 0.76;
+      starColors[i * 3] = 0.72 * dim;
+      starColors[i * 3 + 1] = 0.86 * dim;
+      starColors[i * 3 + 2] = 1.0 * dim;
+    } else if (tint < 0.4) {
+      starColors[i * 3] = 1.0 * dim;
+      starColors[i * 3 + 1] = 0.9 * dim;
+      starColors[i * 3 + 2] = 0.76 * dim;
     } else {
-      const b = 0.70 + random() * 0.30;
-      starColors[i * 3] = b;
-      starColors[i * 3 + 1] = b;
-      starColors[i * 3 + 2] = b;
+      starColors[i * 3] = dim;
+      starColors[i * 3 + 1] = dim;
+      starColors[i * 3 + 2] = dim;
     }
   }
   const starGeometry = new THREE.BufferGeometry();
   starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
   starGeometry.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
   const stars = new THREE.Points(starGeometry, new THREE.PointsMaterial({
-    size: 0.38,
+    size: 0.22,
     map: starSpriteTexture,
     vertexColors: true,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.62,
     sizeAttenuation: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending
@@ -518,132 +529,279 @@ export function createOrbitalScene(canvas) {
   root.add(stars);
 
   // Reusable math scratchpads (zero-GC inside render/propagation loops)
-  const _matrix = new THREE.Matrix4();
-  const _quat = new THREE.Quaternion();
-  const _pos = new THREE.Vector3();
-  const _scale = new THREE.Vector3();
   const _color = new THREE.Color();
   const _eci = { x: 0, y: 0, z: 0 };
 
-  // Bulk InstancedMesh population manager
+  // Luminous sprite-point population manager (keeps ALL catalogue objects loaded; toggles visibility via alpha attribute)
   const populationGroup = new THREE.Group();
   root.add(populationGroup);
-  const popBuckets = {
-    payload: { objects: [], mesh: null, geom: createPayloadProxyGeometry(), baseScale: 0.014, mat: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }) },
-    rocket: { objects: [], mesh: null, geom: new THREE.CylinderGeometry(0.45, 0.45, 1.85, 6), baseScale: 0.017, mat: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }) },
-    debris: { objects: [], mesh: null, geom: new THREE.IcosahedronGeometry(0.75, 0), baseScale: 0.011, mat: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72 }) }
-  };
+  let popObjects = [];
+  let popPoints = null;
+  let popGeom = null;
+  let popPositions = null;
+  let popColors = null;
+  let popSizes = null;
+  let popAlphas = null;
+  let popValidFlags = null; // 1 = propagated, 0 = failed
+  let popVisibleFn = () => true;
   let popCursor = 0;
   let popTotal = 0;
-  let popAllBuckets = [];
+  let popPropagatedCount = 0;
+  let popFailedCount = 0;
+  let popVisibleCount = 0;
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+  const popMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      uPointMap: { value: satPointTexture },
+      uPixelRatio: { value: pixelRatio }
+    },
+    vertexShader: `
+      attribute float aSize;
+      attribute float aAlpha;
+      varying vec3 vColor;
+      varying float vAlpha;
+      uniform float uPixelRatio;
+      void main() {
+        vColor = color;
+        vAlpha = aAlpha;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        float dist = max(-mvPosition.z, 1.5);
+        gl_PointSize = clamp(aSize * uPixelRatio * (10.5 / dist), 1.6, 22.0);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uPointMap;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        if (vAlpha <= 0.01) discard;
+        vec4 tex = texture2D(uPointMap, gl_PointCoord);
+        if (tex.a < 0.06) discard;
+        gl_FragColor = vec4(vColor * (0.9 + tex.rgb * 0.4), tex.a * vAlpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    vertexColors: true,
+    blending: THREE.AdditiveBlending
+  });
+
+  function basePointSizeFor(obj) {
+    if (obj.constellation === 'Space Stations') return 11.5;
+    if (obj.constellation === 'Starlink') return 5.2;
+    if (obj.objectType === 'ROCKET BODY') return 5.8;
+    if (obj.objectType === 'DEBRIS') return 3.7;
+    if (obj.constellation === 'GPS' || obj.constellation === 'Galileo' || obj.constellation === 'GLONASS' || obj.constellation === 'BeiDou') return 6.2;
+    return 4.8;
+  }
 
   function clearPopulation() {
-    for (const key of Object.keys(popBuckets)) {
-      const b = popBuckets[key];
-      if (b.mesh) {
-        populationGroup.remove(b.mesh);
-        b.mesh.dispose?.();
-        b.mesh = null;
-      }
-      b.objects = [];
+    if (popPoints) {
+      populationGroup.remove(popPoints);
+      popPoints = null;
     }
+    if (popGeom) {
+      popGeom.dispose();
+      popGeom = null;
+    }
+    popObjects = [];
+    popPositions = null;
+    popColors = null;
+    popSizes = null;
+    popAlphas = null;
+    popValidFlags = null;
     popCursor = 0;
     popTotal = 0;
-    popAllBuckets = [];
+    popPropagatedCount = 0;
+    popFailedCount = 0;
+    popVisibleCount = 0;
   }
 
-  function setPopulation(objects, date = new Date(), { colorFn = getObjectColorHex } = {}) {
+  function setPopulation(objects, date = new Date(), { colorFn = getObjectColorHex, visibilityFn = null } = {}) {
     clearPopulation();
     if (!Array.isArray(objects) || !objects.length) return;
+    if (typeof visibilityFn === 'function') popVisibleFn = visibilityFn;
 
-    for (const obj of objects) {
-      if (obj.objectType === 'ROCKET BODY') popBuckets.rocket.objects.push(obj);
-      else if (obj.objectType === 'DEBRIS' || obj.objectType === 'UNCLASSIFIED') popBuckets.debris.objects.push(obj);
-      else popBuckets.payload.objects.push(obj);
-    }
+    popObjects = objects;
+    popTotal = objects.length;
+    popPositions = new Float32Array(popTotal * 3);
+    popColors = new Float32Array(popTotal * 3);
+    popSizes = new Float32Array(popTotal);
+    popAlphas = new Float32Array(popTotal);
+    popValidFlags = new Uint8Array(popTotal);
 
     const gmst = greenwichMeanSiderealTime(date);
-    for (const key of ['payload', 'rocket', 'debris']) {
-      const b = popBuckets[key];
-      if (!b.objects.length) continue;
-      const mesh = new THREE.InstancedMesh(b.geom, b.mat, b.objects.length);
-      mesh.frustumCulled = false;
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.userData.bucketKey = key;
-      mesh.renderOrder = 3;
+    let okCount = 0;
+    let failCount = 0;
+    let visCount = 0;
 
-      for (let i = 0; i < b.objects.length; i += 1) {
-        const obj = b.objects[i];
-        _color.setHex(colorFn(obj));
-        mesh.setColorAt(i, _color);
-        if (propagatePositionFast(obj, date, gmst, _eci)) {
-          _pos.set(_eci.x * WORLD_SCALE, _eci.z * WORLD_SCALE, -_eci.y * WORLD_SCALE);
-          const s = obj.constellation === 'Space Stations' ? b.baseScale * 2.4 : b.baseScale;
-          _scale.set(s, s, s);
-        } else {
-          _pos.set(9999, 9999, 9999);
-          _scale.set(0.0001, 0.0001, 0.0001);
-        }
-        _matrix.compose(_pos, _quat, _scale);
-        mesh.setMatrixAt(i, _matrix);
+    for (let i = 0; i < popTotal; i += 1) {
+      const obj = popObjects[i];
+      _color.setHex(colorFn(obj));
+      popColors[i * 3] = _color.r;
+      popColors[i * 3 + 1] = _color.g;
+      popColors[i * 3 + 2] = _color.b;
+      popSizes[i] = basePointSizeFor(obj);
+
+      if (propagatePositionFast(obj, date, gmst, _eci)) {
+        popPositions[i * 3] = _eci.x * WORLD_SCALE;
+        popPositions[i * 3 + 1] = _eci.z * WORLD_SCALE;
+        popPositions[i * 3 + 2] = -_eci.y * WORLD_SCALE;
+        popValidFlags[i] = 1;
+        okCount += 1;
+        const vis = popVisibleFn(obj) ? (obj.objectType === 'DEBRIS' ? 0.78 : 0.96) : 0;
+        popAlphas[i] = vis;
+        if (vis > 0) visCount += 1;
+      } else {
+        popPositions[i * 3] = 99999;
+        popPositions[i * 3 + 1] = 99999;
+        popPositions[i * 3 + 2] = 99999;
+        popValidFlags[i] = 0;
+        popAlphas[i] = 0;
+        failCount += 1;
       }
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      populationGroup.add(mesh);
-      b.mesh = mesh;
-      popAllBuckets.push(b);
     }
-    popTotal = objects.length;
+    popPropagatedCount = okCount;
+    popFailedCount = failCount;
+    popVisibleCount = visCount;
+
+    popGeom = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(popPositions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    popGeom.setAttribute('position', posAttr);
+    popGeom.setAttribute('color', new THREE.BufferAttribute(popColors, 3));
+    popGeom.setAttribute('aSize', new THREE.BufferAttribute(popSizes, 1));
+    const alphaAttr = new THREE.BufferAttribute(popAlphas, 1);
+    alphaAttr.setUsage(THREE.DynamicDrawUsage);
+    popGeom.setAttribute('aAlpha', alphaAttr);
+
+    popPoints = new THREE.Points(popGeom, popMaterial);
+    popPoints.frustumCulled = false;
+    popPoints.renderOrder = 3;
+    populationGroup.add(popPoints);
     popCursor = 0;
   }
 
-  function updatePopulation(date = new Date(), maxPerTick = 5000) {
-    if (!popTotal) return;
+  function applyVisibilityFilter(visibilityFn) {
+    popVisibleFn = typeof visibilityFn === 'function' ? visibilityFn : () => true;
+    if (!popGeom || !popAlphas || !popTotal) return { visible: 0, hidden: 0 };
+    let visCount = 0;
+    for (let i = 0; i < popTotal; i += 1) {
+      if (!popValidFlags[i]) {
+        popAlphas[i] = 0;
+        continue;
+      }
+      const obj = popObjects[i];
+      const show = popVisibleFn(obj);
+      popAlphas[i] = show ? (obj.objectType === 'DEBRIS' ? 0.78 : 0.96) : 0;
+      if (show) visCount += 1;
+    }
+    popVisibleCount = visCount;
+    popGeom.attributes.aAlpha.needsUpdate = true;
+    return { visible: visCount, hidden: Math.max(0, popPropagatedCount - visCount) };
+  }
+
+  function getPopulationStats() {
+    return {
+      totalLoaded: popTotal,
+      propagated: popPropagatedCount,
+      failed: popFailedCount,
+      visible: popVisibleCount,
+      hiddenByFilter: Math.max(0, popPropagatedCount - popVisibleCount)
+    };
+  }
+
+  function updatePopulation(date = new Date(), maxPerTick = 6000) {
+    if (!popTotal || !popGeom) return;
     const gmst = greenwichMeanSiderealTime(date);
     const budget = popTotal <= maxPerTick ? popTotal : (isSoftwareRenderer ? Math.min(2000, maxPerTick) : maxPerTick);
 
     let processed = 0;
-    let remainingStart = popCursor;
-
+    let idx = popCursor;
     while (processed < budget) {
-      let idx = remainingStart;
-      let chosen = null;
-      for (const b of popAllBuckets) {
-        if (idx < b.objects.length) {
-          chosen = { b, localIndex: idx };
-          break;
-        }
-        idx -= b.objects.length;
-      }
-      if (!chosen) {
-        remainingStart = 0;
-        continue;
-      }
-      const { b, localIndex } = chosen;
-      const obj = b.objects[localIndex];
+      const obj = popObjects[idx];
       if (propagatePositionFast(obj, date, gmst, _eci)) {
-        _pos.set(_eci.x * WORLD_SCALE, _eci.z * WORLD_SCALE, -_eci.y * WORLD_SCALE);
-        const s = obj.constellation === 'Space Stations' ? b.baseScale * 2.4 : b.baseScale;
-        _scale.set(s, s, s);
+        popPositions[idx * 3] = _eci.x * WORLD_SCALE;
+        popPositions[idx * 3 + 1] = _eci.z * WORLD_SCALE;
+        popPositions[idx * 3 + 2] = -_eci.y * WORLD_SCALE;
+        popValidFlags[idx] = 1;
       } else {
-        _pos.set(9999, 9999, 9999);
-        _scale.set(0.0001, 0.0001, 0.0001);
+        popPositions[idx * 3] = 99999;
+        popPositions[idx * 3 + 1] = 99999;
+        popPositions[idx * 3 + 2] = 99999;
+        popValidFlags[idx] = 0;
+        popAlphas[idx] = 0;
       }
-      _matrix.compose(_pos, _quat, _scale);
-      b.mesh.setMatrixAt(localIndex, _matrix);
-      b.mesh.userData._dirty = true;
       processed += 1;
-      remainingStart = (remainingStart + 1) % popTotal;
+      idx = (idx + 1) % popTotal;
     }
+    popCursor = idx;
+    popGeom.attributes.position.needsUpdate = true;
+  }
 
-    popCursor = remainingStart;
-    for (const b of popAllBuckets) {
-      if (b.mesh && b.mesh.userData._dirty) {
-        b.mesh.instanceMatrix.needsUpdate = true;
-        b.mesh.userData._dirty = false;
+  // Population orbital paths group (thin sweeping arcs around Earth matching control-room view)
+  const sampleOrbitsGroup = new THREE.Group();
+  root.add(sampleOrbitsGroup);
+
+  function clearSampleOrbits() {
+    while (sampleOrbitsGroup.children.length) {
+      const child = sampleOrbitsGroup.children[0];
+      sampleOrbitsGroup.remove(child);
+      child.geometry?.dispose();
+      child.material?.dispose();
+    }
+  }
+
+  function setSampleOrbits(objects, date = new Date(), { maxPaths = 110, opacity = 0.22, visible = true } = {}) {
+    clearSampleOrbits();
+    sampleOrbitsGroup.visible = visible;
+    if (!Array.isArray(objects) || !objects.length || !visible) return;
+    const stride = Math.max(1, Math.floor(objects.length / maxPaths));
+    let built = 0;
+    for (let i = 0; i < objects.length && built < maxPaths; i += stride) {
+      const obj = objects[i];
+      const state = propagateObject(obj, date);
+      if (!state?.position) continue;
+      const osc = stateToElements(state);
+      const period = orbitalPeriodSeconds(osc.a);
+      if (!Number.isFinite(period) || period <= 0) continue;
+      const capped = Math.min(period, 26 * 3600);
+      const steps = obj.regime === 'GEO' || obj.regime === 'MEO' ? 72 : 52;
+      const pts = [];
+      for (let s = 0; s <= steps; s += 1) {
+        const dt = new Date(date.getTime() + (capped * s) / steps * 1000);
+        const st = propagateObject(obj, dt);
+        if (st?.position) pts.push(st.position);
+      }
+      if (pts.length >= 4) {
+        addOrbitLine(pts, getObjectColorHex(obj), obj.constellation === 'Starlink' ? opacity * 1.15 : opacity, sampleOrbitsGroup, true);
+        built += 1;
       }
     }
   }
+
+  function setSampleOrbitsVisible(visible) {
+    sampleOrbitsGroup.visible = Boolean(visible);
+  }
+
+  // Hover highlight reticle
+  const hoverRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.065, 0.082, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x38d9f5,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    })
+  );
+  hoverRing.visible = false;
+  hoverRing.renderOrder = 6;
+  root.add(hoverRing);
+  let hoveredObject = null;
+  let lastHoverCheckMs = 0;
 
   // Focused selected-object overlay (detailed hero model + full orbit + translucent orbital plane)
   const focusGroup = new THREE.Group();
@@ -758,6 +916,8 @@ export function createOrbitalScene(canvas) {
   const layers = new Map();
   const pickables = [];
   let onSelect = () => {};
+  let onHover = null;
+  let onOrientationChange = null;
   let dragged = false;
   let pointerDown = null;
   let rotationX = 0.18;
@@ -777,6 +937,25 @@ export function createOrbitalScene(canvas) {
     const line = closed
       ? new THREE.LineLoop(geometry, material)
       : new THREE.Line(geometry, material);
+    line.renderOrder = 2;
+    parent.add(line);
+    return line;
+  }
+
+  function addDashedOrbitLine(points, color = 0xdbeafe, opacity = 0.78, parent = root, dashSize = 0.14, gapSize = 0.11) {
+    const vectors = points.map(toSceneVector).filter((point) => point.toArray().every(Number.isFinite));
+    if (vectors.length < 2) return null;
+    const geometry = new THREE.BufferGeometry().setFromPoints(vectors);
+    const material = new THREE.LineDashedMaterial({
+      color,
+      transparent: true,
+      opacity,
+      dashSize,
+      gapSize,
+      depthWrite: false
+    });
+    const line = new THREE.Line(geometry, material);
+    line.computeLineDistances();
     line.renderOrder = 2;
     parent.add(line);
     return line;
@@ -822,7 +1001,34 @@ export function createOrbitalScene(canvas) {
 
   const raycaster = new THREE.Raycaster();
   raycaster.params.Line.threshold = 0.05;
+  raycaster.params.Points.threshold = 0.09;
   const pointer = new THREE.Vector2();
+
+  function pickAtClientPos(clientX, clientY) {
+    const bounds = canvas.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return null;
+    pointer.x = ((clientX - bounds.left) / bounds.width) * 2 - 1;
+    pointer.y = -((clientY - bounds.top) / bounds.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+
+    if (pickables.length) {
+      const hit = raycaster.intersectObjects(pickables, false)[0];
+      if (hit?.object?.userData?.object) {
+        return { object: hit.object.userData.object, point: hit.point };
+      }
+    }
+
+    if (popPoints && popAlphas) {
+      const hits = raycaster.intersectObject(popPoints, false);
+      for (const hit of hits) {
+        const idx = hit.index;
+        if (idx !== undefined && popAlphas[idx] > 0.05 && popValidFlags[idx] && popObjects[idx]) {
+          return { object: popObjects[idx], index: idx, point: hit.point };
+        }
+      }
+    }
+    return null;
+  }
 
   canvas.addEventListener('pointerdown', (event) => {
     pointerDown = { x: event.clientX, y: event.clientY };
@@ -831,42 +1037,53 @@ export function createOrbitalScene(canvas) {
     try { canvas.setPointerCapture(event.pointerId); } catch {}
   });
   canvas.addEventListener('pointermove', (event) => {
-    if (!pointerDown) return;
-    const dx = event.clientX - pointerDown.x;
-    const dy = event.clientY - pointerDown.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) dragged = true;
-    rotationY += dx * 0.006;
-    rotationX = THREE.MathUtils.clamp(rotationX + dy * 0.004, -Math.PI * 0.48, Math.PI * 0.48);
-    pointerDown = { x: event.clientX, y: event.clientY };
+    if (pointerDown) {
+      const dx = event.clientX - pointerDown.x;
+      const dy = event.clientY - pointerDown.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) dragged = true;
+      rotationY += dx * 0.006;
+      rotationX = THREE.MathUtils.clamp(rotationX + dy * 0.004, -Math.PI * 0.48, Math.PI * 0.48);
+      pointerDown = { x: event.clientX, y: event.clientY };
+      if (onHover) onHover(null);
+      hoverRing.visible = false;
+      return;
+    }
+
+    if (onHover) {
+      const now = performance.now();
+      if (now - lastHoverCheckMs < 42) return;
+      lastHoverCheckMs = now;
+      const picked = pickAtClientPos(event.clientX, event.clientY);
+      const bounds = canvas.getBoundingClientRect();
+      if (picked) {
+        hoveredObject = picked.object;
+        hoverRing.position.copy(root.worldToLocal(picked.point.clone()));
+        hoverRing.visible = true;
+        hoverRing.lookAt(camera.position);
+        canvas.style.cursor = 'pointer';
+        onHover({
+          object: picked.object,
+          x: event.clientX - bounds.left,
+          y: event.clientY - bounds.top
+        });
+      } else if (hoveredObject) {
+        hoveredObject = null;
+        hoverRing.visible = false;
+        canvas.style.cursor = 'grab';
+        onHover(null);
+      }
+    }
+  });
+  canvas.addEventListener('pointerleave', () => {
+    hoveredObject = null;
+    hoverRing.visible = false;
+    if (onHover) onHover(null);
   });
   canvas.addEventListener('pointerup', (event) => {
     pointerDown = null;
     if (!dragged) {
-      const bounds = canvas.getBoundingClientRect();
-      if (!bounds.width || !bounds.height) return;
-      pointer.x = ((event.clientX - bounds.left) / bounds.width) * 2 - 1;
-      pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
-
-      if (pickables.length) {
-        const hit = raycaster.intersectObjects(pickables, false)[0];
-        if (hit?.object?.userData?.object) {
-          onSelect(hit.object.userData.object);
-          return;
-        }
-      }
-
-      const instancedMeshes = popAllBuckets.map((b) => b.mesh).filter(Boolean);
-      if (instancedMeshes.length) {
-        const hits = raycaster.intersectObjects(instancedMeshes, false);
-        if (hits.length) {
-          const hit = hits[0];
-          const bucketKey = hit.object?.userData?.bucketKey;
-          const bucket = popBuckets[bucketKey];
-          const picked = bucket?.objects?.[hit.instanceId];
-          if (picked) onSelect(picked);
-        }
-      }
+      const picked = pickAtClientPos(event.clientX, event.clientY);
+      if (picked?.object) onSelect(picked.object);
     }
   });
   canvas.addEventListener('pointercancel', () => { pointerDown = null; });
@@ -956,6 +1173,8 @@ export function createOrbitalScene(canvas) {
       const reticle = focusedMarker.getObjectByName('reticle');
       if (reticle) reticle.lookAt(camera.position);
     }
+    if (hoverRing.visible) hoverRing.lookAt(camera.position);
+    if (onOrientationChange) onOrientationChange({ rotationX, rotationY });
 
     renderer.render(scene, camera);
   }
@@ -970,21 +1189,30 @@ export function createOrbitalScene(canvas) {
     layers,
     toSceneVector,
     addOrbitLine,
+    addDashedOrbitLine,
     addOrbitalPlane,
     addLayer,
     addMarker,
     setPopulation,
     updatePopulation,
+    applyVisibilityFilter,
+    getPopulationStats,
     clearPopulation,
+    setSampleOrbits,
+    setSampleOrbitsVisible,
+    clearSampleOrbits,
     setFocusedObject,
     updateFocusedObject,
     clearFocusVisuals,
     focusCameraOnObject,
     onSelect(callback) { onSelect = callback; },
+    onHover(callback) { onHover = callback; },
+    onOrientationChange(callback) { onOrientationChange = callback; },
     resetCamera,
     render,
     dispose() {
       clearPopulation();
+      clearSampleOrbits();
       clearFocusVisuals();
       fallbackDayTexture.dispose();
       fallbackNightTexture.dispose();
@@ -992,11 +1220,9 @@ export function createOrbitalScene(canvas) {
       fallbackCloudTexture.dispose();
       fallbackNormalTexture.dispose();
       starSpriteTexture.dispose();
+      satPointTexture.dispose();
+      popMaterial.dispose();
       loadedTextures.forEach((texture) => texture.dispose());
-      Object.values(popBuckets).forEach((b) => {
-        b.geom?.dispose();
-        b.mat?.dispose();
-      });
       const disposedMaterials = new Set();
       scene.traverse((object) => {
         object.geometry?.dispose();

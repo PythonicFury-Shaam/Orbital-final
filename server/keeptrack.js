@@ -30,7 +30,8 @@ const cache = {
   socrates: null,
   socratesFetchedAt: null,
   socratesInFlight: null,
-  debrisCount: null
+  debrisCount: null,
+  accounting: null
 };
 
 function captureRateLimit(headers) {
@@ -52,39 +53,163 @@ function makeAuthHeaders(extra = {}) {
   return key ? { 'X-API-Key': key, ...extra } : { ...extra };
 }
 
-function extractNoradId(tle1) {
-  if (typeof tle1 !== 'string' || tle1.length < 7) return '';
-  return tle1.slice(2, 7).trim();
+function extractNoradId(raw) {
+  if (typeof raw === 'string') {
+    if (raw.length < 7) return '';
+    return raw.slice(2, 7).trim();
+  }
+  if (!raw || typeof raw !== 'object') return '';
+  // Prefer explicit extended catalogue IDs (handles >99,999 IDs that overflow classic 5-char TLE fields)
+  const explicit = raw.noradCatId ?? raw.NORAD_CAT_ID ?? raw.sccNum ?? raw.satId ?? raw.id;
+  if (explicit !== undefined && explicit !== null && String(explicit).trim() !== '') {
+    return String(explicit).trim();
+  }
+  if (typeof raw.tle1 === 'string' && raw.tle1.length >= 7) {
+    return raw.tle1.slice(2, 7).trim();
+  }
+  return '';
+}
+
+async function fetchWithRetry(url, options = {}, retries = 2) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const res = await fetch(url, options);
+      if (res.status >= 500 && res.status < 600 && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+  throw lastErr;
 }
 
 function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
   const seen = new Set();
   const classified = [];
   const tuples = [];
+  const accounting = {
+    rawReturned: Array.isArray(briefRecords) ? briefRecords.length : 0,
+    duplicatesRemoved: 0,
+    missingOrInvalidElements: 0,
+    usableElements: 0,
+    tleRecords: 0,
+    ommRecords: 0,
+    excludedSamples: []
+  };
+
+  const recordExclusion = (id, name, reason) => {
+    if (accounting.excludedSamples.length < 25) {
+      accounting.excludedSamples.push({ id: id || 'UNKNOWN', name: name || 'Unnamed', reason });
+    }
+  };
 
   for (const raw of briefRecords) {
-    if (!raw || typeof raw.tle1 !== 'string' || typeof raw.tle2 !== 'string') continue;
-    const id = extractNoradId(raw.tle1);
-    if (!id || seen.has(id)) continue;
+    if (!raw || typeof raw !== 'object') {
+      accounting.missingOrInvalidElements += 1;
+      recordExclusion('', '', 'Malformed null/non-object record');
+      continue;
+    }
+    const id = extractNoradId(raw);
+    const hasTle = typeof raw.tle1 === 'string' && raw.tle1.startsWith('1 ') && typeof raw.tle2 === 'string' && raw.tle2.startsWith('2 ');
+    const hasOmm = !hasTle && raw.MEAN_MOTION !== undefined && raw.INCLINATION !== undefined && raw.EPOCH;
+    if (!id) {
+      accounting.missingOrInvalidElements += 1;
+      recordExclusion('', raw.name, 'Missing catalogue identifier');
+      continue;
+    }
+    if (seen.has(id)) {
+      accounting.duplicatesRemoved += 1;
+      continue;
+    }
+    if (!hasTle && !hasOmm) {
+      accounting.missingOrInvalidElements += 1;
+      recordExclusion(id, raw.name, 'Missing usable TLE and OMM elements');
+      continue;
+    }
     seen.add(id);
 
     const extra = debrisMetaMap?.get(id);
-    const name = String(raw.name || extra?.name || `OBJECT ${id}`).trim();
+    const name = String(raw.name || extra?.name || raw.OBJECT_NAME || `OBJECT ${id}`).trim();
     const altName = raw.altName || extra?.altName || '';
     const source = String(raw.source || extra?.source || 'spacetrack').toLowerCase();
-    const objectType = classifyObjectType(raw.type ?? extra?.type, name, source);
+    const objectType = classifyObjectType(raw.type ?? extra?.type ?? raw.OBJECT_TYPE, name, source);
     const status = classifyStatus(raw.status ?? extra?.status, objectType);
     const constellation = classifyConstellation(name, altName);
     const purpose = String(raw.purpose || extra?.purpose || '').trim();
     const category = classifyCategory(objectType, status, constellation, purpose, name);
-    const elements = parseTleMeanElements(raw.tle2);
+
+    let elements = null;
+    let epoch = null;
+    let tle1 = '';
+    let tle2 = '';
+    if (hasTle) {
+      tle1 = raw.tle1;
+      tle2 = raw.tle2;
+      elements = parseTleMeanElements(tle2);
+      epoch = parseTleEpochIso(tle1);
+      if (!elements) {
+        accounting.missingOrInvalidElements += 1;
+        recordExclusion(id, name, 'Invalid TLE mean elements');
+        continue;
+      }
+      accounting.tleRecords += 1;
+    } else if (hasOmm) {
+      const nRevDay = Number(raw.MEAN_MOTION);
+      const ecc = Number(raw.ECCENTRICITY ?? 0);
+      const incDeg = Number(raw.INCLINATION);
+      if (!Number.isFinite(nRevDay) || nRevDay <= 0 || !Number.isFinite(incDeg)) {
+        accounting.missingOrInvalidElements += 1;
+        recordExclusion(id, name, 'Invalid OMM mean elements');
+        continue;
+      }
+      const nRadSec = (nRevDay * Math.PI * 2) / 86400;
+      const semiMajorAxisKm = Math.cbrt(398600.4418 / (nRadSec * nRadSec));
+      elements = {
+        incDeg,
+        raanDeg: Number(raw.RA_OF_ASC_NODE ?? 0),
+        ecc,
+        argpDeg: Number(raw.ARG_OF_PERICENTER ?? 0),
+        meanAnomalyDeg: Number(raw.MEAN_ANOMALY ?? 0),
+        meanMotionRevDay: nRevDay,
+        semiMajorAxisKm,
+        perigeeAltKm: semiMajorAxisKm * (1 - ecc) - 6378.137,
+        apogeeAltKm: semiMajorAxisKm * (1 + ecc) - 6378.137,
+        meanAltKm: semiMajorAxisKm - 6378.137
+      };
+      const parsedEpoch = new Date(raw.EPOCH);
+      epoch = Number.isFinite(parsedEpoch.getTime()) ? parsedEpoch : null;
+      tle1 = 'OMM';
+      tle2 = JSON.stringify({
+        OBJECT_NAME: name,
+        NORAD_CAT_ID: id,
+        EPOCH: raw.EPOCH,
+        MEAN_MOTION: nRevDay,
+        ECCENTRICITY: ecc,
+        INCLINATION: incDeg,
+        RA_OF_ASC_NODE: elements.raanDeg,
+        ARG_OF_PERICENTER: elements.argpDeg,
+        MEAN_ANOMALY: elements.meanAnomalyDeg,
+        BSTAR: Number(raw.BSTAR ?? 0),
+        TIME_SYSTEM: raw.TIME_SYSTEM || 'UTC'
+      });
+      accounting.ommRecords += 1;
+    }
+
+    accounting.usableElements += 1;
     const regime = classifyRegime(elements);
-    const country = normalizeCountry(raw.country || extra?.country);
+    const country = normalizeCountry(raw.country || extra?.country || raw.COUNTRY_CODE);
     const rawCountry = String(raw.country || extra?.country || '').trim();
     const launchDate = raw.launchDate || extra?.launchDate || null;
     const rcs = raw.rcs || extra?.rcs || null;
-    const epoch = parseTleEpochIso(raw.tle1);
-    const dims = extra && (extra.length || extra.diameter || extra.span)
+    const dims = extra && (extra.length || extra.diameter || extra.span || extra.Mass || extra.dryMass || extra.launchMass)
       ? {
           l: extra.length ? Number(extra.length) : null,
           d: extra.diameter ? Number(extra.diameter) : null,
@@ -108,30 +233,15 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
       epochMs: epoch ? epoch.getTime() : null
     });
 
-    // Compact tuple format for fast wire transfer across 51k+ objects:
-    // [0:id, 1:name, 2:tle1, 3:tle2, 4:objectType, 5:status, 6:constellation, 7:category, 8:regime, 9:country, 10:purpose, 11:launchDate, 12:rcs, 13:source, 14:altName, 15:rawCountry, 16:dims]
+    // Compact tuple format:
+    // [0:id, 1:name, 2:tle1 (or 'OMM'), 3:tle2 (or OMM JSON), 4:objectType, 5:status, 6:constellation, 7:category, 8:regime, 9:country, 10:purpose, 11:launchDate, 12:rcs, 13:source, 14:altName, 15:rawCountry, 16:dims]
     tuples.push([
-      id,
-      name,
-      raw.tle1,
-      raw.tle2,
-      objectType,
-      status,
-      constellation,
-      category,
-      regime,
-      country,
-      purpose,
-      launchDate,
-      rcs,
-      source,
-      altName,
-      rawCountry,
-      dims
+      id, name, tle1, tle2, objectType, status, constellation, category, regime,
+      country, purpose, launchDate, rcs, source, altName, rawCountry, dims
     ]);
   }
 
-  return { classified, tuples };
+  return { classified, tuples, accounting };
 }
 
 function parseCelesTrakTleFallback(text) {
@@ -139,6 +249,15 @@ function parseCelesTrakTleFallback(text) {
   const classified = [];
   const tuples = [];
   const seen = new Set();
+  const accounting = {
+    rawReturned: 0,
+    duplicatesRemoved: 0,
+    missingOrInvalidElements: 0,
+    usableElements: 0,
+    tleRecords: 0,
+    ommRecords: 0,
+    excludedSamples: []
+  };
 
   for (let i = 0; i + 2 < lines.length;) {
     const name = lines[i];
@@ -148,37 +267,44 @@ function parseCelesTrakTleFallback(text) {
       i += 1;
       continue;
     }
+    accounting.rawReturned += 1;
     const id = extractNoradId(tle1);
-    if (id && !seen.has(id)) {
-      seen.add(id);
-      const objectType = classifyObjectType(1, name, 'celestrak');
-      const status = 'Operational';
-      const constellation = classifyConstellation(name, '');
-      const category = classifyCategory(objectType, status, constellation, '', name);
-      const elements = parseTleMeanElements(tle2);
-      const regime = classifyRegime(elements);
-      const epoch = parseTleEpochIso(tle1);
-      classified.push({
-        id,
-        name,
-        objectType,
-        status,
-        constellation,
-        category,
-        regime,
-        country: 'INTL',
-        source: 'celestrak',
-        elements,
-        epochMs: epoch ? epoch.getTime() : null
-      });
-      tuples.push([
-        id, name, tle1, tle2, objectType, status, constellation, category, regime,
-        'INTL', '', null, null, 'celestrak', '', '', null
-      ]);
+    if (!id) {
+      accounting.missingOrInvalidElements += 1;
+      i += 3;
+      continue;
     }
+    if (seen.has(id)) {
+      accounting.duplicatesRemoved += 1;
+      i += 3;
+      continue;
+    }
+    const elements = parseTleMeanElements(tle2);
+    if (!elements) {
+      accounting.missingOrInvalidElements += 1;
+      i += 3;
+      continue;
+    }
+    seen.add(id);
+    const objectType = classifyObjectType(1, name, 'celestrak');
+    const status = 'Operational';
+    const constellation = classifyConstellation(name, '');
+    const category = classifyCategory(objectType, status, constellation, '', name);
+    const regime = classifyRegime(elements);
+    const epoch = parseTleEpochIso(tle1);
+    accounting.usableElements += 1;
+    accounting.tleRecords += 1;
+    classified.push({
+      id, name, objectType, status, constellation, category, regime,
+      country: 'INTL', source: 'celestrak', elements, epochMs: epoch ? epoch.getTime() : null
+    });
+    tuples.push([
+      id, name, tle1, tle2, objectType, status, constellation, category, regime,
+      'INTL', '', null, null, 'celestrak', '', '', null
+    ]);
     i += 3;
   }
-  return { classified, tuples };
+  return { classified, tuples, accounting };
 }
 
 async function fetchKeepTrackCatalogue() {
@@ -186,10 +312,10 @@ async function fetchKeepTrackCatalogue() {
   let remoteUpdatedAt = null;
   let remoteEtag = null;
   try {
-    const metaRes = await fetch(`${KEEPTRACK_BASE}/v4/sats/brief/last-update`, {
+    const metaRes = await fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief/last-update`, {
       headers: makeAuthHeaders(),
       signal: AbortSignal.timeout(8000)
-    });
+    }, 1);
     captureRateLimit(metaRes.headers);
     if (metaRes.ok) {
       const meta = await metaRes.json();
@@ -211,10 +337,10 @@ async function fetchKeepTrackCatalogue() {
   if (cache.source === 'keeptrack' && cache.etag) {
     briefHeaders['If-None-Match'] = cache.etag;
   }
-  const briefRes = await fetch(`${KEEPTRACK_BASE}/v4/sats/brief`, {
+  const briefRes = await fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief`, {
     headers: briefHeaders,
     signal: AbortSignal.timeout(45000)
-  });
+  }, 2);
   captureRateLimit(briefRes.headers);
 
   if (briefRes.status === 304 && cache.cataloguePayload) {
@@ -246,7 +372,7 @@ async function fetchKeepTrackCatalogue() {
       const list = await r.json();
       if (Array.isArray(list)) {
         for (const item of list) {
-          const id = extractNoradId(item?.tle1);
+          const id = extractNoradId(item);
           if (id) debrisMetaMap.set(id, item);
         }
       }
@@ -261,7 +387,7 @@ async function fetchKeepTrackCatalogue() {
       const list = await r.json();
       if (Array.isArray(list)) {
         for (const item of list) {
-          const id = extractNoradId(item?.tle1);
+          const id = extractNoradId(item);
           if (id && !debrisMetaMap.has(id)) debrisMetaMap.set(id, item);
         }
       }
@@ -278,7 +404,7 @@ async function fetchKeepTrackCatalogue() {
     })()
   ]);
 
-  const { classified, tuples } = normalizeKeepTrackRecords(briefRecords, debrisMetaMap);
+  const { classified, tuples, accounting } = normalizeKeepTrackRecords(briefRecords, debrisMetaMap);
   const nowIso = new Date().toISOString();
   const summary = computeSummary(classified, {
     source: 'keeptrack',
@@ -288,16 +414,18 @@ async function fetchKeepTrackCatalogue() {
     sourceUpdatedAt: remoteUpdatedAt || briefRes.headers.get('last-modified') || nowIso,
     etag: newEtag,
     reportedDebrisCount: debrisCount,
+    accounting,
     warning: null
   });
 
   cache.cataloguePayload = JSON.stringify({
-    version: 2,
+    version: 3,
     source: 'keeptrack',
     attribution: summary.attribution,
     fetchedAt: nowIso,
     sourceUpdatedAt: summary.sourceUpdatedAt,
     etag: newEtag,
+    accounting,
     fields: [
       'id', 'name', 'tle1', 'tle2', 'objectType', 'status', 'constellation',
       'category', 'regime', 'country', 'purpose', 'launchDate', 'rcs', 'source',
@@ -307,6 +435,7 @@ async function fetchKeepTrackCatalogue() {
     objects: tuples
   });
   cache.summary = summary;
+  cache.accounting = accounting;
   cache.etag = newEtag;
   cache.fetchedAt = nowIso;
   cache.sourceUpdatedAt = summary.sourceUpdatedAt;
@@ -322,7 +451,7 @@ async function fetchFallbackCatalogue(reason) {
   });
   if (!res.ok) throw new Error(`CelesTrak fallback returned HTTP ${res.status}`);
   const text = await res.text();
-  const { classified, tuples } = parseCelesTrakTleFallback(text);
+  const { classified, tuples, accounting } = parseCelesTrakTleFallback(text);
   if (!classified.length) throw new Error('CelesTrak fallback returned no valid TLE records');
 
   const nowIso = new Date().toISOString();
@@ -334,16 +463,18 @@ async function fetchFallbackCatalogue(reason) {
     sourceUpdatedAt: nowIso,
     etag: null,
     reportedDebrisCount: null,
+    accounting,
     warning: reason
   });
 
   cache.cataloguePayload = JSON.stringify({
-    version: 2,
+    version: 3,
     source: 'celestrak-fallback',
     attribution: summary.attribution,
     fetchedAt: nowIso,
     sourceUpdatedAt: nowIso,
     etag: null,
+    accounting,
     fields: [
       'id', 'name', 'tle1', 'tle2', 'objectType', 'status', 'constellation',
       'category', 'regime', 'country', 'purpose', 'launchDate', 'rcs', 'source',
@@ -353,6 +484,7 @@ async function fetchFallbackCatalogue(reason) {
     objects: tuples
   });
   cache.summary = summary;
+  cache.accounting = accounting;
   cache.etag = null;
   cache.fetchedAt = nowIso;
   cache.sourceUpdatedAt = nowIso;
@@ -464,6 +596,7 @@ function getStatus() {
     sourceUpdatedAt: cache.sourceUpdatedAt,
     totalObjects: cache.summary?.totalObjects ?? null,
     reportedDebrisCount: cache.debrisCount,
+    accounting: cache.accounting,
     etag: cache.etag,
     warning: cache.warning,
     lastError: cache.lastError,

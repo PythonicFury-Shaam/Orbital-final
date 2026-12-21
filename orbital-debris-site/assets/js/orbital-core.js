@@ -55,6 +55,15 @@ export function orbitalPeriodSeconds(semiMajorAxisKm) {
   return TWO_PI * Math.sqrt(semiMajorAxisKm ** 3 / EARTH_MU_KM3_S2);
 }
 
+export function circularPeriodSeconds(radiusKm) {
+  return orbitalPeriodSeconds(radiusKm);
+}
+
+export function circularSpeedKmS(radiusKm) {
+  if (!Number.isFinite(radiusKm) || radiusKm <= EARTH_RADIUS_KM) return NaN;
+  return Math.sqrt(EARTH_MU_KM3_S2 / radiusKm);
+}
+
 export function parseTleEpoch(line1) {
   if (typeof line1 !== 'string' || line1.length < 32) return null;
   const yearField = Number(line1.slice(18, 20));
@@ -95,6 +104,26 @@ export function parseTleMeanElements(line2) {
 export function getSatrec(object) {
   if (!object || object.kind === 'kepler') return null;
   if (object.satrec) return object.satrec;
+  if (object.line1 === 'OMM' && object.line2) {
+    try {
+      const omm = typeof object.omm === 'object' && object.omm ? object.omm : JSON.parse(object.line2);
+      const satrec = satellite.json2satrec({
+        ...omm,
+        TIME_SYSTEM: omm.TIME_SYSTEM || 'UTC',
+        EPOCH: new Date(omm.EPOCH).toISOString()
+      });
+      if (satrec && satrec.error === 0) {
+        object.satrec = satrec;
+        return satrec;
+      }
+      object._sgp4Invalid = true;
+      object._sgp4Reason = `OMM satrec error ${satrec?.error ?? 'unknown'}`;
+    } catch (err) {
+      object._sgp4Invalid = true;
+      object._sgp4Reason = err?.message || 'OMM parse failed';
+    }
+    return null;
+  }
   if (object.line1 && object.line2) {
     try {
       const satrec = satellite.twoline2satrec(object.line1, object.line2);
@@ -111,8 +140,10 @@ export function getSatrec(object) {
         return satrec;
       }
       object._sgp4Invalid = true;
-    } catch {
+      object._sgp4Reason = `TLE satrec error ${satrec?.error ?? 'unknown'}`;
+    } catch (err) {
       object._sgp4Invalid = true;
+      object._sgp4Reason = err?.message || 'TLE parse failed';
     }
   }
   return null;
@@ -224,17 +255,50 @@ export function parseOmm(records) {
 }
 
 function expandTuple(t) {
-  // [0:id, 1:name, 2:tle1, 3:tle2, 4:objectType, 5:status, 6:constellation, 7:category, 8:regime, 9:country, 10:purpose, 11:launchDate, 12:rcs, 13:source, 14:altName, 15:rawCountry, 16:dims]
+  // [0:id, 1:name, 2:tle1 (or 'OMM'), 3:tle2 (or OMM JSON), 4:objectType, 5:status, 6:constellation, 7:category, 8:regime, 9:country, 10:purpose, 11:launchDate, 12:rcs, 13:source, 14:altName, 15:rawCountry, 16:dims]
   const line1 = t[2];
   const line2 = t[3];
+  let epoch = null;
+  let meanElements = null;
+  let omm = null;
+  if (line1 === 'OMM' && typeof line2 === 'string') {
+    try {
+      omm = JSON.parse(line2);
+      const parsedEpoch = new Date(omm.EPOCH);
+      epoch = Number.isFinite(parsedEpoch.getTime()) ? parsedEpoch : null;
+      const nRevDay = Number(omm.MEAN_MOTION);
+      const ecc = Number(omm.ECCENTRICITY ?? 0);
+      const nRadSec = nRevDay > 0 ? (nRevDay * TWO_PI) / DAY_SECONDS : NaN;
+      const semiMajorAxisKm = Number.isFinite(nRadSec) ? Math.cbrt(EARTH_MU_KM3_S2 / (nRadSec * nRadSec)) : NaN;
+      meanElements = {
+        meanMotionRevPerDay: nRevDay,
+        eccentricity: ecc,
+        inclinationDeg: Number(omm.INCLINATION ?? 0),
+        raanDeg: Number(omm.RA_OF_ASC_NODE ?? 0),
+        argPericenterDeg: Number(omm.ARG_OF_PERICENTER ?? 0),
+        meanAnomalyDeg: Number(omm.MEAN_ANOMALY ?? 0),
+        semiMajorAxisKm,
+        perigeeAltKm: semiMajorAxisKm * (1 - ecc) - EARTH_RADIUS_KM,
+        apogeeAltKm: semiMajorAxisKm * (1 + ecc) - EARTH_RADIUS_KM,
+        meanAltKm: semiMajorAxisKm - EARTH_RADIUS_KM
+      };
+    } catch {
+      omm = null;
+    }
+  } else {
+    epoch = parseTleEpoch(line1);
+    meanElements = parseTleMeanElements(line2);
+  }
   return {
     id: t[0],
     name: t[1],
     kind: 'sgp4',
     line1,
     line2,
+    omm,
     satrec: null, // lazily compiled on propagation
     _sgp4Invalid: false,
+    _sgp4Reason: null,
     objectType: t[4] || 'UNKNOWN',
     status: t[5] || 'Unknown',
     constellation: t[6] || 'Other',
@@ -248,8 +312,8 @@ function expandTuple(t) {
     altName: t[14] || '',
     rawCountry: t[15] || '',
     dims: t[16] || null,
-    epoch: parseTleEpoch(line1),
-    meanElements: parseTleMeanElements(line2)
+    epoch,
+    meanElements
   };
 }
 
@@ -284,7 +348,23 @@ export function makeDemoCatalog(epoch = new Date()) {
       meanAnomaly: item.anomaly * DEG
     }
   }));
-  return { objects, source: 'demo', attribution: 'Synthetic two-body demonstration orbits.', fetchedAt: null, sourceUpdatedAt: null, summary: null };
+  return {
+    objects,
+    source: 'demo',
+    attribution: 'Synthetic two-body demonstration orbits.',
+    fetchedAt: null,
+    sourceUpdatedAt: null,
+    summary: null,
+    accounting: {
+      rawReturned: objects.length,
+      duplicatesRemoved: 0,
+      missingOrInvalidElements: 0,
+      usableElements: objects.length,
+      tleRecords: 0,
+      ommRecords: 0,
+      excludedSamples: []
+    }
+  };
 }
 
 export async function loadFullCatalogue({ refresh = false } = {}) {
@@ -299,6 +379,15 @@ export async function loadFullCatalogue({ refresh = false } = {}) {
     const objects = payload.objects.map(expandTuple);
     const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
     const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+    const accounting = payload.accounting || payload.summary?.accounting || {
+      rawReturned: objects.length,
+      duplicatesRemoved: 0,
+      missingOrInvalidElements: 0,
+      usableElements: objects.length,
+      tleRecords: objects.filter((o) => o.line1 !== 'OMM').length,
+      ommRecords: objects.filter((o) => o.line1 === 'OMM').length,
+      excludedSamples: []
+    };
     return {
       objects,
       source: payload.source || 'keeptrack',
@@ -308,6 +397,7 @@ export async function loadFullCatalogue({ refresh = false } = {}) {
       sourceUpdatedAt,
       etag: payload.etag || null,
       summary: payload.summary || null,
+      accounting,
       warning: payload.summary?.warning || ''
     };
   } catch (error) {
@@ -555,11 +645,68 @@ export function stateToElements(state) {
     if (trueAnomaly < 0) trueAnomaly += TWO_PI;
   }
   const eccentricAnomaly = 2 * Math.atan2(
-    Math.sqrt(1 - eccentricity * eccentricity) * Math.sin(trueAnomaly / 2),
+    Math.sqrt(Math.max(0, 1 - eccentricity)) * Math.sin(trueAnomaly / 2),
     Math.sqrt(1 + eccentricity) * Math.cos(trueAnomaly / 2)
   );
-  const meanAnomaly = eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly);
+  const meanAnomaly = ((eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly)) % TWO_PI + TWO_PI) % TWO_PI;
   return { a, e: eccentricity, i, raan, argp, meanAnomaly };
+}
+
+/**
+ * Apply an impulsive delta-v maneuver in the local RSW/RTN frame.
+ * R = radial outward, W = orbit normal (r x v), S = along-track in-plane (W x R).
+ */
+export function applyDeltaV(elements, deltaVMps, direction = 'prograde', epoch = new Date()) {
+  const baseState = propagateKepler(elements, epoch, epoch);
+  if (!baseState) throw new Error('Invalid baseline orbital elements for maneuver.');
+  const r = baseState.position;
+  const v = baseState.velocity;
+  const rMag = vectorMagnitude(r);
+  const vMag = vectorMagnitude(v);
+  if (rMag <= 0 || vMag <= 0) throw new Error('Degenerate state vector for maneuver.');
+
+  // RSW unit basis
+  const R = { x: r.x / rMag, y: r.y / rMag, z: r.z / rMag };
+  const hx = r.y * v.z - r.z * v.y;
+  const hy = r.z * v.x - r.x * v.z;
+  const hz = r.x * v.y - r.y * v.x;
+  const hMag = Math.hypot(hx, hy, hz) || 1;
+  const W = { x: hx / hMag, y: hy / hMag, z: hz / hMag };
+  const S = {
+    x: W.y * R.z - W.z * R.y,
+    y: W.z * R.x - W.x * R.z,
+    z: W.x * R.y - W.y * R.x
+  };
+  const Vhat = { x: v.x / vMag, y: v.y / vMag, z: v.z / vMag };
+
+  const dvKmS = Number(deltaVMps) / 1000;
+  let unit = Vhat;
+  switch (direction) {
+    case 'prograde': unit = Vhat; break;
+    case 'retrograde': unit = { x: -Vhat.x, y: -Vhat.y, z: -Vhat.z }; break;
+    case 'normal': unit = W; break;
+    case 'antinormal': unit = { x: -W.x, y: -W.y, z: -W.z }; break;
+    case 'radial-out': unit = R; break;
+    case 'radial-in': unit = { x: -R.x, y: -R.y, z: -R.z }; break;
+    case 'along-track': unit = S; break;
+    default: unit = Vhat;
+  }
+
+  const newVelocity = {
+    x: v.x + unit.x * dvKmS,
+    y: v.y + unit.y * dvKmS,
+    z: v.z + unit.z * dvKmS
+  };
+  const newState = { position: r, velocity: newVelocity };
+  const newElements = stateToElements(newState);
+  return {
+    baseState,
+    newState,
+    newElements,
+    deltaVAppliedMps: Math.abs(Number(deltaVMps)),
+    direction,
+    hyperbolic: !Number.isFinite(newElements.a) || newElements.a <= 0 || newElements.e >= 1
+  };
 }
 
 export function closestApproach(objectA, objectB, start, durationSeconds, samples = 240) {

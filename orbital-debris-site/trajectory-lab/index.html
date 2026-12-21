@@ -1,139 +1,231 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#050a12">
-  <meta name="description" content="Experiment with two-body orbital elements, simplified fragmentation impulses, and Kessler-syndrome sustainability scenarios.">
-  <title>Trajectory &amp; Collision Lab — ORBITAL</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/modules.css">
-  <script type="importmap">{"imports":{"three":"/assets/vendor/three.module.js","satellite.js":"/assets/vendor/satellite.es.js"}}</script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORBITAL — Trajectory Lab</title>
+  <meta name="description" content="Interactive two-body orbital mechanics sandbox for testing impulsive delta-v maneuvers, classical orbital elements, synthetic fragmentation, and mitigation comparisons." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/modules.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/assets/vendor/three.module.js",
+        "satellite.js": "/assets/vendor/satellite.es.js"
+      }
+    }
+  </script>
 </head>
-<body class="module-page">
-  <header class="topbar module-topbar">
-    <a class="brand" href="/"><span class="brand-symbol">◉</span><span>ORBITAL<span class="brand-sub">SPACE TRAFFIC / RESEARCH</span></span></a>
-    <nav aria-label="Platform navigation"><a href="/" class="module-home">HOME</a><a href="/visualiser">VISUALISER</a><a href="/traffic-analysis">TRAFFIC ANALYSIS</a><a href="/trajectory-lab" class="active">TRAJECTORY LAB</a></nav>
-    <a class="top-cta" href="/visualiser">OPEN VISUALISER <span>↗</span></a>
-    <button class="menu-btn" id="menuBtn" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+<body class="cr-page">
+  <header class="cr-topbar">
+    <a class="cr-brand" href="/" aria-label="ORBITAL Home">
+      <svg viewBox="0 0 46 34" fill="none" aria-hidden="true">
+        <ellipse cx="23" cy="17" rx="20" ry="7.5" transform="rotate(-24 23 17)" stroke="#38d9f5" stroke-width="2" opacity="0.92"/>
+        <circle cx="23" cy="17" r="9.5" fill="url(#orbG3)" stroke="#7cebff" stroke-width="1.2"/>
+        <path d="M5.5 23.2C9.8 25.4 20.4 23.8 30.8 18.7C35.9 16.2 39.8 13.4 41.3 11.2" stroke="#9bf2ff" stroke-width="2.1" stroke-linecap="round"/>
+        <defs>
+          <radialGradient id="orbG3" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#38d9f5"/>
+            <stop offset="65%" stop-color="#0b4f73"/>
+            <stop offset="100%" stop-color="#041c2c"/>
+          </radialGradient>
+        </defs>
+      </svg>
+      <span>ORBITAL</span>
+    </a>
+
+    <nav class="cr-nav" id="crNav" aria-label="Primary modules">
+      <a href="/visualiser">Visualiser</a>
+      <a href="/traffic-analysis">Traffic Analysis</a>
+      <a href="/trajectory-lab" class="active" aria-current="page">Trajectory Lab</a>
+      <a href="#aiAnalyst">AI Analyst</a>
+    </nav>
+
+    <div class="cr-status-wrap">
+      <a class="cr-home-link" href="/">Home</a>
+      <div class="cr-status-pill" role="status">
+        <span class="cr-status-dot"></span>
+        <span>Experimental</span>
+      </div>
+      <button class="cr-menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="crNav" aria-label="Toggle navigation">☰</button>
+    </div>
   </header>
-  <main class="module-main">
-    <section class="module-hero">
-      <div><p class="eyebrow"><span class="live-dot"></span> ORBITAL ENVIRONMENT / 03</p><h1>Trajectory<br>&amp; collision <em>lab.</em></h1><p class="module-lede">Adjust classical two-body orbital elements, compare real-time spacecraft motion and orbital planes, run simplified fragmentation impulses, and test synthetic sustainability interventions.</p></div>
-      <div class="data-badge model-badge"><span class="status-pulse"></span><span>SYNTHETIC · IDEALISED TWO-BODY MODEL</span></div>
-    </section>
 
-    <section class="lab-layout">
-      <div class="scene-panel lab-scene">
-        <canvas id="labCanvas" aria-label="Original and modified orbital trajectories around Earth"></canvas>
-        <div class="scene-hud hud-top"><span>ORBIT COMPARISON / EARTH-CENTRED INERTIAL</span><span>SYNTHETIC TWO-BODY</span></div>
-        <div class="scene-hud hud-bottom"><span class="cyan-text">CYAN · ORIGINAL</span><span class="amber-text">AMBER · MODIFIED</span><span class="fragment-label">WHITE/AMBER · FRAGMENTS</span></div>
-      </div>
+  <main class="lab-main">
+    <section class="lab-cr-layout" aria-label="Interactive orbital mechanics lab">
+      <!-- Left Split Controls -->
+      <div class="lab-cr-left">
+        <div class="lab-heading-block">
+          <h1>Trajectory Lab</h1>
+          <p>Experiment with orbital mechanics and test scenarios in a clean two-body sandbox.</p>
+          <span class="lab-synth-badge">SYNTHETIC SCENARIO · IDEALISED TWO-BODY MODEL</span>
+        </div>
 
-      <aside class="module-sidebar lab-sidebar">
-        <section class="control-card">
-          <div class="card-heading"><h2>Orbital parameters</h2><button id="resetLab" class="text-button" type="button">RESET</button></div>
-          <label class="field-label" for="altitude">ALTITUDE / SEMI-MAJOR AXIS <output id="altitudeValue">550 km</output></label>
-          <input id="altitude" class="range-control" type="range" min="200" max="30000" step="10" value="550">
-          <label class="field-label" for="inclination">INCLINATION <output id="inclinationValue">51.6°</output></label>
-          <input id="inclination" class="range-control" type="range" min="0" max="180" step="0.1" value="51.6">
-          <label class="field-label" for="raan">RAAN (Ω) <output id="raanValue">42°</output></label>
-          <input id="raan" class="range-control" type="range" min="0" max="360" step="1" value="42">
-          <label class="field-label" for="meanAnomaly">INITIAL MEAN ANOMALY <output id="meanAnomalyValue">17°</output></label>
-          <input id="meanAnomaly" class="range-control" type="range" min="0" max="360" step="1" value="17">
-          <label class="field-label" for="eccentricity">ECCENTRICITY <output id="eccentricityValue">0.020</output></label>
-          <input id="eccentricity" class="range-control" type="range" min="0" max="0.65" step="0.005" value="0.02">
-          <label class="check-row"><span>Show orbital planes</span><input id="showPlanes" type="checkbox" checked><i></i></label>
-          <label class="check-row"><span>Animate spacecraft markers</span><input id="animateMarkers" type="checkbox" checked><i></i></label>
-          <div class="derived-grid">
-            <div><span>ORBITAL PERIOD</span><strong id="periodValue">—</strong></div>
-            <div><span>PERIAPSIS ALTITUDE</span><strong id="periapsisValue">—</strong></div>
-            <div><span>APOAPSIS ALTITUDE</span><strong id="apoapsisValue">—</strong></div>
+        <div class="lab-tabs" role="tablist" aria-label="Simulation modes">
+          <button type="button" class="lab-tab active" data-tab="change" role="tab" aria-selected="true" aria-controls="panel-change">Orbital Change</button>
+          <button type="button" class="lab-tab" data-tab="impulse" role="tab" aria-selected="false" aria-controls="panel-impulse">Impulse</button>
+          <button type="button" class="lab-tab" data-tab="fragment" role="tab" aria-selected="false" aria-controls="panel-fragment">Fragmentation</button>
+          <button type="button" class="lab-tab" data-tab="compare" role="tab" aria-selected="false" aria-controls="panel-compare">Comparison</button>
+        </div>
+
+        <!-- Tab 1: Orbital Change (Default matching reference) -->
+        <div class="lab-tab-panel" id="panel-change" role="tabpanel">
+          <div class="lab-field">
+            <div class="lab-field-head">
+              <label for="dvRange">Δv Magnitude <button type="button" class="lab-help-btn" data-tip="tipDv" aria-label="Explain delta-v magnitude">?</button></label>
+              <output class="lab-field-val" id="dvOut">100 m/s</output>
+            </div>
+            <input type="range" id="dvRange" class="cr-range" min="0" max="500" step="5" value="100" />
+            <div class="lab-help-text" id="tipDv" hidden>Impulsive velocity change applied instantaneously at the spacecraft's current position in the RSW/RTN frame. Prograde raises apoapsis; retrograde lowers periapsis.</div>
           </div>
-          <div class="comparison-grid">
-            <div><span>Δa vs ORIGINAL</span><strong id="deltaA">0 km</strong></div>
-            <div><span>Δi vs ORIGINAL</span><strong id="deltaI">0.0°</strong></div>
-            <div><span>Δe vs ORIGINAL</span><strong id="deltaE">0.000</strong></div>
-            <div><span>Δ PERIOD</span><strong id="deltaPeriod">0.0 min</strong></div>
+
+          <div class="lab-field">
+            <div class="lab-field-head">
+              <label for="dvDir">Direction</label>
+            </div>
+            <select id="dvDir" class="cr-select">
+              <option value="prograde" selected>Prograde (along velocity)</option>
+              <option value="retrograde">Retrograde (against velocity)</option>
+              <option value="normal">Normal (inclination shift +)</option>
+              <option value="antinormal">Anti-Normal (inclination shift −)</option>
+              <option value="radial-out">Radial Out (zenith)</option>
+              <option value="radial-in">Radial In (nadir)</option>
+            </select>
           </div>
-        </section>
 
-        <section class="control-card">
-          <div class="card-heading"><h2>Impulse experiment</h2><span class="small-status amber-text">HYPOTHETICAL</span></div>
-          <label class="field-label" for="fragmentCount">FRAGMENT COUNT <output id="fragmentCountValue">24</output></label>
-          <input id="fragmentCount" class="range-control" type="range" min="8" max="64" step="1" value="24">
-          <label class="field-label" for="fragmentImpulse">DELTA-V IMPULSE <output id="fragmentImpulseValue">0.08 km/s</output></label>
-          <input id="fragmentImpulse" class="range-control" type="range" min="0.02" max="0.3" step="0.01" value="0.08">
-          <button id="runFragmentation" class="primary-button full-button" type="button">RUN SIMPLIFIED FRAGMENTATION <span>↗</span></button>
-          <p id="fragmentStatus" class="field-note" role="status">No scenario running. Each particle uses an idealised velocity impulse followed by two-body propagation.</p>
-        </section>
-      </aside>
-    </section>
+          <button type="button" class="cr-btn cr-btn-primary lab-run-btn" id="runManeuverBtn">
+            <span>Run Simulation</span>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg>
+          </button>
 
-    <section class="sustainability-explorer" aria-labelledby="sustainabilityTitle">
-      <div class="sustainability-heading">
-        <p class="eyebrow">KESSLER &amp; SUSTAINABILITY / EDUCATIONAL MODEL</p>
-        <h2 id="sustainabilityTitle">Compare possible <em>interventions.</em></h2>
-        <p>Explore how population scaling, fragmentation assumptions, altitude-band concentration, disposal, collision avoidance, and active debris removal alter a deterministic synthetic population.</p>
+          <p class="field-note" id="maneuverNote">Baseline: 550 km circular LEO orbit (i = 53.2°, T = 95.6 min). Drag 3D view to inspect plane &amp; apogee shift.</p>
+        </div>
+
+        <!-- Tab 2: Classical Elements Tuning -->
+        <div class="lab-tab-panel" id="panel-impulse" role="tabpanel" hidden>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="elAlt">Baseline Altitude</label><output class="lab-field-val" id="elAltOut">550 km</output></div>
+            <input type="range" id="elAlt" class="cr-range" min="250" max="20000" step="50" value="550" />
+          </div>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="elInc">Inclination (i) <button type="button" class="lab-help-btn" data-tip="tipInc" aria-label="Explain inclination">?</button></label><output class="lab-field-val" id="elIncOut">53.2°</output></div>
+            <input type="range" id="elInc" class="cr-range" min="0" max="120" step="0.5" value="53.2" />
+            <div class="lab-help-text" id="tipInc" hidden>Angle between the orbital plane and Earth's equator. 97–98° gives sun-synchronous polar LEO orbits.</div>
+          </div>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="elRaan">RAAN (Ω)</label><output class="lab-field-val" id="elRaanOut">35°</output></div>
+            <input type="range" id="elRaan" class="cr-range" min="0" max="360" step="1" value="35" />
+          </div>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="elEcc">Eccentricity (e)</label><output class="lab-field-val" id="elEccOut">0.005</output></div>
+            <input type="range" id="elEcc" class="cr-range" min="0" max="0.65" step="0.005" value="0.005" />
+          </div>
+          <div style="display:flex;gap:10px">
+            <button type="button" class="cr-btn cr-btn-primary" id="applyElementsBtn">Apply Baseline</button>
+            <button type="button" class="cr-btn" id="resetElementsBtn">Reset</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: Fragmentation -->
+        <div class="lab-tab-panel" id="panel-fragment" role="tabpanel" hidden>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="fragCount">Synthetic Fragments</label><output class="lab-field-val" id="fragCountOut">32</output></div>
+            <input type="range" id="fragCount" class="cr-range" min="8" max="80" step="4" value="32" />
+          </div>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="fragSpread">Impulse Spread (Δv)</label><output class="lab-field-val" id="fragSpreadOut">140 m/s</output></div>
+            <input type="range" id="fragSpread" class="cr-range" min="20" max="450" step="10" value="140" />
+          </div>
+          <div style="display:flex;gap:10px">
+            <button type="button" class="cr-btn cr-btn-primary lab-run-btn" id="runFragBtn" style="min-width:0;flex:1">Run Fragmentation ▶</button>
+            <button type="button" class="cr-btn" id="clearFragBtn">Clear</button>
+          </div>
+          <p class="field-note">Isotropic synthetic two-body ejection cloud for educational visualization. Does not model NASA EVOLVE/SBM mass-to-area distributions or atmospheric drag.</p>
+        </div>
+
+        <!-- Tab 4: Sustainability & Comparison -->
+        <div class="lab-tab-panel" id="panel-compare" role="tabpanel" hidden>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="compScenario">Mitigation Scenario</label></div>
+            <select id="compScenario" class="cr-select">
+              <option value="5yr">5-Year Post-Mission Disposal (FCC rule)</option>
+              <option value="25yr">25-Year Legacy Guideline</option>
+              <option value="adr">Active Debris Removal (10/yr target)</option>
+              <option value="bau">Business-As-Usual (Low compliance)</option>
+            </select>
+          </div>
+          <div class="lab-field">
+            <div class="lab-field-head"><label for="compBand">Altitude Band Focus</label></div>
+            <select id="compBand" class="cr-select">
+              <option value="550">500–600 km (Starlink / LEO shell)</option>
+              <option value="850">750–950 km (Peak legacy debris)</option>
+              <option value="1200">1,100–1,300 km (High LEO)</option>
+            </select>
+          </div>
+          <div class="lab-comp-table-wrap">
+            <table class="lab-comp-table">
+              <thead><tr><th>Metric (Relative Index)</th><th>Baseline</th><th>Scenario</th></tr></thead>
+              <tbody id="compTableBody"></tbody>
+            </table>
+          </div>
+          <canvas class="lab-comp-chart" id="compChart" aria-label="Illustrative mitigation comparison chart"></canvas>
+          <p class="field-note">Illustrative educational sensitivity index — not a certified multi-decade orbital debris evolutionary forecast.</p>
+        </div>
       </div>
 
-      <div class="sustainability-controls">
-        <div class="sustainability-controls-grid">
-          <label class="field-label" for="sustainabilityScenario">INTERVENTION SCENARIO</label>
-          <select id="sustainabilityScenario" class="select-control">
-            <option value="baseline">Baseline · no intervention</option>
-            <option value="avoidance">Collision avoidance · 10 m/s cross-track</option>
-            <option value="disposal">End-of-life disposal · 300 km perigee</option>
-            <option value="removal25">Active debris removal · 25% of synthetic debris</option>
-            <option value="removal50">Active debris removal · 50% of synthetic debris</option>
-          </select>
+      <!-- Right Full-Height 3D Scene Card -->
+      <div>
+        <div class="cr-card lab-cr-scene-card">
+          <canvas id="labCanvas" aria-label="Interactive 3D trajectory comparison scene"></canvas>
 
-          <label class="field-label" for="altitudeBand">ALTITUDE BAND FOCUS</label>
-          <select id="altitudeBand" class="select-control">
-            <option value="all">Mixed LEO / MEO / GEO</option>
-            <option value="leo_low">LEO 400–600 km (Starlink-like band)</option>
-            <option value="leo_mid">LEO 600–850 km (SSO / legacy debris band)</option>
-            <option value="leo_high">LEO 850–1,200 km (OneWeb / congested band)</option>
-          </select>
+          <div class="lab-scene-toolbar">
+            <button type="button" class="cr-btn cr-btn-sm" id="labPlayBtn" aria-pressed="true">Pause</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="labPlaneBtn" aria-pressed="true">Plane</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="labResetCamBtn">Reset View</button>
+          </div>
 
-          <label class="field-label" for="populationScale">POPULATION SCALE <output id="populationScaleValue">1.00× · 24 objects</output></label>
-          <input id="populationScale" class="range-control" type="range" min="0.5" max="2.5" step="0.25" value="1">
+          <div class="lab-scene-legend" aria-label="Orbit legend">
+            <span><i class="lab-legend-dash"></i> Original Orbit</span>
+            <span><i class="lab-legend-solid"></i> Modified Orbit</span>
+          </div>
 
-          <label class="field-label" for="debrisMultiplier">FRAGMENTATION / ACCUMULATION FACTOR <output id="debrisMultiplierValue">1.0×</output></label>
-          <input id="debrisMultiplier" class="range-control" type="range" min="1" max="3" step="0.5" value="1">
-
-          <label class="check-row"><span>Show synthetic population in 3D view</span><input id="showPopulation3d" type="checkbox"><i></i></label>
-          <button id="compareSustainability" class="primary-button full-button" type="button">COMPARE SCENARIOS <span>↗</span></button>
+          <div class="lab-scene-metrics" aria-live="polite">
+            <div class="lab-scene-metric">
+              <span>New Altitude</span>
+              <strong id="metricAlt">~ 550 km</strong>
+              <small id="metricApsides">Pe 550 · Ap 550 km</small>
+            </div>
+            <div class="lab-scene-metric">
+              <span>New Period</span>
+              <strong id="metricPeriod">~ 95.6 min</strong>
+              <small id="metricDeltaInc">i = 53.2° · e = 0.005</small>
+            </div>
+            <div class="lab-scene-metric">
+              <span>Δv Applied</span>
+              <strong id="metricDv">0 m/s</strong>
+              <small id="metricDirLabel">Baseline orbit</small>
+            </div>
+          </div>
         </div>
-        <p id="sustainabilityStatus" class="field-note" role="status">Preparing deterministic synthetic population.</p>
+
+        <div class="cr-card lab-scrub-row">
+          <span>Sim Time</span>
+          <input type="range" id="labScrub" class="cr-range" min="0" max="120" value="0" aria-label="Scrub simulation minutes" />
+          <strong id="labTimeOut">+0 min</strong>
+        </div>
       </div>
-
-      <div class="sustainability-results">
-        <div class="sustainability-results-heading"><h3>Baseline vs selected scenario</h3><span>SYNTHETIC · TWO-BODY MODEL</span></div>
-        <div class="sustainability-table-wrap">
-          <table class="sustainability-table">
-            <thead><tr><th scope="col">MEASURE</th><th scope="col">BASELINE</th><th scope="col">SCENARIO</th></tr></thead>
-            <tbody id="sustainabilityRows"></tbody>
-          </table>
-        </div>
-        <div class="sustainability-chart-wrap">
-          <canvas id="sustainabilityChart" aria-label="Shell density comparison between baseline and intervention scenario"></canvas>
-        </div>
-        <p id="sustainabilityAssumptions" class="field-note">No intervention selected.</p>
-      </div>
-      <p class="sustainability-limit">This deterministic synthetic test population deliberately includes a near-co-orbital pair so intervention effects can be inspected; it is NOT a forecast of Kessler Syndrome onset or true collision probability. The 24-step pair screen covers two hours after a 30-minute maneuver lead. Atmospheric drag, J2 perturbations, covariance, capture mechanics, and re-entry decay are not modelled.</p>
     </section>
 
-    <section class="ai-analyst-wrap" id="labAiPanel" aria-label="AI Orbital Lab Analyst"></section>
+    <section class="ai-analyst-wrap" id="aiAnalyst"></section>
 
-    <section class="science-explainer">
-      <div><p class="eyebrow">MODEL LIMITS</p><h2>Explore the physics.<br>Respect the <em>assumptions.</em></h2></div>
-      <p>The modified orbit and impulse scenario use Newtonian two-body mechanics with Earth’s standard gravitational parameter. Synthetic velocity impulses are applied to a parent state without modelling impact geometry, material strength, fragment mass, drag, or third-body forces. Geometric orbit crossings never imply a real collision risk.</p>
-    </section>
+    <footer class="cr-footer-attr">
+      <span>Physics: idealised two-body Keplerian motion (μ = 398,600.4418 km³/s², Rₑ = 6,378.137 km) with RSW/RTN impulsive maneuvers.</span>
+      <span>Omits J2 oblateness, atmospheric drag, solar radiation pressure, and third-body perturbations.</span>
+    </footer>
   </main>
+
   <script type="module" src="/assets/js/trajectory-lab.js"></script>
 </body>
 </html>

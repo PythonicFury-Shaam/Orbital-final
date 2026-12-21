@@ -54,7 +54,7 @@ function appendFormattedText(container, text) {
 
 export function mountAiAnalyst(container, {
   title = 'AI Orbital Analyst',
-  subtitle = 'GEMINI · GROUNDED IN CURRENT DATA',
+  subtitle = 'GROUNDED IN CURRENT DATA',
   mode = 'general',
   presets = [],
   getContext = () => null

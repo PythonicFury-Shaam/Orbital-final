@@ -1,0 +1,1032 @@
+# ORBITAL — COMPLETE SCIENTIFIC, TECHNICAL & VISUAL TRANSFORMATION
+
+## THE MISSION
+
+You are working on ORBITAL, an orbital environment visualisation, satellite traffic analysis and orbital experimentation platform.
+
+Live deployment:
+https://orbital-final-gamma.vercel.app/
+
+Your responsibility is to transform the existing project into a professional, scientifically credible, fully functional platform that could be demonstrated to aerospace researchers, space-situational-awareness professionals, engineers and hackathon judges.
+
+This is a major improvement of the existing application, not a complete rebuild.
+
+The three central requirements are:
+
+1. Scientifically accurate, genuinely working orbital data and simulations.
+2. A complete, interactive representation of the relevant tracked orbital population.
+3. A sophisticated, professional visual experience matching the supplied visual reference images.
+
+Do not prioritise appearance over scientific correctness.
+
+Do not prioritise the number of features over the quality and reliability of their implementation.
+
+---
+
+# PART A — FIRST, AUDIT THE ACTUAL APPLICATION
+
+Before making modifications, inspect the complete repository and identify:
+
+- Existing architecture and framework.
+- Existing 3D rendering engine.
+- Existing orbital propagation implementation.
+- KeepTrack API integration.
+- CelesTrak integration.
+- Data parsing and classification.
+- Catalogue caching and refresh logic.
+- Existing object instancing and rendering.
+- Existing simulation clock.
+- Existing trajectory calculations.
+- Existing traffic analysis.
+- Existing AI functionality.
+- Existing routes and navigation.
+- Existing responsive behaviour.
+
+Inspect all relevant components, source files, API routes and data-processing functions.
+
+Do not assume that a feature works because its interface is present.
+
+Identify discrepancies between the actual backend data and what the interface claims to display.
+
+Produce an internal implementation plan and then execute it.
+
+Do not stop after producing an audit.
+
+---
+
+# PART B — NON-NEGOTIABLE: THE ENTIRE RELEVANT ORBITAL POPULATION MUST BE REPRESENTED IN THE VISUALISER
+
+This is one of the most important requirements of the entire project.
+
+The Orbital Visualiser must not merely provide satellite names in dropdown menus.
+
+The actual tracked objects must be represented in the 3D simulation.
+
+A user opening the Visualiser should immediately see an orbital environment containing the relevant tracked population.
+
+## B1. Catalogue completeness
+
+Use the KeepTrack Space API V4 as the primary satellite catalogue source.
+
+Official documentation:
+https://api.keeptrack.space/v4/docs
+
+API guide:
+https://keeptrack.space/api
+
+Use the correct bulk catalogue endpoints, including:
+
+- `/v4/sats/brief`
+- `/v4/sats`
+- `/v4/sats/debris`
+- `/v4/sats/leo`
+- `/v4/sats/leo/debris`
+- `/v4/sats/geo`
+- `/v4/catalog/groups/types`
+- `/v4/catalog/groups/{dimension}`
+- `/v4/socrates/latest`
+
+Select the appropriate endpoints based on their documented coverage.
+
+Do not blindly combine overlapping feeds and double-count objects.
+
+Use stable object identifiers to deduplicate records.
+
+Use OMM when required, including for extended catalogue identifiers that cannot be represented by classic TLE formatting.
+
+Do not assume the active catalogue includes every historical or inactive object. Clearly document the coverage of the source and any additional datasets used.
+
+## B2. All objects must appear in the simulation
+
+The default visualiser must represent the complete supported catalogue of valid tracked objects.
+
+Include:
+
+- Operational satellites.
+- Starlink satellites.
+- OneWeb satellites.
+- GPS satellites.
+- Galileo satellites.
+- GLONASS satellites.
+- BeiDou satellites.
+- Communications satellites.
+- Weather satellites.
+- Scientific satellites.
+- Earth-observation satellites.
+- Space stations.
+- Defunct spacecraft.
+- Rocket bodies.
+- Upper stages.
+- Tracked debris.
+- Other catalogued objects.
+
+Do not make Starlink the entire focus of the application.
+
+However, Starlink must be clearly represented as a major constellation within the broader orbital population.
+
+The same applies to other major constellations.
+
+## B3. Critical distinction: catalogue versus visibility
+
+The catalogue, simulation and filters must be separate concepts.
+
+Every successfully loaded and propagatable object must be part of the simulation data model.
+
+Filters must only change visibility or selection.
+
+They must not determine whether the object is loaded into the catalogue in the first place.
+
+The default configuration should show all supported categories.
+
+Provide category toggles so users can selectively hide or display:
+
+- Payloads.
+- Starlink.
+- Other communications constellations.
+- Navigation satellites.
+- Scientific satellites.
+- Defunct spacecraft.
+- Rocket bodies.
+- Debris.
+- Other objects.
+
+All category toggles should initially be enabled unless performance testing demonstrates a specific limitation. If an alternative initial visibility strategy is necessary, explain it clearly and ensure all objects are still represented and readily accessible.
+
+## B4. Rendering tens of thousands of objects
+
+Do not create an expensive, independent high-detail 3D mesh for every satellite.
+
+Implement a scalable rendering architecture.
+
+Use:
+
+- GPU instancing.
+- Instanced meshes.
+- Efficient point or sprite representations for distant objects.
+- Level-of-detail rendering.
+- Frustum culling where appropriate.
+- Efficient object selection and spatial indexing.
+- Batched updates.
+- Efficient orbital path generation.
+- Adaptive detail based on camera distance.
+
+All objects must remain represented in the orbital environment.
+
+At distant zoom levels, use visually clear and efficient representations.
+
+At closer zoom levels, increase detail.
+
+When an object is selected, display a higher-detail representative model where appropriate.
+
+Never sacrifice the actual calculated orbital position to make an object more visually convenient.
+
+## B5. Catalogue accounting
+
+Show these quantities separately:
+
+- Total objects returned by the source.
+- Unique objects after deduplication.
+- Objects with usable orbital elements.
+- Objects successfully propagated.
+- Objects currently visible.
+- Objects hidden by filters.
+- Objects excluded because their data is missing, invalid or unable to propagate.
+
+Never silently omit failed objects.
+
+Add an accessible exclusion/error report.
+
+Display:
+
+- Data source.
+- Last successful retrieval.
+- Catalogue update timestamp.
+- Orbital element epoch.
+- Propagation timestamp.
+- Catalogue status.
+- Data freshness.
+
+Do not label recently downloaded data as current orbital state unless its elements and propagation time justify that claim.
+
+## B6. Starlink must be unmistakable
+
+Investigate why Starlink objects have previously been difficult to find.
+
+Verify the actual KeepTrack records.
+
+Check constellation/operator metadata, name parsing, object classification, filters and rendering.
+
+The user must be able to:
+
+1. See Starlink satellites in the default orbital scene.
+2. Identify Starlink objects visually.
+3. Hover over an object to see its name and category.
+4. Click an object and inspect it.
+5. Select Starlink as a constellation filter.
+6. See all matching objects highlighted.
+7. See the number of matching objects.
+8. Display their orbital paths.
+9. Search by name or catalogue identifier.
+10. Compare a selected Starlink object with another satellite.
+
+Do not hardcode the Starlink count.
+
+Do not insert fictional Starlink objects.
+
+The count must be calculated from the actual loaded and deduplicated catalogue.
+
+---
+
+# PART C — KEEPTRACK API INTEGRATION AND DATA SECURITY
+
+Use KeepTrack V4 correctly.
+
+## C1. Authentication
+
+Use a server-side environment variable:
+
+`KEEPTRACK_API_KEY`
+
+Never place the API key in:
+
+- Frontend source code.
+- Browser-visible JavaScript.
+- Public GitHub files.
+- Public environment variables.
+- Client-side network requests.
+- Logs or error messages.
+
+Use the `X-API-Key` header.
+
+The existing API key has previously been exposed and must not be reused. Use a newly rotated key supplied through secure environment configuration.
+
+Do not ask the user to paste credentials into source code.
+
+## C2. Efficient catalogue retrieval
+
+Use bulk retrieval.
+
+Follow the documented API limits.
+
+Use:
+
+- Hourly catalogue refresh where appropriate.
+- ETag and `If-None-Match`.
+- Last-Modified.
+- Persistent server-side caching.
+- Stale-data indicators.
+- Retry and backoff for transient failures.
+- Request deduplication.
+- Error handling.
+- Rate-limit monitoring.
+
+Do not poll individual satellite endpoints in a loop to assemble the catalogue.
+
+Do not use KeepTrack calculation endpoints as a production high-volume propagation service.
+
+Use OOTK locally for propagation.
+
+## C3. OOTK and propagation
+
+Use a validated OOTK implementation compatible with the source data.
+
+Support TLE and OMM correctly.
+
+For OMM, use the appropriate OOTK construction method.
+
+Do not assume all catalogue identifiers fit the classic five-character TLE field.
+
+Ensure the data pipeline preserves the original orbital elements and their epochs.
+
+## C4. Licence and attribution
+
+Respect KeepTrack's CC BY-NC 4.0 licence.
+
+Display appropriate attribution.
+
+Do not remove or obscure source attribution.
+
+Do not claim that KeepTrack owns data generated by ORBITAL.
+
+Check that the deployment and intended use comply with the non-commercial licence.
+
+---
+
+# PART D — SCIENTIFIC ACCURACY
+
+The project must be defensible to someone familiar with orbital mechanics.
+
+Review and test:
+
+- SGP4/SDP4 propagation.
+- GP mean elements.
+- OMM parsing.
+- TLE parsing.
+- UTC time.
+- Epoch conversion.
+- TEME coordinates.
+- GMST.
+- Earth rotation.
+- Position and velocity units.
+- Coordinate transformations.
+- Altitude.
+- Orbital period.
+- Inclination.
+- Eccentricity.
+- RAAN.
+- Mean anomaly.
+- Periapsis and apoapsis.
+- Closest approach.
+
+Do not treat TLE/OMM mean elements as ordinary instantaneous Keplerian elements.
+
+Do not mix coordinate frames without correct transformations.
+
+## Closest approach
+
+For two objects:
+
+Δr(t) = rA(t) − rB(t)
+
+d(t) = ||Δr(t)||
+
+Δv(t) = vA(t) − vB(t)
+
+Calculate the minimum separation across the selected interval.
+
+Report:
+
+- Minimum separation.
+- Time of closest approach in UTC.
+- Relative speed.
+- Object identifiers.
+- Element epochs.
+- Propagation model.
+- Analysis interval.
+- Sampling and refinement method.
+
+A geometric intersection between two orbital paths is not proof of a collision.
+
+A minimum separation is not collision probability.
+
+Do not claim covariance-backed collision probability unless the necessary uncertainty information and validated calculation are genuinely implemented.
+
+Keep SOCRATES-reported conjunction data distinct from ORBITAL's locally calculated results.
+
+## Validation
+
+Run reference comparisons and sanity checks.
+
+Verify circular-orbit period:
+
+T = 2π√(r³/μ)
+
+Verify circular-orbit speed:
+
+v = √(μ/r)
+
+Test:
+
+- Known reference satellites.
+- Different orbital inclinations.
+- Eccentric orbits.
+- Time progression.
+- Pausing and resuming.
+- UTC consistency.
+- Coordinate transformations.
+- Closest-approach calculations.
+- Invalid and stale orbital elements.
+
+Document all model limitations.
+
+---
+
+# PART E — THE VISUAL DESIGN MUST FOLLOW THE PROVIDED REFERENCE IMAGES
+
+The supplied reference images are intentional design references.
+
+Treat them as the visual design specification for the new application.
+
+Do not merely extract their colours and leave the existing interface unchanged.
+
+Actually redesign the relevant interfaces to match their visual language.
+
+The entire platform must share one coherent design system.
+
+## E1. Overall visual identity
+
+The desired visual identity is:
+
+PREMIUM AEROSPACE CONTROL ROOM × SCIENTIFIC VISUALISATION × MODERN SPACE RESEARCH SOFTWARE.
+
+The interface should feel:
+
+- Professional.
+- Immersive.
+- Technical.
+- Precise.
+- Sophisticated.
+- Modern.
+- Confident.
+- Visually memorable.
+
+It must not look like a childish space game, a generic admin dashboard, or an unmodified AI-generated template.
+
+## E2. Background
+
+Create a refined deep-space background.
+
+Use:
+
+- Deep midnight navy.
+- Charcoal and near-black surfaces.
+- A restrained realistic starfield.
+- Small stars with subtle differences in brightness.
+- Very subtle distant stellar detail.
+- Controlled atmospheric glow.
+- Carefully balanced contrast.
+
+Do not use cartoon stars.
+
+Do not use oversized decorative stars.
+
+Do not fill the background with excessive colourful nebulae.
+
+The stars must be atmospheric, not distracting.
+
+The background must remain consistent across the Visualiser, Traffic Analysis and Trajectory Lab.
+
+## E3. Typography
+
+Use a professional geometric sans-serif for primary interface text.
+
+Use a restrained technical display typeface for major headings.
+
+Use a highly legible interface font for controls and data.
+
+Use monospace typography selectively for:
+
+- NORAD identifiers.
+- Telemetry.
+- Coordinates.
+- Orbital parameters.
+- Numerical readouts.
+- Technical labels.
+
+Do not use an exaggerated futuristic font for every element.
+
+## E4. Colour system
+
+Use a controlled palette.
+
+Suggested roles:
+
+- Cyan: selected objects and primary orbital emphasis.
+- Amber: comparison objects and warnings.
+- Blue-grey: neutral orbital information.
+- Muted violet: secondary analytical highlights.
+- White: primary text.
+- Soft grey: secondary text.
+- Red: genuine error or critical warning states.
+
+Do not assign arbitrary colours to objects on every render.
+
+Use consistent category and selection colours.
+
+## E5. Panels and components
+
+Redesign the panels with:
+
+- Refined translucent dark surfaces.
+- Subtle borders.
+- Restrained shadows.
+- Consistent spacing.
+- Clear hierarchy.
+- Readable numerical values.
+- Professional chart styling.
+- Carefully controlled rounded corners.
+
+Avoid excessive glass effects.
+
+Avoid excessive glowing borders.
+
+Avoid huge empty panels.
+
+Avoid decorative components that do not improve usability.
+
+---
+
+# PART F — ORBITAL VISUALISER REDESIGN
+
+The Visualiser is the flagship feature.
+
+It should feel like a professional orbital operations and research environment.
+
+## F1. Earth
+
+Improve the Earth rendering.
+
+Include:
+
+- High-quality Earth texture.
+- Realistic day/night lighting.
+- Subtle atmospheric rim.
+- Suitable cloud detail if available.
+- Smooth rotation.
+- Natural illumination.
+- Good visual depth.
+- Consistent globe scale.
+
+Do not make Earth cartoon-like.
+
+## F2. Satellite representation
+
+Use a consistent multi-level visual representation.
+
+At distant views:
+
+- Render all valid objects efficiently.
+- Use points, sprites or simple instanced representations.
+- Preserve correct orbital positions.
+
+At closer views:
+
+- Improve visual detail where useful.
+- Distinguish payloads, rocket bodies and debris.
+- Use representative silhouettes where physical dimensions are unavailable.
+
+For selected objects:
+
+- Show a clearer representative spacecraft model.
+- Display its name and category.
+- Highlight its orbital path.
+- Open its detailed information panel.
+
+Do not imply that enlarged models represent true physical dimensions.
+
+Add a clear visual-scale note.
+
+The orbital radius and position calculations must remain physically consistent even when object models are enlarged.
+
+## F3. Orbital paths
+
+Render orbital paths for the tracked objects.
+
+Use efficient rendering so that the large population remains usable.
+
+Provide:
+
+- Full-population orbital view.
+- Selected-object orbital path.
+- Constellation highlighting.
+- Category highlighting.
+- Orbital-plane display.
+- LEO/MEO/GEO reference shells.
+- Clear legend.
+
+Avoid overwhelming the scene with identical glowing lines.
+
+Allow users to control path visibility and emphasis.
+
+## F4. Interactions
+
+Implement meaningful interactions throughout the visualiser.
+
+Satellite hover:
+
+- Highlight the object.
+- Display its name.
+- Display category and constellation.
+- Show whether it is active, defunct, debris or another classification.
+
+Satellite click:
+
+- Select the object.
+- Focus the camera.
+- Highlight its orbital path.
+- Open its information panel.
+
+Orbital path hover:
+
+- Highlight the corresponding path.
+- Identify its associated object.
+
+Object information:
+
+- Name.
+- NORAD/catalogue ID.
+- Object type.
+- Status.
+- Operator or country where available.
+- Launch date where available.
+- Orbital element epoch.
+- Altitude.
+- Speed.
+- Period.
+- Inclination.
+- Eccentricity.
+- Available dimensions.
+- Data source.
+
+Only show values actually supported by the source or calculation.
+
+## F5. Camera and navigation
+
+Preserve:
+
+- Drag to rotate.
+- Scroll to zoom.
+- Camera reset.
+- Focus selected object.
+- Smooth transitions.
+
+Add:
+
+- A useful overview camera position.
+- A selected-object camera mode.
+- A clear return-to-overview action.
+- A camera orientation indicator if useful.
+
+Ensure the camera never becomes trapped or disorienting.
+
+## F6. Simulation clock
+
+Make the simulation clock understandable.
+
+Display UTC.
+
+Allow:
+
+- Pause.
+- Resume.
+- Return to current time.
+- Time offset.
+- Controlled simulation rate.
+
+All satellite positions must update from the same selected simulation time.
+
+Do not let the simulation clock and displayed object metadata become inconsistent.
+
+---
+
+# PART G — ORBITAL TRAFFIC ANALYSIS
+
+Make this a serious analytical dashboard.
+
+Improve:
+
+- LEO altitude-shell congestion.
+- Inclination distribution.
+- Constellation population.
+- Debris and rocket-body distribution.
+- Operator and country breakdowns.
+- Catalogue freshness.
+- SOCRATES conjunction watchlist.
+- Two-object closest-approach analysis.
+
+Make charts interactive.
+
+Provide clear tooltips with:
+
+- Values.
+- Units.
+- Data source.
+- Time context.
+- Category.
+
+Allow users to select a constellation in the chart and inspect its objects in the Visualiser.
+
+Make the SOCRATES watchlist readable.
+
+Distinguish reported data from locally calculated results.
+
+For object-pair analysis, provide searchable object selectors that use the same underlying catalogue as the Visualiser.
+
+The user should be able to move naturally from a traffic-analysis result to the corresponding objects in the 3D scene.
+
+---
+
+# PART H — TRAJECTORY & COLLISION LAB
+
+Redesign the Trajectory Lab to match the supplied visual references.
+
+Keep it scientifically distinct from the real-data Visualiser.
+
+Use clear labels for:
+
+SYNTHETIC SCENARIO
+
+IDEALISED TWO-BODY MODEL
+
+REAL TRACKED OBJECTS
+
+Do not mix these data categories.
+
+Improve:
+
+- Original versus modified orbit.
+- Orbital plane comparison.
+- Spacecraft motion.
+- Time scrubbing.
+- Orbital parameter controls.
+- Impulse experiments.
+- Synthetic fragment visualisation.
+- Intervention comparisons.
+
+Add tooltips explaining:
+
+- Semi-major axis.
+- Altitude.
+- Inclination.
+- RAAN.
+- Eccentricity.
+- Mean anomaly.
+- Impulse magnitude.
+
+Show correct units.
+
+When a parameter changes, update the orbital visualisation and numerical outputs consistently.
+
+Make it clear what changed and why.
+
+Do not imply that a simplified synthetic experiment is a real collision prediction.
+
+---
+
+# PART I — HOVER AND MICRO-INTERACTIONS ACROSS THE ENTIRE PLATFORM
+
+The design must not be static.
+
+Implement meaningful hover and interaction states throughout the application.
+
+Examples:
+
+- Buttons respond smoothly to hover and click.
+- Cards have subtle elevation and border changes.
+- Charts reveal exact values.
+- Satellite markers highlight.
+- Orbital paths illuminate when selected.
+- Filter controls show their active state.
+- Data panels reveal contextual information.
+- Tooltips explain technical controls.
+- Navigation links have clear interaction states.
+- Selected objects remain visually identifiable.
+
+Keep animations short and restrained.
+
+Do not make the interface continuously move without purpose.
+
+Hover must not be the only way to access information.
+
+Support keyboard navigation and touch interaction.
+
+---
+
+# PART J — MEANINGFUL AI ANALYST
+
+If AI functionality already exists, inspect and improve it.
+
+The AI analyst must use actual application data.
+
+It should help users:
+
+- Understand selected satellites.
+- Interpret orbital parameters.
+- Compare objects.
+- Understand traffic distributions.
+- Interpret closest-approach results.
+- Explain model assumptions.
+- Understand orbital sustainability.
+- Explore the implications of a hypothetical scenario.
+
+The AI must receive structured data from the application.
+
+The AI must never invent:
+
+- Satellite counts.
+- Orbital positions.
+- Conjunction results.
+- Collision probabilities.
+- Catalogue freshness.
+- Scientific conclusions.
+
+The orbital engine produces the calculations.
+
+The AI explains and contextualises them.
+
+If data is unavailable, the AI must say so.
+
+---
+
+# PART K — HOMEPAGE AND NAVIGATION CONSISTENCY
+
+The homepage must not misrepresent the platform.
+
+The current embedded homepage simulation identifies its objects and collision behaviour as illustrative.
+
+Preserve an illustrative demonstration if it is useful, but make its status unmistakable.
+
+Provide a clear transition to the real-data Orbital Visualiser.
+
+Do not imply that the illustrative homepage simulation uses live tracking data.
+
+The navigation links must lead to the correct corresponding pages.
+
+The three main modules must share consistent navigation, typography, controls and design language.
+
+---
+
+# PART L — FORGEHACKS JUDGING REQUIREMENTS
+
+Design the final project to demonstrate strength across all five ForgeHacks judging criteria.
+
+## 1. Real-world impact and relevance
+
+Demonstrate why orbital population awareness and orbital sustainability matter.
+
+Make the platform useful for exploring real tracked objects and understanding orbital congestion.
+
+## 2. Technical implementation and AI use
+
+Demonstrate genuine engineering depth:
+
+- Real catalogue ingestion.
+- Local SGP4 propagation.
+- Correct coordinate handling.
+- Large-scale 3D rendering.
+- Object classification.
+- Closest-approach analysis.
+- Real data-grounded AI interpretation.
+
+AI must not be a decorative chatbot or a superficial wrapper.
+
+## 3. Innovation and creativity
+
+Make the combination of orbital visualisation, traffic analysis, experimentation and AI interpretation coherent and useful.
+
+## 4. Execution and completeness
+
+Ensure the core features work.
+
+Do not leave non-functional controls.
+
+Do not display fabricated data.
+
+Make the platform stable, responsive and understandable.
+
+## 5. Presentation and communication
+
+Communicate the problem, technical approach, capabilities and limitations clearly.
+
+Make the platform visually distinctive and easy to demonstrate.
+
+Do not add features merely to impress judges if they cannot be implemented reliably.
+
+Do not promise or claim that the project will win.
+
+Build something that can withstand critical technical questioning.
+
+---
+
+# PART M — PERFORMANCE AND PRESERVATION
+
+Preserve the existing architecture and functioning features wherever possible.
+
+Do not unnecessarily rewrite the application.
+
+Do not remove existing pages or useful functionality.
+
+Preserve the existing homepage cinematic scroll sequence and its frames.
+
+Do not reduce its smoothness.
+
+Do not introduce large unnecessary assets.
+
+Optimise:
+
+- 3D rendering.
+- Object instancing.
+- Catalogue loading.
+- Filtering.
+- Search.
+- Orbit path generation.
+- Camera movement.
+- Memory use.
+- Mobile performance.
+
+Use progressive loading only if it does not make the user believe that the catalogue is complete before it actually is.
+
+Clearly show loading progress and object counts.
+
+---
+
+# PART N — REQUIRED TESTS AND ACCEPTANCE CRITERIA
+
+Do not declare completion until the following have been tested.
+
+## Catalogue and visualiser
+
+- Full supported catalogue loads.
+- Catalogue objects are deduplicated.
+- All valid propagatable objects are represented in the simulation.
+- Default visibility includes all supported categories.
+- Starlink is visible in the default scene.
+- Starlink filter works.
+- Other constellation filters work.
+- Debris and rocket bodies appear.
+- Defunct spacecraft appear where included in the source.
+- Object counts are consistent.
+- Clicking a satellite selects the correct object.
+- Hovering identifies the correct object.
+- Search works by name and identifier.
+- Orbital paths correspond to the correct object.
+- Simulation time updates all object positions consistently.
+- Invalid records are reported.
+
+## Scientific validation
+
+- SGP4 reference tests pass.
+- OMM records are parsed correctly.
+- Extended catalogue IDs are supported.
+- UTC and epoch handling are correct.
+- Coordinate frame transformations are verified.
+- Units are consistent.
+- Closest-approach results are tested.
+- Synthetic and real data are kept separate.
+
+## Traffic analysis
+
+- Constellation totals match the deduplicated dataset.
+- Altitude distributions use the correct source data.
+- Charts show correct units.
+- SOCRATES data is clearly attributed.
+- Object selection works.
+- Locally calculated values are distinguished from provider-reported values.
+
+## Trajectory Lab
+
+- Parameter changes update the model.
+- Original and modified orbits are distinguishable.
+- Time controls work.
+- Synthetic scenarios remain clearly labelled.
+- Results match the underlying calculation.
+
+## Visual quality
+
+- All three modules use the new design system.
+- The reference images have materially informed the design.
+- The starfield is subtle and professional.
+- Typography is consistent and readable.
+- Hover interactions work.
+- Touch and keyboard access are supported.
+- The Earth and satellite rendering are visually improved.
+- No major UI elements overlap.
+- No broken navigation.
+- No broken images.
+- No placeholder content presented as real data.
+
+## Final report
+
+Provide:
+
+1. What was originally wrong.
+2. What was fixed.
+3. How catalogue completeness was verified.
+4. How Starlink visibility was verified.
+5. What scientific tests were run and their results.
+6. What visual changes were implemented.
+7. What interactions were implemented.
+8. What remains incomplete.
+9. Which files were modified.
+10. Any deployment or environment-variable changes still required.
+
+Do not say something was tested if it was not.
+
+Do not say every catalogue object is visible if only a subset was rendered.
+
+Do not claim full scientific validation without evidence.
+
+---
+
+# FINAL STANDARD
+
+The finished ORBITAL platform must be:
+
+- Scientifically credible.
+- Data-driven.
+- Visually sophisticated.
+- Interactive.
+- Efficient at large catalogue sizes.
+- Useful for understanding real orbital traffic.
+- Transparent about limitations.
+- Strong enough to withstand a technical demonstration.
+
+The Visualiser must show the actual relevant tracked orbital population, not just offer it as a collection of dropdown options.
+
+The design must genuinely follow the supplied visual references.
+
+The data must be accurate and sourced through the configured KeepTrack API integration.
+
+The result should look like a serious aerospace research and visualisation platform — not a school project dressed up with a space background.
+
+**Make ORBITAL something that is genuinely useful, technically defensible and memorable.**
