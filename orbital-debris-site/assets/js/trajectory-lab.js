@@ -1,20 +1,35 @@
 import * as THREE from 'three';
 import { EARTH_MU_KM3_S2, EARTH_RADIUS_KM, DEG, propagateKepler, stateToElements } from './orbital-core.js';
 import { createOrbitalScene } from './orbital-scene.js';
+import { mountAiAnalyst } from './ai-analyst.js';
 
 const $ = (id) => document.getElementById(id);
 let scene = null;
 const originalGroup = new THREE.Group();
 const modifiedGroup = new THREE.Group();
 const scenarioGroup = new THREE.Group();
+const population3dGroup = new THREE.Group();
+let originalMarker = null;
+let modifiedMarker = null;
+
 try {
   scene = createOrbitalScene($('labCanvas'));
   scene.addLayer('LEO', 2000, 0x54bfd7);
-  scene.root.add(originalGroup, modifiedGroup, scenarioGroup);
+  scene.root.add(originalGroup, modifiedGroup, scenarioGroup, population3dGroup);
+  originalMarker = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x67d8e8 })
+  );
+  modifiedMarker = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xeeaa63 })
+  );
+  scene.root.add(originalMarker, modifiedMarker);
 } catch (error) {
   console.error('Unable to initialise Trajectory Lab WebGL scene:', error);
   $('fragmentStatus').textContent = '3D view unavailable — WebGL could not be initialised.';
 }
+
 const epoch = new Date();
 const originalElements = {
   a: EARTH_RADIUS_KM + 550,
@@ -22,9 +37,13 @@ const originalElements = {
   i: 51.6 * DEG,
   raan: 42 * DEG,
   argp: 15 * DEG,
-  meanAnomaly: 0.3
+  meanAnomaly: 17 * DEG
 };
+const originalPeriodMin = (2 * Math.PI * Math.sqrt((originalElements.a ** 3) / EARTH_MU_KM3_S2)) / 60;
+let lastSustainabilityResult = null;
+let simElapsedSeconds = 0;
 let animationHandle = 0;
+let chartObserver = null;
 
 $('menuBtn').addEventListener('click', () => {
   const nav = document.querySelector('.module-topbar nav');
@@ -57,14 +76,11 @@ function clearGroup(group) {
   }
 }
 
-function orbitPoints(elements, count = 220) {
+function orbitPoints(elements, count = 200) {
   const points = [];
   for (let index = 0; index <= count; index += 1) {
-    const phasedElements = {
-      ...elements,
-      meanAnomaly: elements.meanAnomaly + (Math.PI * 2 * index) / count
-    };
-    const state = propagateKepler(phasedElements, epoch, epoch);
+    const phased = { ...elements, meanAnomaly: elements.meanAnomaly + (Math.PI * 2 * index) / count };
+    const state = propagateKepler(phased, epoch, epoch);
     if (state) points.push(state.position);
   }
   return points;
@@ -72,7 +88,10 @@ function orbitPoints(elements, count = 220) {
 
 function makeReferenceOrbit() {
   if (!scene) return;
-  scene.addOrbitLine(orbitPoints(originalElements), 0x61d7e8, 0.82, originalGroup, true);
+  clearGroup(originalGroup);
+  const pts = orbitPoints(originalElements);
+  scene.addOrbitLine(pts, 0x61d7e8, 0.85, originalGroup, true);
+  if ($('showPlanes').checked) scene.addOrbitalPlane(pts, 0x61d7e8, 0.08, originalGroup);
 }
 
 function updateDerived(elements) {
@@ -89,6 +108,16 @@ function updateDerived(elements) {
   $('apoapsisValue').textContent = `${Math.round(apoapsisKm - EARTH_RADIUS_KM).toLocaleString()} km`;
   $('fragmentCountValue').textContent = $('fragmentCount').value;
   $('fragmentImpulseValue').textContent = `${Number($('fragmentImpulse').value).toFixed(2)} km/s`;
+
+  const dA = elements.a - originalElements.a;
+  const dI = (elements.i - originalElements.i) / DEG;
+  const dE = elements.e - originalElements.e;
+  const dP = periodMinutes - originalPeriodMin;
+  const fmt = (v, u, d = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(d)} ${u}`;
+  $('deltaA').textContent = fmt(dA, 'km', 0);
+  $('deltaI').textContent = fmt(dI, '°', 1);
+  $('deltaE').textContent = fmt(dE, '', 3);
+  $('deltaPeriod').textContent = fmt(dP, 'min', 1);
 }
 
 function refreshModifiedOrbit() {
@@ -101,7 +130,11 @@ function refreshModifiedOrbit() {
   }
   updateDerived(elements);
   clearGroup(modifiedGroup);
-  if (scene) scene.addOrbitLine(orbitPoints(elements), 0xe9a15f, 0.9, modifiedGroup, true);
+  if (scene) {
+    const pts = orbitPoints(elements);
+    scene.addOrbitLine(pts, 0xe9a15f, 0.92, modifiedGroup, true);
+    if ($('showPlanes').checked) scene.addOrbitalPlane(pts, 0xe9a15f, 0.085, modifiedGroup);
+  }
   return elements;
 }
 
@@ -118,71 +151,66 @@ function runFragmentation() {
   const elements = getElements();
   const initialState = propagateKepler(elements, epoch, epoch);
   if (!initialState) {
-    $('fragmentStatus').textContent = 'This parameter set cannot be propagated. Adjust the orbit before running a scenario.';
+    $('fragmentStatus').textContent = 'Invalid orbital parameters.';
     return;
   }
   const count = Number($('fragmentCount').value);
   const impulse = Number($('fragmentImpulse').value);
   const random = pseudoRandom(81031);
-  const timeOffsets = Array.from({ length: 25 }, (_, index) => index * 50);
+  const timeOffsets = Array.from({ length: 25 }, (_, i) => i * 50);
   let created = 0;
 
-  for (let index = 0; index < count; index += 1) {
+  for (let i = 0; i < count; i += 1) {
     let dx = random() * 2 - 1;
     let dy = random() * 2 - 1;
     let dz = random() * 2 - 1;
-    const length = Math.hypot(dx, dy, dz) || 1;
-    dx /= length;
-    dy /= length;
-    dz /= length;
-    const perturbedState = {
+    const len = Math.hypot(dx, dy, dz) || 1;
+    dx /= len; dy /= len; dz /= len;
+    const fEl = stateToElements({
       position: initialState.position,
       velocity: {
         x: initialState.velocity.x + dx * impulse,
         y: initialState.velocity.y + dy * impulse,
         z: initialState.velocity.z + dz * impulse
       }
-    };
-    const fragmentElements = stateToElements(perturbedState);
-    if (!Number.isFinite(fragmentElements.a) || fragmentElements.e >= 1 ||
-        fragmentElements.a * (1 - fragmentElements.e) <= EARTH_RADIUS_KM) continue;
-
-    const trail = timeOffsets.map((seconds) => {
-      const state = propagateKepler(fragmentElements, new Date(epoch.getTime() + seconds * 1000), epoch);
-      return state?.position;
-    }).filter(Boolean);
+    });
+    if (!Number.isFinite(fEl.a) || fEl.e >= 1 || fEl.a * (1 - fEl.e) <= EARTH_RADIUS_KM) continue;
+    const trail = timeOffsets.map((s) => propagateKepler(fEl, new Date(epoch.getTime() + s * 1000), epoch)?.position).filter(Boolean);
     if (trail.length < 2) continue;
     if (scene) {
-      scene.addOrbitLine(trail, index % 4 === 0 ? 0xf2a361 : 0x9caab5, 0.42, scenarioGroup);
+      scene.addOrbitLine(trail, i % 4 === 0 ? 0xf2a361 : 0x9caab5, 0.44, scenarioGroup);
       const marker = new THREE.Mesh(
-        new THREE.SphereGeometry(0.028, 8, 8),
-        new THREE.MeshBasicMaterial({ color: index % 4 === 0 ? 0xf2a361 : 0xc3ced8 })
+        new THREE.IcosahedronGeometry(0.025, 0),
+        new THREE.MeshBasicMaterial({ color: i % 4 === 0 ? 0xf2a361 : 0xc3ced8 })
       );
       marker.position.copy(scene.toSceneVector(trail[trail.length - 1]));
       scenarioGroup.add(marker);
     }
     created += 1;
   }
-
-  $('fragmentStatus').textContent =
-    `${created} of ${count} synthetic fragments propagated for 20 min after idealised Δv impulses of ${impulse.toFixed(2)} km/s. No impact physics or collision probability is modelled.`;
+  $('fragmentStatus').textContent = `${created} of ${count} synthetic fragments propagated for 20 min after idealised Δv impulses of ${impulse.toFixed(2)} km/s. Two-body only — not a real breakup model.`;
 }
 
-function makeSustainabilityPopulation(scale) {
-  const count = Math.round(24 * scale);
+function makeSustainabilityPopulation(scale, bandKey, debrisMult) {
+  const baseCount = Math.round(24 * scale * debrisMult);
   const random = pseudoRandom(4312026);
-  const population = Array.from({ length: count }, (_, index) => {
-    const band = index % 12;
-    const altitudeKm = band < 9
-      ? 450 + random() * 1350
-      : band < 11
-        ? 8000 + random() * 22000
-        : 35786 + random() * 500;
-    const eccentricity = band < 9
-      ? 0.001 + random() * 0.01
-      : band < 11
-        ? 0.001 + random() * 0.02
-        : 0.0001 + random() * 0.002;
+  const population = Array.from({ length: baseCount }, (_, index) => {
+    let altitudeKm;
+    let eccentricity;
+    if (bandKey === 'leo_low') {
+      altitudeKm = 400 + random() * 200;
+      eccentricity = 0.001 + random() * 0.008;
+    } else if (bandKey === 'leo_mid') {
+      altitudeKm = 600 + random() * 250;
+      eccentricity = 0.001 + random() * 0.012;
+    } else if (bandKey === 'leo_high') {
+      altitudeKm = 850 + random() * 350;
+      eccentricity = 0.001 + random() * 0.012;
+    } else {
+      const band = index % 12;
+      altitudeKm = band < 9 ? 450 + random() * 1350 : band < 11 ? 8000 + random() * 22000 : 35786 + random() * 500;
+      eccentricity = band < 9 ? 0.001 + random() * 0.01 : band < 11 ? 0.001 + random() * 0.02 : 0.0001 + random() * 0.002;
+    }
     return {
       id: `SYN-DEBRIS-${String(index + 1).padStart(3, '0')}`,
       kind: 'kepler',
@@ -197,6 +225,7 @@ function makeSustainabilityPopulation(scale) {
       }
     };
   });
+  // Deliberate near-co-orbital pair for observable intervention sensitivity
   if (population.length > 1) {
     population[1].elements = {
       ...population[0].elements,
@@ -206,162 +235,157 @@ function makeSustainabilityPopulation(scale) {
   return population;
 }
 
-function isValidScenarioOrbit(elements) {
-  return Number.isFinite(elements.a) && Number.isFinite(elements.e) &&
-    elements.e >= 0 && elements.e < 1 &&
-    elements.a * (1 - elements.e) > EARTH_RADIUS_KM;
+function isValidScenarioOrbit(el) {
+  return Number.isFinite(el.a) && Number.isFinite(el.e) && el.e >= 0 && el.e < 1 && el.a * (1 - el.e) > EARTH_RADIUS_KM;
 }
 
 function applySustainabilityScenario(population, scenario) {
-  const objects = population.map((object) => ({
-    ...object,
-    elements: { ...object.elements }
-  }));
-  if (scenario === 'removal') {
-    const remaining = objects.filter((_, index) => index % 4 !== 0);
+  const objects = population.map((o) => ({ ...o, elements: { ...o.elements } }));
+  if (scenario === 'removal25' || scenario === 'removal50') {
+    const mod = scenario === 'removal50' ? 2 : 4;
+    const remaining = objects.filter((_, i) => i % mod !== 0);
     return {
       objects: remaining,
-      description: `Removed ${objects.length - remaining.length} of ${objects.length} synthetic objects (25% by deterministic ID selection).`
+      description: `Removed ${objects.length - remaining.length} of ${objects.length} synthetic objects (${scenario === 'removal50' ? '50%' : '25%'} active debris removal proxy).`
     };
   }
   if (scenario === 'avoidance' || scenario === 'disposal') {
-    const target = objects.find((object) => object.elements.a - EARTH_RADIUS_KM < 2000);
+    const target = objects.find((o) => o.elements.a - EARTH_RADIUS_KM < 2000) || objects[0];
     const initialState = target && propagateKepler(target.elements, epoch, epoch);
-    if (!target || !initialState) throw new Error('The selected synthetic target could not be propagated.');
-
-    const position = initialState.position;
-    const velocity = initialState.velocity;
-    const radius = Math.hypot(position.x, position.y, position.z);
-    const angularMomentum = {
+    if (!target || !initialState) throw new Error('Target could not be propagated.');
+    const { position, velocity } = initialState;
+    const r = Math.hypot(position.x, position.y, position.z);
+    const h = {
       x: position.y * velocity.z - position.z * velocity.y,
       y: position.z * velocity.x - position.x * velocity.z,
       z: position.x * velocity.y - position.y * velocity.x
     };
-    const angularMomentumMagnitude = Math.hypot(angularMomentum.x, angularMomentum.y, angularMomentum.z);
-    if (!angularMomentumMagnitude || !radius) throw new Error('The selected synthetic target has an invalid state vector.');
-
-    let modifiedVelocity;
+    const hMag = Math.hypot(h.x, h.y, h.z);
+    let modVel;
     if (scenario === 'avoidance') {
-      const maneuverKmS = 0.01;
-      modifiedVelocity = {
-        x: velocity.x + angularMomentum.x / angularMomentumMagnitude * maneuverKmS,
-        y: velocity.y + angularMomentum.y / angularMomentumMagnitude * maneuverKmS,
-        z: velocity.z + angularMomentum.z / angularMomentumMagnitude * maneuverKmS
-      };
+      const dv = 0.01;
+      modVel = { x: velocity.x + (h.x / hMag) * dv, y: velocity.y + (h.y / hMag) * dv, z: velocity.z + (h.z / hMag) * dv };
     } else {
-      const perigeeRadius = EARTH_RADIUS_KM + 300;
-      if (radius <= perigeeRadius) throw new Error('The disposal target is already below the selected 300 km perigee.');
-      const semiMajorAxis = (radius + perigeeRadius) / 2;
-      const apogeeSpeed = Math.sqrt(EARTH_MU_KM3_S2 * (2 / radius - 1 / semiMajorAxis));
-      const angularMomentumUnit = {
-        x: angularMomentum.x / angularMomentumMagnitude,
-        y: angularMomentum.y / angularMomentumMagnitude,
-        z: angularMomentum.z / angularMomentumMagnitude
-      };
-      const radialUnit = { x: position.x / radius, y: position.y / radius, z: position.z / radius };
-      const alongTrack = {
-        x: angularMomentumUnit.y * radialUnit.z - angularMomentumUnit.z * radialUnit.y,
-        y: angularMomentumUnit.z * radialUnit.x - angularMomentumUnit.x * radialUnit.z,
-        z: angularMomentumUnit.x * radialUnit.y - angularMomentumUnit.y * radialUnit.x
-      };
-      modifiedVelocity = {
-        x: alongTrack.x * apogeeSpeed,
-        y: alongTrack.y * apogeeSpeed,
-        z: alongTrack.z * apogeeSpeed
-      };
+      const rp = EARTH_RADIUS_KM + 300;
+      if (r <= rp) throw new Error('Target is already below 300 km perigee.');
+      const aNew = (r + rp) / 2;
+      const vAp = Math.sqrt(EARTH_MU_KM3_S2 * (2 / r - 1 / aNew));
+      const hu = { x: h.x / hMag, y: h.y / hMag, z: h.z / hMag };
+      const ru = { x: position.x / r, y: position.y / r, z: position.z / r };
+      const t = { x: hu.y * ru.z - hu.z * ru.y, y: hu.z * ru.x - hu.x * ru.z, z: hu.x * ru.y - hu.y * ru.x };
+      modVel = { x: t.x * vAp, y: t.y * vAp, z: t.z * vAp };
     }
-
-    const modifiedElements = stateToElements({ position, velocity: modifiedVelocity });
-    if (!isValidScenarioOrbit(modifiedElements)) throw new Error('The scenario maneuver produced an invalid bound orbit.');
-    target.elements = modifiedElements;
-    const deltaV = Math.hypot(
-      modifiedVelocity.x - velocity.x,
-      modifiedVelocity.y - velocity.y,
-      modifiedVelocity.z - velocity.z
-    );
+    const modEl = stateToElements({ position, velocity: modVel });
+    if (!isValidScenarioOrbit(modEl)) throw new Error('Maneuver produced an invalid orbit.');
+    target.elements = modEl;
+    const dv = Math.hypot(modVel.x - velocity.x, modVel.y - velocity.y, modVel.z - velocity.z);
     return {
       objects,
       description: scenario === 'avoidance'
-        ? `Applied an unoptimized ${(deltaV * 1000).toFixed(1)} m/s cross-track impulse to ${target.id}; this does not guarantee reduced encounter risk.`
-        : `Applied a ${(deltaV * 1000).toFixed(1)} m/s impulsive transfer to ${target.id}, setting a 300 km perigee; decay and re-entry are not modelled.`
+        ? `Applied an illustrative ${(dv * 1000).toFixed(1)} m/s cross-track maneuver to ${target.id}.`
+        : `Applied an illustrative ${(dv * 1000).toFixed(1)} m/s de-orbit transfer lowering ${target.id} perigee to 300 km (atmospheric decay not modelled).`
     };
   }
-  return { objects, description: 'No intervention; the same synthetic population is propagated in both cases.' };
+  return { objects, description: 'Baseline — no intervention applied.' };
 }
 
-function summarizeSustainabilityPopulation(objects) {
-  const summary = { total: objects.length, meanAltitudeKm: 0, leo: 0, meo: 0, geo: 0 };
-  objects.forEach((object) => {
-    const altitudeKm = object.elements.a - EARTH_RADIUS_KM;
-    summary.meanAltitudeKm += altitudeKm;
-    if (altitudeKm < 2000) summary.leo += 1;
-    else if (altitudeKm < 35786) summary.meo += 1;
-    else summary.geo += 1;
+function summarizePopulation(objects) {
+  const s = { total: objects.length, meanAltitudeKm: 0, leoLow: 0, leoMid: 0, leoHigh: 0, meo: 0, geo: 0 };
+  objects.forEach((o) => {
+    const alt = o.elements.a - EARTH_RADIUS_KM;
+    s.meanAltitudeKm += alt;
+    if (alt < 600) s.leoLow += 1;
+    else if (alt < 850) s.leoMid += 1;
+    else if (alt < 2000) s.leoHigh += 1;
+    else if (alt < 35000) s.meo += 1;
+    else s.geo += 1;
   });
-  if (summary.total) summary.meanAltitudeKm /= summary.total;
-  return summary;
+  if (s.total) s.meanAltitudeKm /= s.total;
+  return s;
 }
 
-function screenSustainabilityPopulation(objects) {
+function screenPopulation(objects) {
   const divisions = 24;
   const stepSeconds = 300;
-  const samples = objects.map((object) => Array.from({ length: divisions + 1 }, (_, index) => {
-    const maneuverLeadSeconds = 30 * 60;
-    const date = new Date(epoch.getTime() + (maneuverLeadSeconds + index * stepSeconds) * 1000);
-    return propagateKepler(object.elements, date, epoch)?.position || null;
+  const samples = objects.map((o) => Array.from({ length: divisions + 1 }, (_, i) => {
+    const date = new Date(epoch.getTime() + (1800 + i * stepSeconds) * 1000);
+    return propagateKepler(o.elements, date, epoch)?.position || null;
   }));
   let closePairs = 0;
-  let minimumSeparationKm = Infinity;
-
-  for (let left = 0; left < samples.length; left += 1) {
-    for (let right = left + 1; right < samples.length; right += 1) {
-      let pairMinimumKm = Infinity;
-      for (let index = 0; index <= divisions; index += 1) {
-        const a = samples[left][index];
-        const b = samples[right][index];
+  let minSepKm = Infinity;
+  for (let i = 0; i < samples.length; i += 1) {
+    for (let j = i + 1; j < samples.length; j += 1) {
+      let pairMin = Infinity;
+      for (let k = 0; k <= divisions; k += 1) {
+        const a = samples[i][k];
+        const b = samples[j][k];
         if (!a || !b) continue;
-        const separationKm = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-        pairMinimumKm = Math.min(pairMinimumKm, separationKm);
+        pairMin = Math.min(pairMin, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
       }
-      if (pairMinimumKm < 10) closePairs += 1;
-      minimumSeparationKm = Math.min(minimumSeparationKm, pairMinimumKm);
+      if (pairMin < 10) closePairs += 1;
+      minSepKm = Math.min(minSepKm, pairMin);
     }
   }
-  return { closePairs, minimumSeparationKm };
+  return { closePairs, minimumSeparationKm: minSepKm };
 }
 
-function renderSustainabilityComparison(baselineObjects, scenarioObjects) {
-  const baselinePopulation = summarizeSustainabilityPopulation(baselineObjects);
-  const scenarioPopulation = summarizeSustainabilityPopulation(scenarioObjects);
-  const baselineScreen = screenSustainabilityPopulation(baselineObjects);
-  const scenarioScreen = screenSustainabilityPopulation(scenarioObjects);
-  const rows = [
-    ['Synthetic object count', baselinePopulation.total, scenarioPopulation.total],
-    ['LEO · a − R < 2,000 km', baselinePopulation.leo, scenarioPopulation.leo],
-    ['MEO · 2,000–35,786 km', baselinePopulation.meo, scenarioPopulation.meo],
-    ['GEO+ · a − R ≥ 35,786 km', baselinePopulation.geo, scenarioPopulation.geo],
-    ['Mean semi-major-axis altitude', `${baselinePopulation.meanAltitudeKm.toFixed(1)} km`, `${scenarioPopulation.meanAltitudeKm.toFixed(1)} km`],
-    ['Sampled pair windows < 10 km', baselineScreen.closePairs, scenarioScreen.closePairs],
-    [
-      'Minimum sampled separation',
-      Number.isFinite(baselineScreen.minimumSeparationKm) ? `${baselineScreen.minimumSeparationKm.toFixed(1)} km` : '—',
-      Number.isFinite(scenarioScreen.minimumSeparationKm) ? `${scenarioScreen.minimumSeparationKm.toFixed(1)} km` : '—'
-    ]
+function drawSustainabilityChart(baseSum, scenSum) {
+  const canvas = $('sustainabilityChart');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(bounds.width * dpr);
+  canvas.height = Math.round(bounds.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, bounds.width, bounds.height);
+
+  const bands = [
+    ['400–600', baseSum.leoLow, scenSum.leoLow],
+    ['600–850', baseSum.leoMid, scenSum.leoMid],
+    ['850–2k', baseSum.leoHigh, scenSum.leoHigh],
+    ['MEO', baseSum.meo, scenSum.meo],
+    ['GEO+', baseSum.geo, scenSum.geo]
   ];
-  const tableBody = $('sustainabilityRows');
-  tableBody.replaceChildren();
-  rows.forEach(([label, baseline, scenario]) => {
-    const row = document.createElement('tr');
-    const heading = document.createElement('th');
-    heading.scope = 'row';
-    heading.textContent = label;
-    row.append(heading);
-    [baseline, scenario].forEach((value) => {
-      const cell = document.createElement('td');
-      cell.textContent = String(value);
-      row.append(cell);
-    });
-    tableBody.append(row);
+  const maxVal = Math.max(...bands.flatMap((b) => [b[1], b[2]]), 1);
+  const pad = { left: 36, right: 16, top: 24, bottom: 30 };
+  const w = bounds.width - pad.left - pad.right;
+  const h = bounds.height - pad.top - pad.bottom;
+
+  ctx.font = '8px "DM Mono", monospace';
+  ctx.fillStyle = '#8fa4b8';
+  ctx.fillText('BASELINE (CYAN) VS SCENARIO (AMBER) — OBJECT COUNT BY BAND', pad.left, 12);
+
+  const slot = w / bands.length;
+  const barW = Math.max(Math.min(slot * 0.28, 22), 6);
+  bands.forEach(([label, baseV, scenV], idx) => {
+    const cx = pad.left + idx * slot + slot / 2;
+    const hB = (baseV / maxVal) * h;
+    const hS = (scenV / maxVal) * h;
+    ctx.fillStyle = 'rgba(97, 215, 232, 0.85)';
+    ctx.fillRect(cx - barW - 2, pad.top + h - hB, barW, hB);
+    ctx.fillStyle = 'rgba(233, 161, 95, 0.9)';
+    ctx.fillRect(cx + 2, pad.top + h - hS, barW, hS);
+    ctx.fillStyle = '#92a8bc';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, cx, bounds.height - 10);
+  });
+}
+
+function renderPopulation3d(objects) {
+  if (!scene) return;
+  clearGroup(population3dGroup);
+  if (!$('showPopulation3d').checked) return;
+  objects.forEach((o) => {
+    const st = propagateKepler(o.elements, epoch, epoch);
+    if (!st) return;
+    const m = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.026, 0),
+      new THREE.MeshBasicMaterial({ color: 0xf08c7d })
+    );
+    m.position.copy(scene.toSceneVector(st.position));
+    population3dGroup.add(m);
   });
 }
 
@@ -369,21 +393,68 @@ async function runSustainabilityComparison() {
   const button = $('compareSustainability');
   const status = $('sustainabilityStatus');
   button.disabled = true;
-  status.classList.remove('analysis-message', 'error');
-  status.textContent = 'Propagating the synthetic population across a two-hour window after the 30-minute maneuver lead…';
-  await new Promise((resolve) => requestAnimationFrame(resolve));
+  status.classList.remove('error');
+  status.textContent = 'Propagating synthetic population…';
+  await new Promise((r) => requestAnimationFrame(r));
   try {
     const scale = Number($('populationScale').value);
-    const baseline = makeSustainabilityPopulation(scale);
-    const scenario = applySustainabilityScenario(baseline, $('sustainabilityScenario').value);
-    renderSustainabilityComparison(baseline, scenario.objects);
+    const bandKey = $('altitudeBand').value;
+    const debrisMult = Number($('debrisMultiplier').value);
+    const scenarioKey = $('sustainabilityScenario').value;
+
+    const baseline = makeSustainabilityPopulation(scale, bandKey, debrisMult);
+    const scenario = applySustainabilityScenario(baseline, scenarioKey);
+    const baseSum = summarizePopulation(baseline);
+    const scenSum = summarizePopulation(scenario.objects);
+    const baseScreen = screenPopulation(baseline);
+    const scenScreen = screenPopulation(scenario.objects);
+
+    lastSustainabilityResult = {
+      scenario: scenarioKey,
+      altitudeBand: bandKey,
+      populationScale: scale,
+      fragmentationFactor: debrisMult,
+      description: scenario.description,
+      baseline: { ...baseSum, ...baseScreen },
+      intervention: { ...scenSum, ...scenScreen }
+    };
+
+    const rows = [
+      ['Synthetic object count', baseSum.total, scenSum.total],
+      ['LEO 400–600 km', baseSum.leoLow, scenSum.leoLow],
+      ['LEO 600–850 km', baseSum.leoMid, scenSum.leoMid],
+      ['LEO 850–2,000 km', baseSum.leoHigh, scenSum.leoHigh],
+      ['Mean semi-major altitude', `${baseSum.meanAltitudeKm.toFixed(1)} km`, `${scenSum.meanAltitudeKm.toFixed(1)} km`],
+      ['Sampled pairs < 10 km', baseScreen.closePairs, scenScreen.closePairs],
+      [
+        'Min sampled separation',
+        Number.isFinite(baseScreen.minimumSeparationKm) ? `${baseScreen.minimumSeparationKm.toFixed(1)} km` : '—',
+        Number.isFinite(scenScreen.minimumSeparationKm) ? `${scenScreen.minimumSeparationKm.toFixed(1)} km` : '—'
+      ]
+    ];
+    const tbody = $('sustainabilityRows');
+    tbody.replaceChildren();
+    rows.forEach(([label, b, s]) => {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.scope = 'row';
+      th.textContent = label;
+      tr.append(th);
+      [b, s].forEach((val) => {
+        const td = document.createElement('td');
+        td.textContent = String(val);
+        tr.append(td);
+      });
+      tbody.append(tr);
+    });
+
+    drawSustainabilityChart(baseSum, scenSum);
+    renderPopulation3d(scenario.objects);
     $('sustainabilityAssumptions').textContent = scenario.description;
-    status.textContent = `Compared ${baseline.length} deterministic synthetic objects at ${scale.toFixed(2)}× population scale; epoch ${epoch.toISOString()} UTC.`;
+    status.textContent = `Compared ${baseline.length} synthetic objects (${scale.toFixed(2)}× scale, ${debrisMult.toFixed(1)}× fragmentation factor).`;
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown scenario calculation error.';
-    status.textContent = `Scenario comparison failed: ${message}`;
+    status.textContent = `Scenario comparison failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
     status.classList.add('error');
-    console.error('Sustainability scenario comparison failed:', error);
   } finally {
     button.disabled = false;
   }
@@ -398,40 +469,90 @@ function resetLab() {
   $('fragmentCount').value = '24';
   $('fragmentImpulse').value = '0.08';
   clearGroup(scenarioGroup);
-  $('fragmentStatus').textContent = 'No scenario running. Each particle uses an idealised velocity impulse followed by two-body propagation.';
+  $('fragmentStatus').textContent = 'No scenario running.';
   refreshModifiedOrbit();
 }
 
 function handleOrbitChange() {
   clearGroup(scenarioGroup);
-  $('fragmentStatus').textContent = 'Orbit parameters changed; the previous fragmentation experiment was cleared.';
+  $('fragmentStatus').textContent = 'Orbit changed; previous fragmentation cleared.';
   refreshModifiedOrbit();
 }
 
-$('altitude').addEventListener('input', handleOrbitChange);
-$('inclination').addEventListener('input', handleOrbitChange);
-$('raan').addEventListener('input', handleOrbitChange);
-$('meanAnomaly').addEventListener('input', handleOrbitChange);
-$('eccentricity').addEventListener('input', handleOrbitChange);
+['altitude', 'inclination', 'raan', 'meanAnomaly', 'eccentricity'].forEach((id) => $(id).addEventListener('input', handleOrbitChange));
+$('showPlanes').addEventListener('change', () => { makeReferenceOrbit(); refreshModifiedOrbit(); });
 $('fragmentCount').addEventListener('input', () => { $('fragmentCountValue').textContent = $('fragmentCount').value; });
 $('fragmentImpulse').addEventListener('input', () => { $('fragmentImpulseValue').textContent = `${Number($('fragmentImpulse').value).toFixed(2)} km/s`; });
 $('runFragmentation').addEventListener('click', runFragmentation);
 $('resetLab').addEventListener('click', resetLab);
-$('populationScale').addEventListener('input', () => {
-  const scale = Number($('populationScale').value);
-  $('populationScaleValue').textContent = `${scale.toFixed(2)}× · ${Math.round(24 * scale)} objects`;
-});
+const updateScaleLabel = () => {
+  const s = Number($('populationScale').value);
+  const d = Number($('debrisMultiplier').value);
+  $('populationScaleValue').textContent = `${s.toFixed(2)}× · ${Math.round(24 * s * d)} objects`;
+  $('debrisMultiplierValue').textContent = `${d.toFixed(1)}×`;
+};
+$('populationScale').addEventListener('input', updateScaleLabel);
+$('debrisMultiplier').addEventListener('input', updateScaleLabel);
 $('compareSustainability').addEventListener('click', runSustainabilityComparison);
+$('showPopulation3d').addEventListener('change', runSustainabilityComparison);
 
 makeReferenceOrbit();
 refreshModifiedOrbit();
-requestAnimationFrame(runSustainabilityComparison);
-const animate = () => {
-  scene?.render();
+updateScaleLabel();
+runSustainabilityComparison();
+
+chartObserver = new ResizeObserver(() => {
+  if (lastSustainabilityResult) drawSustainabilityChart(lastSustainabilityResult.baseline, lastSustainabilityResult.intervention);
+});
+chartObserver.observe($('sustainabilityChart'));
+
+mountAiAnalyst($('labAiPanel'), {
+  title: 'AI Orbital Lab Analyst',
+  subtitle: 'GEMINI · SCENARIO & PHYSICS INTERPRETER',
+  mode: 'sustainability',
+  presets: [
+    { label: 'Compare orbit delta', question: 'Explain how the modified orbit differs physically from the original orbit in period, periapsis, apoapsis, and inclination.', mode: 'lab' },
+    { label: 'Interpret sustainability test', question: 'Interpret the latest synthetic sustainability comparison and clearly state the key model assumptions and limitations.', mode: 'sustainability' },
+    { label: 'Explain Kessler feedback', question: 'Explain the general mechanism of the Kessler Syndrome using the altitude-band assumptions explored here, without predicting a real onset date.', mode: 'sustainability' }
+  ],
+  getContext: () => ({
+    originalElements: {
+      altitudeKm: 550,
+      eccentricity: 0.02,
+      inclinationDeg: 51.6,
+      raanDeg: 42,
+      periodMin: Number(originalPeriodMin.toFixed(2))
+    },
+    modifiedElements: {
+      altitudeKm: Number($('altitude').value),
+      eccentricity: Number($('eccentricity').value),
+      inclinationDeg: Number($('inclination').value),
+      raanDeg: Number($('raan').value)
+    },
+    sustainabilityComparison: lastSustainabilityResult
+  })
+});
+
+let lastTick = performance.now();
+const animate = (now) => {
+  const dt = Math.min((now - lastTick) / 1000, 0.25);
+  lastTick = now;
+  if ($('animateMarkers').checked) {
+    simElapsedSeconds += dt * 120; // 120x smooth visual orbit progression
+  }
+  const simDate = new Date(epoch.getTime() + simElapsedSeconds * 1000);
+  if (scene && originalMarker && modifiedMarker) {
+    const sO = propagateKepler(originalElements, simDate, epoch);
+    const sM = propagateKepler(getElements(), simDate, epoch);
+    if (sO) originalMarker.position.copy(scene.toSceneVector(sO.position));
+    if (sM) modifiedMarker.position.copy(scene.toSceneVector(sM.position));
+  }
+  scene?.render(simDate);
   animationHandle = requestAnimationFrame(animate);
 };
-if (scene) animate();
+if (scene) animate(performance.now());
 window.addEventListener('pagehide', () => {
   cancelAnimationFrame(animationHandle);
+  chartObserver?.disconnect();
   scene?.dispose();
 }, { once: true });

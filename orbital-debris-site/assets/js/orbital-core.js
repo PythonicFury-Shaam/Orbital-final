@@ -5,8 +5,22 @@ export const EARTH_MU_KM3_S2 = 398600.4418;
 export const DEG = Math.PI / 180;
 const OMM_URL = '/api/omm';
 const TLE_URL = '/api/tle';
+const CATALOGUE_URL = '/api/catalogue';
+const CATALOGUE_SUMMARY_URL = '/api/catalogue/summary';
+const SOCRATES_URL = '/api/socrates';
+const AI_ANALYZE_URL = '/api/ai/analyze';
 const JULIAN_UNIX_EPOCH = 2440587.5;
 const DAY_SECONDS = 86400;
+const TWO_PI = Math.PI * 2;
+
+export const REFERENCE_FRAME_INFO = Object.freeze({
+  propagationFrame: 'TEME (True Equator, Mean Equinox)',
+  earthRotation: 'GMST (Greenwich Mean Sidereal Time, UTC)',
+  timeStandard: 'UTC',
+  positionUnits: 'km',
+  velocityUnits: 'km/s',
+  elementType: 'SGP4/SDP4 General-Perturbation Mean Elements (not osculating Keplerian)'
+});
 
 function julianDate(date) {
   return JULIAN_UNIX_EPOCH + date.getTime() / (DAY_SECONDS * 1000);
@@ -38,15 +52,70 @@ export function sunDirectionEci(date) {
 
 export function orbitalPeriodSeconds(semiMajorAxisKm) {
   if (!Number.isFinite(semiMajorAxisKm) || semiMajorAxisKm <= EARTH_RADIUS_KM) return NaN;
-  return 2 * Math.PI * Math.sqrt(semiMajorAxisKm ** 3 / EARTH_MU_KM3_S2);
+  return TWO_PI * Math.sqrt(semiMajorAxisKm ** 3 / EARTH_MU_KM3_S2);
 }
 
-function parseTleEpoch(line1) {
+export function parseTleEpoch(line1) {
+  if (typeof line1 !== 'string' || line1.length < 32) return null;
   const yearField = Number(line1.slice(18, 20));
   const dayOfYear = Number(line1.slice(20, 32));
   if (!Number.isInteger(yearField) || !Number.isFinite(dayOfYear) || dayOfYear < 1 || dayOfYear >= 367) return null;
   const year = yearField >= 57 ? 1900 + yearField : 2000 + yearField;
   return new Date(Date.UTC(year, 0, 1) + (dayOfYear - 1) * DAY_SECONDS * 1000);
+}
+
+export function parseTleMeanElements(line2) {
+  if (typeof line2 !== 'string' || line2.length < 63) return null;
+  const incDeg = Number(line2.slice(8, 16));
+  const raanDeg = Number(line2.slice(17, 25));
+  const eccStr = line2.slice(26, 33).trim();
+  const eccentricity = eccStr ? Number(`0.${eccStr}`) : NaN;
+  const argPericenterDeg = Number(line2.slice(34, 42));
+  const meanAnomalyDeg = Number(line2.slice(43, 51));
+  const meanMotionRevPerDay = Number(line2.slice(52, 63));
+  if (![incDeg, raanDeg, eccentricity, argPericenterDeg, meanAnomalyDeg, meanMotionRevPerDay].every(Number.isFinite) || meanMotionRevPerDay <= 0) {
+    return null;
+  }
+  const nRadSec = (meanMotionRevPerDay * TWO_PI) / DAY_SECONDS;
+  const semiMajorAxisKm = Math.cbrt(EARTH_MU_KM3_S2 / (nRadSec * nRadSec));
+  return {
+    meanMotionRevPerDay,
+    eccentricity,
+    inclinationDeg: incDeg,
+    raanDeg,
+    argPericenterDeg,
+    meanAnomalyDeg,
+    semiMajorAxisKm,
+    perigeeAltKm: semiMajorAxisKm * (1 - eccentricity) - EARTH_RADIUS_KM,
+    apogeeAltKm: semiMajorAxisKm * (1 + eccentricity) - EARTH_RADIUS_KM,
+    meanAltKm: semiMajorAxisKm - EARTH_RADIUS_KM
+  };
+}
+
+export function getSatrec(object) {
+  if (!object || object.kind === 'kepler') return null;
+  if (object.satrec) return object.satrec;
+  if (object.line1 && object.line2) {
+    try {
+      const satrec = satellite.twoline2satrec(object.line1, object.line2);
+      if (satrec && satrec.error === 0) {
+        object.satrec = satrec;
+        object.meanElements = object.meanElements || {
+          meanMotionRevPerDay: (satrec.no * 1440) / TWO_PI,
+          eccentricity: satrec.ecco,
+          inclinationDeg: satrec.inclo / DEG,
+          raanDeg: satrec.nodeo / DEG,
+          argPericenterDeg: satrec.argpo / DEG,
+          meanAnomalyDeg: satrec.mo / DEG
+        };
+        return satrec;
+      }
+      object._sgp4Invalid = true;
+    } catch {
+      object._sgp4Invalid = true;
+    }
+  }
+  return null;
 }
 
 export function parseTle(text) {
@@ -62,18 +131,30 @@ export function parseTle(text) {
     }
     const satrec = satellite.twoline2satrec(line1, line2);
     if (satrec.error === 0) {
+      const mean = parseTleMeanElements(line2);
       objects.push({
         id: line1.slice(2, 7).trim(),
         name,
         kind: 'sgp4',
         source: 'CelesTrak GP TLE fallback',
-        objectType: 'Unknown object type',
+        objectType: /\bR\/B\b/i.test(name) ? 'ROCKET BODY' : /\bDEB\b/i.test(name) ? 'DEBRIS' : 'PAYLOAD',
+        status: 'Unknown',
+        constellation: 'Other',
+        category: 'Active / Other Payload',
+        regime: mean ? (mean.eccentricity >= 0.25 ? 'HEO' : mean.meanMotionRevPerDay >= 0.9 && mean.meanMotionRevPerDay <= 1.12 ? 'GEO' : mean.meanAltKm < 2000 ? 'LEO' : 'MEO') : 'UNKNOWN',
+        country: 'INTL',
+        purpose: '',
+        launchDate: null,
+        rcs: null,
+        altName: '',
+        rawCountry: '',
+        dims: null,
         epoch: parseTleEpoch(line1),
         line1,
         line2,
         satrec,
-        meanElements: {
-          meanMotionRevPerDay: satrec.no * 1440 / (2 * Math.PI),
+        meanElements: mean || {
+          meanMotionRevPerDay: satrec.no * 1440 / TWO_PI,
           eccentricity: satrec.ecco,
           inclinationDeg: satrec.inclo / DEG,
           raanDeg: satrec.nodeo / DEG,
@@ -98,23 +179,43 @@ export function parseOmm(records) {
     if (!Number.isFinite(epoch.getTime())) return [];
     const id = String(record.NORAD_CAT_ID ?? record.OBJECT_ID ?? '').trim();
     if (!id) return [];
+    const nRevDay = Number(record.MEAN_MOTION);
+    const ecc = Number(record.ECCENTRICITY);
+    const nRadSec = nRevDay > 0 ? (nRevDay * TWO_PI) / DAY_SECONDS : NaN;
+    const semiMajorAxisKm = Number.isFinite(nRadSec) ? Math.cbrt(EARTH_MU_KM3_S2 / (nRadSec * nRadSec)) : NaN;
+    const meanAltKm = Number.isFinite(semiMajorAxisKm) ? semiMajorAxisKm - EARTH_RADIUS_KM : NaN;
     const meanElements = {
-      meanMotionRevPerDay: Number(record.MEAN_MOTION),
-      eccentricity: Number(record.ECCENTRICITY),
+      meanMotionRevPerDay: nRevDay,
+      eccentricity: ecc,
       inclinationDeg: Number(record.INCLINATION),
       raanDeg: Number(record.RA_OF_ASC_NODE),
       argPericenterDeg: Number(record.ARG_OF_PERICENTER),
-      meanAnomalyDeg: Number(record.MEAN_ANOMALY)
+      meanAnomalyDeg: Number(record.MEAN_ANOMALY),
+      semiMajorAxisKm,
+      meanAltKm
     };
-    if (Object.values(meanElements).some((value) => !Number.isFinite(value))) return [];
+    if (!Number.isFinite(nRevDay) || !Number.isFinite(ecc) || !Number.isFinite(meanElements.inclinationDeg)) return [];
     const satrec = satellite.json2satrec({ ...record, TIME_SYSTEM: 'UTC', EPOCH: epoch.toISOString() });
     if (!satrec || satrec.error !== 0) return [];
+    const name = String(record.OBJECT_NAME ?? record.OBJECT_ID ?? 'Unnamed tracked object');
+    const regime = ecc >= 0.25 ? 'HEO' : nRevDay >= 0.9 && nRevDay <= 1.12 ? 'GEO' : meanAltKm < 2000 ? 'LEO' : 'MEO';
     return [{
       id,
-      name: String(record.OBJECT_NAME ?? record.OBJECT_ID ?? 'Unnamed tracked object'),
+      name,
       kind: 'sgp4',
       source: 'CelesTrak GP OMM JSON',
-      objectType: String(record.OBJECT_TYPE ?? 'Tracked object'),
+      objectType: String(record.OBJECT_TYPE ?? 'PAYLOAD').toUpperCase(),
+      status: 'Operational',
+      constellation: /ISS|ZARYA|TIANGONG|TIANHE|MENGTIAN|WENTIAN/i.test(name) ? 'Space Stations' : 'Other',
+      category: /ISS|ZARYA|TIANGONG|TIANHE/i.test(name) ? 'Space Station' : 'Active / Other Payload',
+      regime,
+      country: String(record.COUNTRY_CODE || 'INTL'),
+      purpose: '',
+      launchDate: null,
+      rcs: null,
+      altName: '',
+      rawCountry: '',
+      dims: null,
       epoch,
       satrec,
       meanElements
@@ -122,17 +223,57 @@ export function parseOmm(records) {
   });
 }
 
+function expandTuple(t) {
+  // [0:id, 1:name, 2:tle1, 3:tle2, 4:objectType, 5:status, 6:constellation, 7:category, 8:regime, 9:country, 10:purpose, 11:launchDate, 12:rcs, 13:source, 14:altName, 15:rawCountry, 16:dims]
+  const line1 = t[2];
+  const line2 = t[3];
+  return {
+    id: t[0],
+    name: t[1],
+    kind: 'sgp4',
+    line1,
+    line2,
+    satrec: null, // lazily compiled on propagation
+    _sgp4Invalid: false,
+    objectType: t[4] || 'UNKNOWN',
+    status: t[5] || 'Unknown',
+    constellation: t[6] || 'Other',
+    category: t[7] || 'Unclassified',
+    regime: t[8] || 'UNKNOWN',
+    country: t[9] || 'UNKNOWN',
+    purpose: t[10] || '',
+    launchDate: t[11] || null,
+    rcs: t[12] || null,
+    source: t[13] || 'keeptrack',
+    altName: t[14] || '',
+    rawCountry: t[15] || '',
+    dims: t[16] || null,
+    epoch: parseTleEpoch(line1),
+    meanElements: parseTleMeanElements(line2)
+  };
+}
+
 export function makeDemoCatalog(epoch = new Date()) {
   const objects = [
-    { id: 'DEMO-LEO-1', name: 'DEMO / LEO POLAR', a: EARTH_RADIUS_KM + 570, e: 0.008, i: 97.4, raan: 12, argp: 40, anomaly: 0 },
-    { id: 'DEMO-LEO-2', name: 'DEMO / LEO MID-INCLINATION', a: EARTH_RADIUS_KM + 780, e: 0.015, i: 53.2, raan: 86, argp: 15, anomaly: 135 },
-    { id: 'DEMO-MEO-1', name: 'DEMO / MEO', a: EARTH_RADIUS_KM + 20200, e: 0.04, i: 55, raan: 225, argp: 90, anomaly: 250 },
-    { id: 'DEMO-HEO-1', name: 'DEMO / ELLIPTICAL', a: 26500, e: 0.35, i: 63.4, raan: 310, argp: 210, anomaly: 315 }
+    { id: 'DEMO-LEO-1', name: 'DEMO / LEO POLAR', a: EARTH_RADIUS_KM + 570, e: 0.008, i: 97.4, raan: 12, argp: 40, anomaly: 0, objectType: 'PAYLOAD', category: 'Science / Earth Obs', regime: 'LEO' },
+    { id: 'DEMO-LEO-2', name: 'DEMO / LEO MID-INCLINATION', a: EARTH_RADIUS_KM + 780, e: 0.015, i: 53.2, raan: 86, argp: 15, anomaly: 135, objectType: 'PAYLOAD', category: 'Communications', regime: 'LEO' },
+    { id: 'DEMO-MEO-1', name: 'DEMO / MEO', a: EARTH_RADIUS_KM + 20200, e: 0.04, i: 55, raan: 225, argp: 90, anomaly: 250, objectType: 'PAYLOAD', category: 'Navigation', regime: 'MEO' },
+    { id: 'DEMO-HEO-1', name: 'DEMO / ELLIPTICAL', a: 26500, e: 0.35, i: 63.4, raan: 310, argp: 210, anomaly: 315, objectType: 'DEBRIS', category: 'Debris', regime: 'HEO' }
   ].map((item) => ({
     id: item.id,
     name: item.name,
     kind: 'kepler',
     source: 'DEMONSTRATION — SYNTHETIC TWO-BODY ORBIT',
+    objectType: item.objectType,
+    status: 'Synthetic',
+    constellation: 'Demo',
+    category: item.category,
+    regime: item.regime,
+    country: 'SYNTH',
+    purpose: 'Demonstration orbit',
+    launchDate: null,
+    rcs: null,
+    dims: null,
     epoch,
     elements: {
       a: item.a,
@@ -143,7 +284,67 @@ export function makeDemoCatalog(epoch = new Date()) {
       meanAnomaly: item.anomaly * DEG
     }
   }));
-  return { objects, source: 'demo', fetchedAt: null };
+  return { objects, source: 'demo', attribution: 'Synthetic two-body demonstration orbits.', fetchedAt: null, sourceUpdatedAt: null, summary: null };
+}
+
+export async function loadFullCatalogue({ refresh = false } = {}) {
+  try {
+    const url = refresh ? `${CATALOGUE_URL}?refresh=1` : CATALOGUE_URL;
+    const response = await fetch(url, { signal: AbortSignal.timeout(45000) });
+    if (!response.ok) throw new Error(`Catalogue endpoint returned HTTP ${response.status}`);
+    const payload = await response.json();
+    if (!payload || !Array.isArray(payload.objects) || payload.objects.length === 0) {
+      throw new Error('Catalogue endpoint returned no objects.');
+    }
+    const objects = payload.objects.map(expandTuple);
+    const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
+    const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+    return {
+      objects,
+      source: payload.source || 'keeptrack',
+      format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Fallback',
+      attribution: payload.attribution || 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
+      fetchedAt,
+      sourceUpdatedAt,
+      etag: payload.etag || null,
+      summary: payload.summary || null,
+      warning: payload.summary?.warning || ''
+    };
+  } catch (error) {
+    console.warn('Full catalogue unavailable, falling back to CelesTrak OMM/TLE:', error);
+    return loadCatalog();
+  }
+}
+
+export async function loadCatalogueSummary() {
+  const response = await fetch(CATALOGUE_SUMMARY_URL, { signal: AbortSignal.timeout(25000) });
+  if (!response.ok) throw new Error(`Summary endpoint returned HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function loadSocrates() {
+  const response = await fetch(SOCRATES_URL, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`SOCRATES endpoint returned HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function askOrbitalAnalyst({ mode = 'general', question, context = null }) {
+  const response = await fetch(AI_ANALYZE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode, question, context }),
+    signal: AbortSignal.timeout(45000)
+  });
+  let json = {};
+  try {
+    json = await response.json();
+  } catch {
+    json = {};
+  }
+  if (!response.ok) {
+    throw new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
+  }
+  return json;
 }
 
 export async function loadCatalog() {
@@ -183,14 +384,16 @@ export async function loadCatalog() {
       objects,
       source: 'live',
       format,
+      attribution: 'Orbital elements via CelesTrak public GP feed.',
       fetchedAt,
+      sourceUpdatedAt: fetchedAt,
       warning: warnings.filter(Boolean).join(' ')
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown feed error';
     return {
       ...makeDemoCatalog(),
-      warning: `Live CelesTrak OMM and TLE data are unavailable (${message}). Showing synthetic demonstration orbits; these are not live satellite data.`
+      warning: `Live orbital feeds are unavailable (${message}). Showing synthetic demonstration orbits; these are not live satellite data.`
     };
   }
 }
@@ -202,8 +405,8 @@ export function propagateKepler(elements, date, epoch = new Date()) {
       a * (1 - e) <= EARTH_RADIUS_KM) return null;
   const meanMotion = Math.sqrt(EARTH_MU_KM3_S2 / (a * a * a));
   const elapsedSeconds = (date.getTime() - epoch.getTime()) / 1000;
-  let meanAnomaly = ((Number(elements.meanAnomaly) || 0) + meanMotion * elapsedSeconds) % (2 * Math.PI);
-  if (meanAnomaly < 0) meanAnomaly += 2 * Math.PI;
+  let meanAnomaly = ((Number(elements.meanAnomaly) || 0) + meanMotion * elapsedSeconds) % TWO_PI;
+  if (meanAnomaly < 0) meanAnomaly += TWO_PI;
 
   let eccentricAnomaly = meanAnomaly;
   for (let iteration = 0; iteration < 12; iteration += 1) {
@@ -233,10 +436,71 @@ export function propagateKepler(elements, date, epoch = new Date()) {
 }
 
 export function propagateObject(object, date) {
+  if (!object) return null;
   if (object.kind === 'kepler') return propagateKepler(object.elements, date, object.epoch);
-  const state = satellite.propagate(object.satrec, date);
+  if (object._sgp4Invalid) return null;
+  const satrec = getSatrec(object);
+  if (!satrec) return null;
+  const state = satellite.propagate(satrec, date);
   if (!state?.position || !state?.velocity) return null;
   return { position: state.position, velocity: state.velocity };
+}
+
+export function propagatePositionFast(object, date, gmst, out) {
+  if (!object) return false;
+  if (object.kind === 'kepler') {
+    const state = propagateKepler(object.elements, date, object.epoch);
+    if (!state) return false;
+    out.x = state.position.x;
+    out.y = state.position.y;
+    out.z = state.position.z;
+    return true;
+  }
+  if (object._sgp4Invalid) return false;
+  const satrec = getSatrec(object);
+  if (!satrec) return false;
+  const m = (date.getTime() / 1000 - (satrec.jdsatepoch - JULIAN_UNIX_EPOCH) * DAY_SECONDS) / 60;
+  // Use satellite.sgp4 directly to skip redundant Date->jday allocation inside loops
+  const state = satellite.sgp4(satrec, m);
+  if (!state?.position) return false;
+  out.x = state.position.x;
+  out.y = state.position.y;
+  out.z = state.position.z;
+  return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
+}
+
+export function eciToGeodetic(positionKm, date) {
+  if (!positionKm || !Number.isFinite(positionKm.x)) return null;
+  try {
+    const gmst = greenwichMeanSiderealTime(date);
+    const geo = satellite.eciToGeodetic(positionKm, gmst);
+    return {
+      latitudeDeg: satellite.degreesLat(geo.latitude),
+      longitudeDeg: satellite.degreesLong(geo.longitude),
+      heightKm: geo.height
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function computePopulationStats(objects) {
+  const counts = {
+    total: objects.length,
+    byType: {},
+    byConstellation: {},
+    byRegime: {},
+    byStatus: {},
+    byCountry: {}
+  };
+  for (const obj of objects) {
+    counts.byType[obj.objectType] = (counts.byType[obj.objectType] || 0) + 1;
+    counts.byConstellation[obj.constellation] = (counts.byConstellation[obj.constellation] || 0) + 1;
+    counts.byRegime[obj.regime] = (counts.byRegime[obj.regime] || 0) + 1;
+    counts.byStatus[obj.status] = (counts.byStatus[obj.status] || 0) + 1;
+    counts.byCountry[obj.country] = (counts.byCountry[obj.country] || 0) + 1;
+  }
+  return counts;
 }
 
 export function stateDistanceKm(left, right) {
@@ -274,21 +538,21 @@ export function stateToElements(state) {
   if (eccentricity > 1e-10 && nodeMagnitude > 1e-10) {
     argp = Math.acos(Math.max(-1, Math.min(1,
       (node.x * eccentricityVector.x + node.y * eccentricityVector.y) / (nodeMagnitude * eccentricity))));
-    if (eccentricityVector.z < 0) argp = 2 * Math.PI - argp;
+    if (eccentricityVector.z < 0) argp = TWO_PI - argp;
   }
   let trueAnomaly;
   if (eccentricity > 1e-10) {
     trueAnomaly = Math.acos(Math.max(-1, Math.min(1,
       (eccentricityVector.x * r.x + eccentricityVector.y * r.y + eccentricityVector.z * r.z) /
       (eccentricity * radius))));
-    if (r.x * v.x + r.y * v.y + r.z * v.z < 0) trueAnomaly = 2 * Math.PI - trueAnomaly;
+    if (r.x * v.x + r.y * v.y + r.z * v.z < 0) trueAnomaly = TWO_PI - trueAnomaly;
   } else if (nodeMagnitude > 1e-10) {
     trueAnomaly = Math.acos(Math.max(-1, Math.min(1,
       (node.x * r.x + node.y * r.y) / (nodeMagnitude * radius))));
-    if (r.z < 0) trueAnomaly = 2 * Math.PI - trueAnomaly;
+    if (r.z < 0) trueAnomaly = TWO_PI - trueAnomaly;
   } else {
     trueAnomaly = Math.atan2(r.y, r.x);
-    if (trueAnomaly < 0) trueAnomaly += 2 * Math.PI;
+    if (trueAnomaly < 0) trueAnomaly += TWO_PI;
   }
   const eccentricAnomaly = 2 * Math.atan2(
     Math.sqrt(1 - eccentricity * eccentricity) * Math.sin(trueAnomaly / 2),
@@ -377,4 +641,11 @@ export function formatKmS(value) {
 export function formatEci(state) {
   if (!state) return '—';
   return `${state.x.toFixed(1)}, ${state.y.toFixed(1)}, ${state.z.toFixed(1)} km`;
+}
+
+export function formatCatalogTimestamp(value) {
+  if (!value) return 'Unknown timestamp';
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Unknown timestamp';
+  return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }

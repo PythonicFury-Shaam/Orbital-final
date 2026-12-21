@@ -144,3 +144,111 @@
 .sustainability-limit{grid-column:2/-1;margin:0;font-size:8px;line-height:1.8;color:#788b9f}
 @media(max-width:1120px){.sustainability-explorer{grid-template-columns:minmax(220px,.8fr) minmax(280px,1fr)}.sustainability-heading{grid-row:auto}.sustainability-results{grid-column:1/-1}.sustainability-limit{grid-column:1/-1}}
 @media(max-width:760px){.sustainability-explorer{grid-template-columns:1fr;margin:42px 0 0;padding:17px;gap:18px}.sustainability-results{grid-column:auto}.sustainability-limit{grid-column:auto}.sustainability-results-heading{align-items:flex-start;flex-direction:column;gap:5px}}
+
+/* === ORBITAL PLATFORM ENHANCEMENT STYLES === */
+.status-pulse{box-shadow:0 0 8px rgba(118,216,232,.55)}
+.data-badge.demo .status-pulse{box-shadow:0 0 8px rgba(232,164,95,.55)}
+.data-badge.warn{border-color:rgba(232,164,95,.42)}
+
+.module-footer-attribution{max-width:1100px;margin:12px 2% 0;padding-top:14px;border-top:1px solid rgba(180,204,226,.09);font:8px/1.7 var(--mono);color:#75899d;letter-spacing:.04em}
+.module-footer-attribution a{color:#8dd5e3;text-decoration:none;border-bottom:1px solid rgba(141,213,227,.3)}
+.module-footer-attribution a:hover{border-color:#8dd5e3}
+
+.filter-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.filter-field{min-width:0}
+.filter-field label{display:block;font:7px var(--mono);letter-spacing:.08em;color:#8296a8;margin-bottom:4px}
+.filter-field .select-control,.search-input{width:100%;min-height:33px;font-size:8px;padding:0 8px}
+.search-input{margin-bottom:10px;border:1px solid #34495c;background:#07101a;color:#dce6ef;font:9px var(--mono)}
+.search-input:focus{border-color:var(--cyan);outline:none}
+.count-pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.count-chip{padding:4px 7px;border:1px solid rgba(130,158,184,.2);background:rgba(12,24,38,.7);font:7px var(--mono);color:#b7c6d4;letter-spacing:.05em}
+.count-chip strong{color:var(--cyan);font-weight:500}
+.object-option-row{display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%}
+.object-option-meta{font-size:7px;color:#738699;white-space:nowrap}
+.object-option[data-type="ROCKET BODY"]:before{background:#f29f58}
+.object-option[data-type="DEBRIS"]:before{background:#ef5a5a}
+.object-option[data-type="UNCLASSIFIED"]:before{background:#7f8ea3}
+.object-option[data-constellation="Starlink"]:before{background:#56d8e8}
+.object-option[data-constellation="OneWeb"]:before{background:#7c9eff}
+.object-option[data-constellation="GPS"]:before,.object-option[data-constellation="Galileo"]:before,.object-option[data-constellation="GLONASS"]:before,.object-option[data-constellation="BeiDou"]:before{background:#7fe3a8}
+.object-option[data-constellation="Space Stations"]:before{background:#fff3b0}
+.selected-actions{display:flex;gap:8px;margin:0 0 12px}
+.selected-actions .control-button{min-height:31px;font-size:8px}
+.stale-warn{color:#f0a868}
+
+.legend-dot.rb-dot-color{background:#f29f58}
+.legend-dot.debris-real-dot-color{background:#ef5a5a}
+.legend-dot.gnss-dot-color{background:#7fe3a8}
+.legend-dot.station-dot-color{background:#fff3b0}
+.legend-dot.unclass-dot-color{background:#7f8ea3}
+.legend-dot.oneweb-dot-color{background:#7c9eff}
+
+.visualiser-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);background:rgba(8,16,27,.86)}
+.visualiser-stat{display:flex;flex-direction:column;gap:2px;min-width:110px;padding-right:12px;border-right:1px solid rgba(180,204,226,.1)}
+.visualiser-stat:last-of-type{border-right:0}
+.visualiser-stat span{font:7px var(--mono);letter-spacing:.08em;color:#7f93a6}
+.visualiser-stat strong{font:12px var(--mono);color:#e8f2f7}
+.visualiser-toolbar .control-button{flex:0 0 auto;min-height:33px;margin-left:auto;padding:0 12px;font-size:8px}
+
+/* Traffic Analysis Intelligence Dashboard */
+.intel-section{margin:0 2% 24px}
+.intel-kpi-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.intel-charts-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:14px}
+.intel-chart-card{border:1px solid var(--line);background:linear-gradient(145deg,rgba(11,22,35,.96),rgba(7,14,24,.98));padding:16px}
+.intel-chart-card canvas{display:block;width:100%;height:200px}
+.socrates-card{border:1px solid var(--line);background:linear-gradient(145deg,rgba(11,22,35,.96),rgba(7,14,24,.98));padding:18px;margin-bottom:18px}
+.socrates-table-wrap{overflow-x:auto;border:1px solid rgba(180,204,226,.14)}
+.socrates-table{width:100%;border-collapse:collapse;font:8px var(--mono);text-align:left}
+.socrates-table th,.socrates-table td{padding:9px 10px;border-bottom:1px solid rgba(180,204,226,.09);white-space:nowrap}
+.socrates-table thead th{color:#869baf;font-size:7px;letter-spacing:.08em;background:rgba(4,10,18,.6)}
+.socrates-table tbody td{color:#d7e3ed}
+.socrates-load-btn{border:1px solid rgba(119,216,232,.4);background:rgba(20,66,84,.28);color:#c2eef5;font:7px var(--mono);padding:4px 8px;cursor:pointer;letter-spacing:.06em}
+.socrates-load-btn:hover:not(:disabled){border-color:var(--cyan);background:rgba(36,105,126,.4)}
+.socrates-load-btn:disabled{opacity:.38;cursor:not-allowed}
+
+.pair-search-input{width:100%;min-height:30px;margin-bottom:5px;border:1px solid rgba(130,158,184,.28);background:#050d16;color:#d6e2ec;padding:0 8px;font:8px var(--mono)}
+.pair-search-input:focus{border-color:var(--cyan);outline:none}
+
+/* Lab Sustainability Chart */
+.sustainability-controls-grid{display:grid;gap:8px}
+.sustainability-chart-wrap{margin-top:14px;border:1px solid rgba(180,204,226,.12);background:rgba(4,10,18,.6);padding:12px}
+.sustainability-chart-wrap canvas{display:block;width:100%;height:190px}
+.comparison-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(180,204,226,.1)}
+.comparison-grid div span{display:block;font:7px var(--mono);color:#7e92a5;letter-spacing:.06em}
+.comparison-grid div strong{display:block;margin-top:3px;font:9px var(--mono);color:#e4eff5}
+
+/* AI Orbital Analyst Shared Panel */
+.ai-analyst-wrap{margin:28px 2% 0}
+.ai-analyst-wrap.sidebar-ai{margin:0}
+.ai-analyst-card{border:1px solid rgba(119,216,232,.25);background:linear-gradient(155deg,rgba(11,24,38,.96),rgba(6,13,22,.98));padding:18px}
+.ai-disclaimer{margin:0 0 12px;color:#7f93a6}
+.ai-presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.ai-preset-btn{border:1px solid rgba(130,158,184,.28);background:rgba(15,31,48,.65);color:#bdd0df;padding:6px 10px;font:8px var(--mono);cursor:pointer;text-align:left;line-height:1.4}
+.ai-preset-btn:hover:not(:disabled){border-color:var(--cyan);color:#eef6fa}
+.ai-preset-btn:disabled{opacity:.5;cursor:not-allowed}
+.ai-form{display:flex;gap:8px;align-items:stretch}
+.ai-input{flex:1;min-width:0;min-height:38px;padding:0 12px;font-size:10px}
+.ai-submit{flex:0 0 auto;min-height:38px;padding:0 16px;justify-content:center}
+.ai-status{margin:8px 0 0;min-height:14px}
+.ai-status.error{color:#f1a66e}
+.ai-output{margin-top:12px;padding:14px;border:1px solid rgba(180,204,226,.14);background:rgba(4,10,18,.75);color:#d6e2ec;font:11px/1.65 var(--sans);max-height:360px;overflow-y:auto}
+.ai-subheading{margin:10px 0 4px;font:9px var(--mono);letter-spacing:.08em;color:var(--cyan);text-transform:uppercase}
+.ai-subheading:first-child{margin-top:0}
+.ai-paragraph{margin:0 0 8px}
+.ai-paragraph:last-child{margin-bottom:0}
+.ai-list{margin:4px 0 8px;padding-left:18px}
+.ai-list li{margin-bottom:4px}
+
+@media(max-width:1120px){
+  .intel-kpi-row{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .intel-charts-grid{grid-template-columns:1fr}
+}
+@media(max-width:760px){
+  .intel-section,.ai-analyst-wrap,.module-footer-attribution{margin-left:0;margin-right:0}
+  .intel-kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .filter-grid{grid-template-columns:1fr}
+  .ai-form{flex-direction:column}
+  .visualiser-stat{min-width:84px;border-right:0}
+  .visualiser-toolbar .control-button{margin-left:0}
+}
+

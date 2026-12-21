@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#050a12">
-  <meta name="description" content="Compare SGP4-propagated satellite trajectories and inspect closest approach over a selected time interval.">
+  <meta name="description" content="Analyse orbital population density, constellation congestion, SOCRATES conjunctions, and SGP4 closest-approach trajectories.">
   <title>Orbital Traffic Analysis — ORBITAL</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,38 +22,121 @@
   </header>
   <main class="module-main">
     <section class="module-hero">
-      <div><p class="eyebrow"><span class="live-dot"></span> ORBITAL ENVIRONMENT / 02</p><h1>Traffic,<br><em>analysed.</em></h1><p class="module-lede">Propagate two objects across a selected window. Inspect their relative motion and the closest separation found in that interval.</p></div>
-      <div class="data-badge" id="dataBadge" role="status"><span class="status-pulse"></span><span id="dataStatus">CONNECTING TO CELESTRAK…</span></div>
+      <div><p class="eyebrow"><span class="live-dot"></span> ORBITAL ENVIRONMENT / 02</p><h1>Traffic,<br><em>analysed.</em></h1><p class="module-lede">Inspect real altitude, inclination, and constellation congestion from the bulk catalogue, review latest SOCRATES conjunctions, and propagate any object pair with SGP4.</p></div>
+      <div class="data-badge" id="dataBadge" role="status"><span class="status-pulse"></span><span id="dataStatus">LOADING CATALOGUE…</span></div>
     </section>
+
+    <section class="intel-section" aria-label="Orbital population intelligence">
+      <div class="intel-kpi-row">
+        <article class="metric-card"><span>TRACKED OBJECTS</span><strong id="kpiTotal">—</strong><small id="kpiSource">Awaiting summary</small></article>
+        <article class="metric-card"><span>ACTIVE / PAYLOADS</span><strong id="kpiPayloads">—</strong><small id="kpiStarlink">Starlink: —</small></article>
+        <article class="metric-card"><span>ROCKET BODIES</span><strong id="kpiRockets">—</strong><small>Upper stages &amp; boosters</small></article>
+        <article class="metric-card"><span>TRACKED DEBRIS</span><strong id="kpiDebris">—</strong><small id="kpiReportedDebris">Catalogue debris count</small></article>
+        <article class="metric-card"><span>STALE TLE (&gt;14 DAYS)</span><strong id="kpiStale">—</strong><small id="kpiMeanAge">Mean age: —</small></article>
+      </div>
+
+      <div class="intel-charts-grid">
+        <section class="intel-chart-card">
+          <div class="card-heading"><h2>LEO shell congestion</h2><span class="small-status">200–2,000 KM</span></div>
+          <canvas id="chartLeoShells" aria-label="Histogram of tracked objects by LEO altitude shell"></canvas>
+        </section>
+        <section class="intel-chart-card">
+          <div class="card-heading"><h2>Inclination distribution</h2><span class="small-status">DEGREES</span></div>
+          <canvas id="chartInclination" aria-label="Histogram of tracked objects by orbital inclination"></canvas>
+        </section>
+        <section class="intel-chart-card">
+          <div class="card-heading"><h2>Top constellations</h2><span class="small-status">IDENTIFIED BY METADATA</span></div>
+          <canvas id="chartConstellations" aria-label="Bar chart of tracked objects by constellation"></canvas>
+        </section>
+        <section class="intel-chart-card">
+          <div class="card-heading"><h2>Debris &amp; R/B by operator</h2><span class="small-status">TOP 10</span></div>
+          <canvas id="chartDebrisCountries" aria-label="Bar chart of debris and rocket bodies by country or operator"></canvas>
+        </section>
+      </div>
+
+      <section class="socrates-card">
+        <div class="card-heading"><h2>Latest SOCRATES conjunction watchlist</h2><span id="socratesStatus" class="small-status">LOADING…</span></div>
+        <p class="field-note" style="margin:0 0 12px">Reported from KeepTrack API V4 /v4/socrates/latest. Maximum probability estimates come from the SOCRATES screening feed; this platform does not compute covariance-backed collision probabilities locally.</p>
+        <div class="socrates-table-wrap">
+          <table class="socrates-table">
+            <thead>
+              <tr>
+                <th>OBJECT 1</th>
+                <th>OBJECT 2</th>
+                <th>TCA (UTC)</th>
+                <th>MIN RANGE</th>
+                <th>REL SPEED</th>
+                <th>MAX PROB</th>
+                <th>TLE AGE (1 / 2)</th>
+                <th>INSPECT</th>
+              </tr>
+            </thead>
+            <tbody id="socratesRows">
+              <tr><td colspan="8" style="color:#7e92a5">Awaiting SOCRATES feed…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
     <section class="analysis-controls control-card">
-      <div class="analysis-field"><label class="field-label" for="objectA">OBJECT A</label><select id="objectA" class="select-control wide-select" disabled></select></div>
+      <div class="analysis-field">
+        <label class="field-label" for="searchA">OBJECT A</label>
+        <input id="searchA" class="pair-search-input" type="search" placeholder="Search name or ID…" aria-label="Filter Object A">
+        <select id="objectA" class="select-control wide-select" disabled></select>
+      </div>
       <span class="pair-mark">VS</span>
-      <div class="analysis-field"><label class="field-label" for="objectB">OBJECT B</label><select id="objectB" class="select-control wide-select" disabled></select></div>
+      <div class="analysis-field">
+        <label class="field-label" for="searchB">OBJECT B</label>
+        <input id="searchB" class="pair-search-input" type="search" placeholder="Search name or ID…" aria-label="Filter Object B">
+        <select id="objectB" class="select-control wide-select" disabled></select>
+      </div>
       <div class="analysis-field analysis-start-field"><label class="field-label" for="analysisStart">ANALYSIS START · UTC</label><input id="analysisStart" class="select-control date-control" type="datetime-local"><small class="field-note">Enter the displayed value as UTC.</small></div>
       <div class="analysis-field analysis-window-field"><label class="field-label" for="analysisHours">TIME WINDOW</label><select id="analysisHours" class="select-control"><option value="1">1 hour</option><option value="3">3 hours</option><option value="6" selected>6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option></select></div>
       <button id="analyseButton" class="primary-button" type="button" disabled>CALCULATE CLOSEST APPROACH <span>↗</span></button>
     </section>
+
     <p id="analysisMessage" class="field-note analysis-message" role="status">Loading orbital elements.</p>
+
     <section class="control-card collision-scenario">
       <div class="card-heading"><h2>Hypothetical collision scenario</h2><span class="small-status amber-text">ILLUSTRATIVE ONLY</span></div>
       <p class="field-note">The action forces contact at Object A’s propagated state at the calculated minimum; Object B is hypothetically displaced and co-moved there before synthetic impulses. No impact physics is modelled.</p>
       <div class="collision-actions"><button id="hypotheticalCollision" class="primary-button" type="button" disabled>ASSUME CONTACT · SIMULATE FRAGMENTS <span>↗</span></button><button id="clearCollision" class="control-button" type="button" disabled>CLEAR</button></div>
       <p id="collisionStatus" class="field-note" role="status">Calculate closest approach for a selected pair to enable this hypothetical scenario.</p>
     </section>
+
     <section class="analysis-metrics" aria-live="polite">
       <article class="metric-card"><span>MINIMUM SEPARATION IN WINDOW</span><strong id="minimumSeparation">—</strong><small id="closestTime">Awaiting calculation</small></article>
       <article class="metric-card"><span>RELATIVE SPEED AT MINIMUM</span><strong id="relativeSpeed">—</strong><small>Propagation-frame velocity difference</small></article>
       <article class="metric-card"><span>PROPAGATION MODEL</span><strong id="propagationModel">SGP4 / GP ELEMENTS</strong><small id="sampleSummary">No samples yet</small></article>
     </section>
+
     <section class="analysis-grid">
       <div class="scene-panel analysis-scene">
         <canvas id="analysisCanvas" aria-label="3D orbital paths and sampled closest approach"></canvas>
-        <div class="scene-hud hud-top"><span>PROPAGATED TRAJECTORIES / TEME OR MODEL FRAME</span><span>NOT TO SCALE</span></div>
+        <div class="scene-hud hud-top"><span>PROPAGATED TRAJECTORIES / TEME FRAME</span><span>WITH ORBITAL PLANES</span></div>
         <div class="scene-hud hud-bottom"><span>CYAN · OBJECT A</span><span>AMBER · OBJECT B</span><span>DRAG TO ROTATE</span></div>
       </div>
-      <section class="chart-card"><div class="card-heading"><h2>Separation over time</h2><span class="small-status">KM / HOURS</span></div><canvas id="separationChart" aria-label="Chart of calculated object separation throughout the selected interval"></canvas><div class="chart-readout"><span>INSPECT SAMPLE</span><input id="sampleIndex" class="range-control" type="range" min="0" max="1" value="0" disabled><strong id="sampleSeparation">—</strong></div><div class="eci-readouts"><p><span>OBJECT A · POSITION (X, Y, Z) km</span><strong id="positionA">—</strong></p><p><span>OBJECT B · POSITION (X, Y, Z) km</span><strong id="positionB">—</strong></p><p><span>RELATIVE SPEED AT SAMPLE</span><strong id="sampleRelativeSpeed">—</strong></p></div></section>
+      <section class="chart-card">
+        <div class="card-heading"><h2>Separation over time</h2><span class="small-status">KM / HOURS</span></div>
+        <canvas id="separationChart" aria-label="Chart of calculated object separation throughout the selected interval"></canvas>
+        <div class="chart-readout"><span>INSPECT SAMPLE</span><input id="sampleIndex" class="range-control" type="range" min="0" max="1" value="0" disabled><strong id="sampleSeparation">—</strong></div>
+        <div class="eci-readouts">
+          <p><span>OBJECT A · POSITION (X, Y, Z) km</span><strong id="positionA">—</strong></p>
+          <p><span>OBJECT B · POSITION (X, Y, Z) km</span><strong id="positionB">—</strong></p>
+          <p><span>RELATIVE SPEED AT SAMPLE</span><strong id="sampleRelativeSpeed">—</strong></p>
+        </div>
+      </section>
     </section>
-    <section class="science-explainer"><div><p class="eyebrow">HOW TO READ THIS</p><h2>Proximity is not<br><em>probability.</em></h2></div><p>TLE positions and velocities are propagated with SGP4 in TEME; synthetic demonstration orbits use an inertial two-body model. The interval minimum is found by sampling the selected window and refining around the closest sample. Neither model includes covariance, maneuver intent or a collision-probability calculation. Intersecting orbital paths alone do not mean two objects collide.</p></section>
+
+    <section class="ai-analyst-wrap" id="trafficAiPanel" aria-label="AI Traffic and Conjunction Analyst"></section>
+
+    <section class="science-explainer">
+      <div><p class="eyebrow">HOW TO READ THIS</p><h2>Proximity is not<br><em>probability.</em></h2></div>
+      <p>TLE positions and velocities are propagated with SGP4 in TEME; synthetic demonstration orbits use an inertial two-body model. The interval minimum is found by sampling the selected window and refining around the closest sample via golden-section search. Neither local model includes covariance, maneuver intent, or a collision-probability calculation. Two orbital paths visually intersecting in 3D does not mean two objects occupy that point at the same time.</p>
+    </section>
+
+    <p class="module-footer-attribution" id="catalogueAttribution">Orbital catalogue &amp; SOCRATES data via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0 — non-commercial use).</p>
   </main>
   <script type="module" src="/assets/js/traffic-analysis.js"></script>
 </body>
