@@ -13,10 +13,17 @@ import {
 import { createOrbitalScene } from './orbital-scene.js';
 
 const $ = (id) => document.getElementById(id);
-const scene = createOrbitalScene($('analysisCanvas'));
+let scene = null;
 const trajectoryGroup = new THREE.Group();
 const fragmentGroup = new THREE.Group();
-scene.root.add(trajectoryGroup, fragmentGroup);
+try {
+  scene = createOrbitalScene($('analysisCanvas'));
+  scene.root.add(trajectoryGroup, fragmentGroup);
+} catch (error) {
+  console.error('Unable to initialise Traffic Analysis WebGL scene:', error);
+  $('analysisMessage').textContent = '3D view unavailable — WebGL could not be initialised.';
+  $('analysisMessage').classList.add('error');
+}
 const chartCanvas = $('separationChart');
 const chartContext = chartCanvas.getContext('2d');
 let objects = [];
@@ -132,7 +139,7 @@ function clearAnalysisReadouts() {
 }
 
 function renderTrajectory() {
-  if (!analysis) return;
+  if (!analysis || !scene) return;
   clearSceneGroup();
   const positionsA = analysis.series.map((sample) => sample.stateA.position);
   const positionsB = analysis.series.map((sample) => sample.stateB.position);
@@ -294,7 +301,7 @@ function calculate() {
 }
 
 function runHypotheticalCollision() {
-  if (!analysis) return;
+  if (!analysis || !scene) return;
   clearSceneGroup(fragmentGroup);
   const { date, stateA, stateB, separationKm } = analysis.closest;
   const contactPosition = stateA.position;
@@ -353,6 +360,17 @@ function runHypotheticalCollision() {
 }
 
 async function initialise() {
+  const animate = () => {
+    scene?.render();
+    animationHandle = requestAnimationFrame(animate);
+  };
+  if (scene) animate();
+  window.addEventListener('pagehide', () => {
+    cancelAnimationFrame(animationHandle);
+    chartObserver?.disconnect();
+    scene?.dispose();
+  }, { once: true });
+
   $('analysisStart').value = new Date().toISOString().slice(0, 16);
   const catalog = await loadCatalog();
   objects = catalog.objects;
@@ -401,17 +419,6 @@ async function initialise() {
   chartObserver.observe(chartCanvas);
   if (catalog.source === 'live') calculate();
   else $('analysisMessage').textContent = catalog.warning;
-
-  const animate = () => {
-    scene.render();
-    animationHandle = requestAnimationFrame(animate);
-  };
-  animate();
-  window.addEventListener('pagehide', () => {
-    cancelAnimationFrame(animationHandle);
-    chartObserver?.disconnect();
-    scene.dispose();
-  }, { once: true });
 }
 
 initialise();

@@ -3,12 +3,18 @@ import { EARTH_MU_KM3_S2, EARTH_RADIUS_KM, DEG, propagateKepler, stateToElements
 import { createOrbitalScene } from './orbital-scene.js';
 
 const $ = (id) => document.getElementById(id);
-const scene = createOrbitalScene($('labCanvas'));
-scene.addLayer('LEO', 2000, 0x54bfd7);
+let scene = null;
 const originalGroup = new THREE.Group();
 const modifiedGroup = new THREE.Group();
 const scenarioGroup = new THREE.Group();
-scene.root.add(originalGroup, modifiedGroup, scenarioGroup);
+try {
+  scene = createOrbitalScene($('labCanvas'));
+  scene.addLayer('LEO', 2000, 0x54bfd7);
+  scene.root.add(originalGroup, modifiedGroup, scenarioGroup);
+} catch (error) {
+  console.error('Unable to initialise Trajectory Lab WebGL scene:', error);
+  $('fragmentStatus').textContent = '3D view unavailable — WebGL could not be initialised.';
+}
 const epoch = new Date();
 const originalElements = {
   a: EARTH_RADIUS_KM + 550,
@@ -65,6 +71,7 @@ function orbitPoints(elements, count = 220) {
 }
 
 function makeReferenceOrbit() {
+  if (!scene) return;
   scene.addOrbitLine(orbitPoints(originalElements), 0x61d7e8, 0.82, originalGroup, true);
 }
 
@@ -94,7 +101,7 @@ function refreshModifiedOrbit() {
   }
   updateDerived(elements);
   clearGroup(modifiedGroup);
-  scene.addOrbitLine(orbitPoints(elements), 0xe9a15f, 0.9, modifiedGroup, true);
+  if (scene) scene.addOrbitLine(orbitPoints(elements), 0xe9a15f, 0.9, modifiedGroup, true);
   return elements;
 }
 
@@ -144,13 +151,16 @@ function runFragmentation() {
       const state = propagateKepler(fragmentElements, new Date(epoch.getTime() + seconds * 1000), epoch);
       return state?.position;
     }).filter(Boolean);
-    scene.addOrbitLine(trail, index % 4 === 0 ? 0xf2a361 : 0x9caab5, 0.36, scenarioGroup);
-    const marker = new THREE.Mesh(
-      new THREE.SphereGeometry(0.024, 8, 8),
-      new THREE.MeshBasicMaterial({ color: index % 4 === 0 ? 0xf2a361 : 0xc3ced8 })
-    );
-    marker.position.copy(scene.toSceneVector(trail[trail.length - 1]));
-    scenarioGroup.add(marker);
+    if (trail.length < 2) continue;
+    if (scene) {
+      scene.addOrbitLine(trail, index % 4 === 0 ? 0xf2a361 : 0x9caab5, 0.42, scenarioGroup);
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(0.028, 8, 8),
+        new THREE.MeshBasicMaterial({ color: index % 4 === 0 ? 0xf2a361 : 0xc3ced8 })
+      );
+      marker.position.copy(scene.toSceneVector(trail[trail.length - 1]));
+      scenarioGroup.add(marker);
+    }
     created += 1;
   }
 
@@ -417,11 +427,11 @@ makeReferenceOrbit();
 refreshModifiedOrbit();
 requestAnimationFrame(runSustainabilityComparison);
 const animate = () => {
-  scene.render();
+  scene?.render();
   animationHandle = requestAnimationFrame(animate);
 };
-animate();
+if (scene) animate();
 window.addEventListener('pagehide', () => {
   cancelAnimationFrame(animationHandle);
-  scene.dispose();
+  scene?.dispose();
 }, { once: true });

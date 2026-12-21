@@ -30,6 +30,14 @@ for (const route of ['visualiser', 'traffic-analysis', 'trajectory-lab']) {
   });
 }
 
+for (const assetPrefix of ['/assets/frames', '/assets/textures', '/assets/vendor']) {
+  app.use(assetPrefix, express.static(path.join(STATIC_DIR, assetPrefix), {
+    dotfiles: 'deny',
+    maxAge: '1d',
+    immutable: true
+  }));
+}
+
 app.use(express.static(STATIC_DIR, { dotfiles: 'deny', index: ['index.html'] }));
 
 app.listen(PORT, HOST, () => {

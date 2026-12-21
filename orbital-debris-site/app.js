@@ -6,39 +6,43 @@ const framePromises = new Array(frameCount);
 const failedFrames = new Set();
 let loaded = 0;
 const sequenceCanvas = $('sequence');
-const sequenceCtx = sequenceCanvas.getContext('2d');
+const sequenceCtx = sequenceCanvas.getContext('2d', { alpha: false });
 let currentFrame = initialFrameIndex;
 let displayedFrame = -1;
 const captions = [
   [0,'01 / A DELICATE BALANCE'],[24,'02 / THE ORBITAL NETWORK'],[51,'03 / A CROWDED FRONTIER'],[79,'04 / COMPLEXITY INCREASES'],[108,'05 / A SHARED ENVIRONMENT'],[140,'06 / THE VIEW FROM ABOVE'],[171,'07 / ORBITAL, OPEN']
 ];
 function fitSequence(){
-  const w=sequenceCanvas.parentElement.clientWidth,h=sequenceCanvas.parentElement.clientHeight;
+  const w=sequenceCanvas.parentElement.clientWidth||innerWidth,h=sequenceCanvas.parentElement.clientHeight||innerHeight;
   const dpr=Math.min(devicePixelRatio||1,1.5,Math.sqrt(4000000/(w*h)));
-  sequenceCanvas.width=Math.round(w*dpr);sequenceCanvas.height=Math.round(h*dpr);
+  sequenceCanvas.width=Math.max(1,Math.round(w*dpr));sequenceCanvas.height=Math.max(1,Math.round(h*dpr));
   drawFrame(currentFrame,true);
 }
 function updateFrameLoadProgress(){ $('loadbar').style.width=(loaded/frameCount*100)+'%'; }
-function pruneFrameCache(){
-  const firstRetained=Math.max(0,currentFrame-6);
-  const lastRetained=Math.min(frameCount-1,currentFrame+12);
-  for(let index=0;index<frameCount;index++){
-    if((index<firstRetained||index>lastRetained)&&!framePromises[index])frames[index]=null;
+function findNearestLoadedFrame(targetIndex){
+  if(frames[targetIndex]&&frames[targetIndex].complete&&frames[targetIndex].naturalWidth)return targetIndex;
+  for(let offset=1;offset<frameCount;offset++){
+    const prev=targetIndex-offset;
+    if(prev>=0&&frames[prev]&&frames[prev].complete&&frames[prev].naturalWidth)return prev;
+    const next=targetIndex+offset;
+    if(next<frameCount&&frames[next]&&frames[next].complete&&frames[next].naturalWidth)return next;
   }
+  return -1;
 }
-function loadFrame(index){
+function loadFrame(index,priority='low'){
+  if(index<0||index>=frameCount)return Promise.resolve(null);
   if(frames[index])return Promise.resolve(frames[index]);
   if(framePromises[index])return framePromises[index];
   if(failedFrames.has(index))return Promise.resolve(null);
   const image=new Image();
   image.decoding='async';
-  if('fetchPriority'in image)image.fetchPriority=index===currentFrame?'high':'low';
+  if('fetchPriority'in image)image.fetchPriority=priority;
   const promise=new Promise(resolve=>{
     image.onload=()=>{
       frames[index]=image;framePromises[index]=null;loaded++;updateFrameLoadProgress();
       if(index===initialFrameIndex&&$('sequenceStatus').textContent==='CINEMATIC FRAME IS STILL LOADING')$('sequenceStatus').textContent='';
-      if(currentFrame===index)drawFrame(index);
-      pruneFrameCache();resolve(image);
+      if(currentFrame===index||displayedFrame===-1)drawFrame(currentFrame,true);
+      resolve(image);
     };
     image.onerror=()=>{
       failedFrames.add(index);framePromises[index]=null;loaded++;updateFrameLoadProgress();
@@ -49,20 +53,22 @@ function loadFrame(index){
     };
   });
   framePromises[index]=promise;
-  image.src=`assets/frames/scroll-frame-${String(index+1).padStart(3,'0')}.jpg`;
+  image.src=`/assets/frames/scroll-frame-${String(index+1).padStart(3,'0')}.jpg`;
   return promise;
 }
 function drawFrame(index,force=false){
   currentFrame=Math.max(0,Math.min(frameCount-1,index));
-  if(!force&&displayedFrame===currentFrame)return;
-  const img=frames[currentFrame];
-  if(!img||!img.complete||!img.naturalWidth){if(!failedFrames.has(currentFrame))loadFrame(currentFrame);return}
-  const cw=sequenceCanvas.width,ch=sequenceCanvas.height,cropTop=Math.round(img.height*.1),cropHeight=img.height-cropTop*2,scale=Math.max(cw/img.width,ch/cropHeight),w=img.width*scale,h=cropHeight*scale;
-  sequenceCtx.clearRect(0,0,cw,ch);sequenceCtx.drawImage(img,0,cropTop,img.width,cropHeight,(cw-w)/2,(ch-h)/2,w,h);
-  displayedFrame=currentFrame;
+  const readyIndex=findNearestLoadedFrame(currentFrame);
+  if(readyIndex<0){if(!failedFrames.has(currentFrame))loadFrame(currentFrame,'high');return}
+  if(readyIndex!==currentFrame&&!failedFrames.has(currentFrame))loadFrame(currentFrame,'high');
+  if(force||displayedFrame!==readyIndex){
+    const img=frames[readyIndex];
+    const cw=sequenceCanvas.width,ch=sequenceCanvas.height,cropTop=Math.round(img.height*.1),cropHeight=img.height-cropTop*2,scale=Math.max(cw/img.width,ch/cropHeight),w=img.width*scale,h=cropHeight*scale;
+    sequenceCtx.drawImage(img,0,cropTop,img.width,cropHeight,(cw-w)/2,(ch-h)/2,w,h);
+    displayedFrame=readyIndex;
+  }
   $('frameNo').textContent=String(currentFrame+1).padStart(2,'0');
   $('storyCaption').textContent=[...captions].reverse().find(x=>currentFrame>=x[0])?.[1]||captions[0][1];
-  pruneFrameCache();
 }
 const storyBeats=[...document.querySelectorAll('.story-beat')];
 const journeyLinks=[...document.querySelectorAll('.journey-link')];
@@ -81,21 +87,61 @@ const hideLoading=()=>$('loading').classList.add('done');
 setTimeout(hideLoading,8000);
 const waitAtMost=(promise,ms)=>Promise.race([promise,new Promise(resolve=>setTimeout(()=>resolve(null),ms))]);
 const [startupFrame]=await Promise.all([
-  waitAtMost(loadFrame(initialFrameIndex),4000),
-  waitAtMost((window.orbitalAnimationsReady||Promise.resolve()).catch(()=>null),3000)
+  waitAtMost(loadFrame(initialFrameIndex,'high'),4000),
+  waitAtMost((window.orbitalAnimationsReady||Promise.resolve()).catch(()=>null),2500)
 ]);
 if(!startupFrame&&!failedFrames.has(initialFrameIndex))$('sequenceStatus').textContent='CINEMATIC FRAME IS STILL LOADING';
 async function preloadRemainingFrames(){
-  for(let start=startupFrameCount;start<frameCount;start+=8){
-    const batch=Array.from({length:Math.min(8,frameCount-start)},(_,offset)=>start+offset);
-    await Promise.all(batch.map(loadFrame));
-    await new Promise(resolve=>requestAnimationFrame(resolve));
+  // Load evenly spaced keyframes first so fast scrolling always hits crisp imagery immediately, then fill in every frame
+  const ordered=[];
+  const seen=new Set([initialFrameIndex]);
+  for(const stride of [16,8,4,2,1]){
+    for(let index=0;index<frameCount;index+=stride){
+      if(!seen.has(index)){seen.add(index);ordered.push(index)}
+    }
+  }
+  for(let start=0;start<ordered.length;start+=6){
+    const batch=ordered.slice(start,start+6);
+    await Promise.all(batch.map(i=>loadFrame(i,'low')));
+    await new Promise(resolve=>setTimeout(resolve,0));
   }
 }
 fitSequence();addEventListener('resize',fitSequence);new ResizeObserver(fitSequence).observe(sequenceCanvas.parentElement);
 void preloadRemainingFrames();
-window.scrollTo(0,0);drawFrame(initialFrameIndex);updateJourney(0);
-if(window.gsap&&window.ScrollTrigger){gsap.registerPlugin(ScrollTrigger);gsap.to({frame:initialFrameIndex},{frame:frameCount-1,ease:'none',onUpdate:function(){const frame=this.targets()[0].frame;drawFrame(Math.round(frame));updateJourney((frame-initialFrameIndex)/(frameCount-1-initialFrameIndex))},scrollTrigger:{trigger:'.story',start:'top top',end:'+=300%',pin:true,scrub:0.6,anticipatePin:1}})}else{const scrollTail=document.querySelector('.story-scroll-tail');scrollTail.style.display='block';scrollTail.style.height='300vh';const updateFallback=()=>{const p=Math.min(1,Math.max(0,(scrollY-document.querySelector('.story').offsetTop)/(innerHeight*3)));drawFrame(Math.round(initialFrameIndex+p*(frameCount-1-initialFrameIndex)));updateJourney(p)};addEventListener('scroll',updateFallback);addEventListener('resize',updateFallback);updateFallback()}
+window.scrollTo(0,0);drawFrame(initialFrameIndex,true);updateJourney(0);
+if(window.gsap&&window.ScrollTrigger){
+  gsap.registerPlugin(ScrollTrigger);
+  gsap.to({frame:initialFrameIndex},{frame:frameCount-1,ease:'none',onUpdate:function(){const frame=this.targets()[0].frame;drawFrame(Math.round(frame));updateJourney((frame-initialFrameIndex)/(frameCount-1-initialFrameIndex))},scrollTrigger:{trigger:'.story',start:'top top',end:'+=300%',pin:true,scrub:0.35,anticipatePin:1}});
+}else{
+  const storyEl=document.querySelector('.story');
+  const scrollTail=document.querySelector('.story-scroll-tail');
+  storyEl.style.position='sticky';
+  storyEl.style.top='0';
+  scrollTail.style.display='block';
+  scrollTail.style.height='300vh';
+  let targetProgress=0;
+  let smoothedProgress=0;
+  let scrollRaf=0;
+  const stepSmoothScroll=()=>{
+    scrollRaf=0;
+    const delta=targetProgress-smoothedProgress;
+    if(Math.abs(delta)<0.0005){
+      smoothedProgress=targetProgress;
+    }else{
+      smoothedProgress+=delta*0.16;
+      scrollRaf=requestAnimationFrame(stepSmoothScroll);
+    }
+    drawFrame(Math.round(initialFrameIndex+smoothedProgress*(frameCount-1-initialFrameIndex)));
+    updateJourney(smoothedProgress);
+  };
+  const updateFallback=()=>{
+    targetProgress=Math.min(1,Math.max(0,scrollY/(innerHeight*3)));
+    if(!scrollRaf)scrollRaf=requestAnimationFrame(stepSmoothScroll);
+  };
+  addEventListener('scroll',updateFallback,{passive:true});
+  addEventListener('resize',updateFallback,{passive:true});
+  updateFallback();
+}
 const simulationDialog=$('simulation');
 let simulationControllerPromise=null;
 async function openIllustrativeSimulation(){
@@ -181,5 +227,4 @@ return {resize:resizeSim,start:startAnimation};
 }
 window.scrollTo(0,0);
 if(window.ScrollTrigger)ScrollTrigger.refresh();
-document.documentElement.style.scrollBehavior='';
 setTimeout(hideLoading,350);

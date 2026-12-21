@@ -14,10 +14,17 @@ import { createOrbitalScene } from './orbital-scene.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('visualiserCanvas');
-const orbitalScene = createOrbitalScene(canvas);
-orbitalScene.addLayer('LEO', 2000, 0x54bfd7, false);
-orbitalScene.addLayer('MEO', 20200, 0x6a8cb3, false);
-orbitalScene.addLayer('GEO', 35786, 0xe7a35f, false);
+let orbitalScene = null;
+try {
+  orbitalScene = createOrbitalScene(canvas);
+  orbitalScene.addLayer('LEO', 2000, 0x54bfd7, false);
+  orbitalScene.addLayer('MEO', 20200, 0x6a8cb3, false);
+  orbitalScene.addLayer('GEO', 35786, 0xe7a35f, false);
+} catch (error) {
+  console.error('Unable to initialise Visualiser WebGL scene:', error);
+  $('dataBadge').classList.add('demo');
+  $('dataStatus').textContent = '3D VIEW UNAVAILABLE — WEBGL FAILED TO INITIALISE';
+}
 
 let objects = [];
 let selectedObject = null;
@@ -27,7 +34,7 @@ let playing = true;
 const markers = new Map();
 const orbitParents = new Map(['active', 'inactive', 'demonstration', 'debris'].map((category) => {
   const group = new THREE.Group();
-  orbitalScene.root.add(group);
+  orbitalScene?.root.add(group);
   return [category, group];
 }));
 let catalogFetchedAt = null;
@@ -161,7 +168,7 @@ function updateScenePositions(date) {
   objects.forEach((object) => {
     const state = propagateObject(object, date);
     const marker = markers.get(object.id);
-    if (marker && state) {
+    if (marker && state && orbitalScene) {
       marker.position.copy(orbitalScene.toSceneVector(state.position));
     }
     if (selectedObject?.id === object.id) selectedState = state;
@@ -241,31 +248,67 @@ function renderObjectList() {
 }
 
 async function initialise() {
+  let previousTick = performance.now();
+  let lastUiUpdate = previousTick;
+  let animationHandle = 0;
+  const animate = (now) => {
+    const elapsedSeconds = Math.min((now - previousTick) / 1000, 0.25);
+    previousTick = now;
+    if (playing && objects.length) {
+      timeOffsetMinutes = Math.min(180, timeOffsetMinutes + Number($('timeRate').value) * elapsedSeconds / 60);
+    }
+    const simulationDate = new Date(baseTime.getTime() + timeOffsetMinutes * 60000);
+    const selectedState = objects.length ? updateScenePositions(simulationDate) : null;
+    if (objects.length && now - lastUiUpdate >= 250) {
+      $('timeOffset').value = String(Math.round(timeOffsetMinutes));
+      updateClock(simulationDate, selectedState);
+      lastUiUpdate = now;
+      if (timeOffsetMinutes >= 180 && playing) {
+        playing = false;
+        $('timePlay').textContent = '▶ RESUME';
+      }
+    }
+    orbitalScene?.render(simulationDate);
+    animationHandle = requestAnimationFrame(animate);
+  };
+  if (orbitalScene) animate(performance.now());
+  window.addEventListener('pagehide', () => {
+    cancelAnimationFrame(animationHandle);
+    orbitalScene?.dispose();
+  }, { once: true });
+
   const catalog = await loadCatalog();
   baseTime = catalog.fetchedAt || new Date();
   catalogFetchedAt = catalog.fetchedAt;
   if (catalog.source === 'live') {
     objects = catalog.objects.map((object) => ({ ...object, category: 'active' }));
     objects.push(...makeDemonstrationObjects());
-    $('dataStatus').textContent = `LIVE CELESTRAK ${catalog.format} · ${catalog.objects.length} STATION OBJECTS · FETCHED ${catalog.fetchedAt.toISOString().slice(0, 16)}Z${catalog.warning ? ' · FEED WARNING' : ''}`;
+    if (orbitalScene) {
+      $('dataStatus').textContent = `LIVE CELESTRAK ${catalog.format} · ${catalog.objects.length} STATION OBJECTS · FETCHED ${catalog.fetchedAt.toISOString().slice(0, 16)}Z${catalog.warning ? ' · FEED WARNING' : ''}`;
+    }
   } else {
     objects = makeDemonstrationObjects(catalog.objects);
     $('dataBadge').classList.add('demo');
-    $('dataStatus').textContent = 'DEMONSTRATION DATA · LIVE FEED UNAVAILABLE';
+    if (orbitalScene) {
+      $('dataStatus').textContent = 'DEMONSTRATION DATA · LIVE FEED UNAVAILABLE';
+    }
     $('selectedSource').textContent = catalog.warning;
   }
 
-  for (const object of objects) {
-    const marker = orbitalScene.addMarker(object, categoryColor(object.category), object.category === 'debris' ? 0.72 : 1);
-    markers.set(object.id, marker);
-    const orbitParent = orbitParents.get(object.category) || orbitParents.get('demonstration');
-    orbitalScene.addOrbitLine(
-      makeOrbitPoints(object),
-      categoryColor(object.category),
-      object.category === 'active' ? 0.32 : 0.22,
-      orbitParent,
-      true
-    );
+  if (orbitalScene) {
+    for (const object of objects) {
+      const marker = orbitalScene.addMarker(object, categoryColor(object.category), object.category === 'debris' ? 0.72 : 1);
+      markers.set(object.id, marker);
+      const orbitParent = orbitParents.get(object.category) || orbitParents.get('demonstration');
+      orbitalScene.addOrbitLine(
+        makeOrbitPoints(object),
+        categoryColor(object.category),
+        object.category === 'active' ? 0.36 : 0.24,
+        orbitParent,
+        true
+      );
+    }
+    orbitalScene.onSelect((object) => selectObject(object));
   }
 
   if (catalog.warning) $('dataStatus').title = catalog.warning;
@@ -287,44 +330,14 @@ async function initialise() {
   });
   ['showActive', 'showInactive', 'showDemonstration', 'showDebris', 'showOrbits']
     .forEach((id) => $(id).addEventListener('change', updateVisibility));
-  $('resetCamera').addEventListener('click', () => orbitalScene.resetCamera());
+  $('resetCamera').addEventListener('click', () => orbitalScene?.resetCamera());
   document.querySelectorAll('[data-layer]').forEach((input) => {
     input.addEventListener('change', () => {
-      const layer = orbitalScene.layers.get(input.dataset.layer);
+      const layer = orbitalScene?.layers.get(input.dataset.layer);
       if (layer) layer.visible = input.checked;
     });
   });
   updateVisibility();
-  orbitalScene.onSelect((object) => selectObject(object));
-
-  let previousTick = performance.now();
-  let lastUiUpdate = previousTick;
-  let animationHandle = 0;
-  const animate = (now) => {
-    const elapsedSeconds = Math.min((now - previousTick) / 1000, 0.25);
-    previousTick = now;
-    if (playing) {
-      timeOffsetMinutes = Math.min(180, timeOffsetMinutes + Number($('timeRate').value) * elapsedSeconds / 60);
-    }
-    const simulationDate = new Date(baseTime.getTime() + timeOffsetMinutes * 60000);
-    const selectedState = updateScenePositions(simulationDate);
-    if (now - lastUiUpdate >= 250) {
-      $('timeOffset').value = String(Math.round(timeOffsetMinutes));
-      updateClock(simulationDate, selectedState);
-      lastUiUpdate = now;
-      if (timeOffsetMinutes >= 180 && playing) {
-        playing = false;
-        $('timePlay').textContent = '▶ RESUME';
-      }
-    }
-    orbitalScene.render(simulationDate);
-    animationHandle = requestAnimationFrame(animate);
-  };
-  animate(performance.now());
-  window.addEventListener('pagehide', () => {
-    cancelAnimationFrame(animationHandle);
-    orbitalScene.dispose();
-  }, { once: true });
 }
 
 initialise();
