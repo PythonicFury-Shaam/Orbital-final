@@ -1,0 +1,18 @@
+{
+  "name": "orbital-debris-site",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ORBITAL - a cinematic orbital debris story with an interactive 3D visualiser, traffic analysis and trajectory lab.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "dev": "serve . --listen 3000 --no-clipboard",
+    "start": "serve . --listen 3000 --no-clipboard",
+    "dev:api": "vercel dev --listen 3000"
+  },
+  "devDependencies": {
+    "serve": "^14.2.4"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

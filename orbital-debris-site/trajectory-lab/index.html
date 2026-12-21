@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050a12">
+  <meta name="description" content="Experiment with two-body orbital elements and a clearly labelled hypothetical fragmentation scenario.">
+  <title>Trajectory &amp; Collision Lab — ORBITAL</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/modules.css">
+  <script type="importmap">{"imports":{"three":"/assets/vendor/three.module.js","satellite.js":"/assets/vendor/satellite.es.js"}}</script>
+</head>
+<body class="module-page">
+  <header class="topbar module-topbar">
+    <a class="brand" href="/"><span class="brand-symbol">◉</span><span>ORBITAL<span class="brand-sub">SPACE TRAFFIC / RESEARCH</span></span></a>
+    <nav aria-label="Platform navigation"><a href="/" class="module-home">HOME</a><a href="/visualiser">VISUALISER</a><a href="/traffic-analysis">TRAFFIC ANALYSIS</a><a href="/trajectory-lab" class="active">TRAJECTORY LAB</a></nav>
+    <a class="top-cta" href="/visualiser">OPEN VISUALISER <span>↗</span></a>
+    <button class="menu-btn" id="menuBtn" aria-label="Toggle navigation" aria-expanded="false">☰</button>
+  </header>
+  <main class="module-main">
+    <section class="module-hero">
+      <div><p class="eyebrow"><span class="live-dot"></span> ORBITAL ENVIRONMENT / 03</p><h1>Trajectory<br>&amp; collision <em>lab.</em></h1><p class="module-lede">Change classical orbital elements and see the two-body trajectory update immediately. Compare it with the original orbit, then run a simplified impulse experiment.</p></div>
+      <div class="data-badge model-badge"><span class="status-pulse"></span><span>IDEALISED NEWTONIAN TWO-BODY MODEL</span></div>
+    </section>
+    <section class="lab-layout">
+      <div class="scene-panel lab-scene">
+        <canvas id="labCanvas" aria-label="Original and modified orbital trajectories around Earth"></canvas>
+        <div class="scene-hud hud-top"><span>ORBIT COMPARISON / EARTH-CENTRED INERTIAL</span><span>DRAG TO ROTATE</span></div>
+        <div class="scene-hud hud-bottom"><span class="cyan-text">CYAN · ORIGINAL</span><span class="amber-text">AMBER · MODIFIED</span><span class="fragment-label">PARTICLES · HYPOTHETICAL FRAGMENTS</span></div>
+      </div>
+      <aside class="module-sidebar lab-sidebar">
+        <section class="control-card">
+          <div class="card-heading"><h2>Orbital parameters</h2><button id="resetLab" class="text-button" type="button">RESET</button></div>
+          <label class="field-label" for="altitude">ALTITUDE / SEMI-MAJOR AXIS <output id="altitudeValue">550 km</output></label>
+          <input id="altitude" class="range-control" type="range" min="200" max="30000" step="10" value="550">
+          <p class="field-note">Semi-major axis a = Earth radius + altitude above the reference sphere.</p>
+          <label class="field-label" for="inclination">INCLINATION <output id="inclinationValue">51.6°</output></label>
+          <input id="inclination" class="range-control" type="range" min="0" max="180" step="0.1" value="51.6">
+          <label class="field-label" for="raan">RAAN <output id="raanValue">42°</output></label>
+          <input id="raan" class="range-control" type="range" min="0" max="360" step="1" value="42">
+          <label class="field-label" for="meanAnomaly">INITIAL MEAN ANOMALY <output id="meanAnomalyValue">17.2°</output></label>
+          <input id="meanAnomaly" class="range-control" type="range" min="0" max="360" step="1" value="17">
+          <label class="field-label" for="eccentricity">ECCENTRICITY <output id="eccentricityValue">0.020</output></label>
+          <input id="eccentricity" class="range-control" type="range" min="0" max="0.65" step="0.005" value="0.02">
+          <div class="derived-grid"><div><span>ORBITAL PERIOD</span><strong id="periodValue">—</strong></div><div><span>PERIAPSIS ALTITUDE</span><strong id="periapsisValue">—</strong></div><div><span>APOAPSIS ALTITUDE</span><strong id="apoapsisValue">—</strong></div></div>
+        </section>
+        <section class="control-card">
+          <div class="card-heading"><h2>Impulse experiment</h2><span class="small-status amber-text">HYPOTHETICAL</span></div>
+          <label class="field-label" for="fragmentCount">FRAGMENT COUNT <output id="fragmentCountValue">24</output></label>
+          <input id="fragmentCount" class="range-control" type="range" min="8" max="48" step="1" value="24">
+          <label class="field-label" for="fragmentImpulse">DELTA-V IMPULSE <output id="fragmentImpulseValue">0.08 km/s</output></label>
+          <input id="fragmentImpulse" class="range-control" type="range" min="0.02" max="0.3" step="0.01" value="0.08">
+          <button id="runFragmentation" class="primary-button full-button" type="button">RUN SIMPLIFIED FRAGMENTATION <span>↗</span></button>
+          <p id="fragmentStatus" class="field-note" role="status">No scenario running. Each particle uses an idealised velocity impulse followed by two-body propagation.</p>
+        </section>
+      </aside>
+    </section>
+    <section class="sustainability-explorer" aria-labelledby="sustainabilityTitle">
+      <div class="sustainability-heading">
+        <p class="eyebrow">ORBITAL SUSTAINABILITY / EDUCATIONAL SCENARIOS</p>
+        <h2 id="sustainabilityTitle">Compare possible <em>interventions.</em></h2>
+        <p>Change a synthetic debris-population assumption and compare a two-hour orbital snapshot with a hypothetical intervention.</p>
+      </div>
+      <div class="sustainability-controls">
+        <label class="field-label" for="sustainabilityScenario">HYPOTHETICAL SCENARIO</label>
+        <select id="sustainabilityScenario" class="select-control">
+          <option value="baseline">Baseline · no intervention</option>
+          <option value="avoidance">Unoptimized 10 m/s cross-track maneuver</option>
+          <option value="disposal">End-of-life transfer · 300 km perigee</option>
+          <option value="removal">Debris removal · 25% of synthetic objects</option>
+        </select>
+        <label class="field-label" for="populationScale">SYNTHETIC POPULATION ASSUMPTION <output id="populationScaleValue">1.00× · 24 objects</output></label>
+        <input id="populationScale" class="range-control" type="range" min="0.5" max="2" step="0.25" value="1">
+        <button id="compareSustainability" class="primary-button full-button" type="button">COMPARE SCENARIOS <span>↗</span></button>
+        <p id="sustainabilityStatus" class="field-note" role="status">Preparing a deterministic synthetic population.</p>
+      </div>
+      <div class="sustainability-results">
+        <div class="sustainability-results-heading"><h3>Baseline vs selected scenario</h3><span>SYNTHETIC · TWO-BODY MODEL</span></div>
+        <div class="sustainability-table-wrap">
+          <table class="sustainability-table">
+            <thead><tr><th scope="col">MEASURE</th><th scope="col">BASELINE</th><th scope="col">SCENARIO</th></tr></thead>
+            <tbody id="sustainabilityRows"></tbody>
+          </table>
+        </div>
+        <p id="sustainabilityAssumptions" class="field-note">No intervention selected.</p>
+      </div>
+      <p class="sustainability-limit">This deterministic synthetic test population deliberately includes one near-co-orbital pair so intervention effects can be compared; it is not a population forecast. The 24-step pair screen covers two hours after a 30-minute maneuver lead and can miss short encounters. It is not a collision-probability calculation or an operational traffic-management tool. Atmospheric drag, perturbations, covariance, maneuver optimization, capture dynamics and re-entry are not modelled.</p>
+    </section>
+    <section class="science-explainer"><div><p class="eyebrow">MODEL LIMITS</p><h2>Explore the physics.<br>Respect the <em>assumptions.</em></h2></div><p>The modified orbit and the impulse scenario use Newtonian two-body mechanics with Earth’s standard gravitational parameter. The experiment applies synthetic velocity changes to a parent state; it does not model impact geometry, material strength, fragment mass, atmospheric drag, third-body forces, operational maneuvers or collision probability. It is not a prediction of a real event.</p></section>
+  </main>
+  <script type="module" src="/assets/js/trajectory-lab.js"></script>
+</body>
+</html>
