@@ -1,4 +1,4 @@
-import { askOrbitalAnalyst } from './orbital-core.js';
+import { askOrbitalAnalystStream } from './orbital-core.js';
 
 function appendFormattedText(container, text) {
   container.replaceChildren();
@@ -93,43 +93,137 @@ export function mountAiAnalyst(container, {
   submitBtn.className = 'primary-button ai-submit';
   submitBtn.textContent = 'ANALYSE';
 
-  form.append(input, submitBtn);
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'cr-btn ai-cancel-btn';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.hidden = true;
+
+  form.append(input, submitBtn, cancelBtn);
+
+  const statusRow = document.createElement('div');
+  statusRow.className = 'ai-status-row';
 
   const statusLine = document.createElement('p');
   statusLine.className = 'field-note ai-status';
   statusLine.setAttribute('role', 'status');
+
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'cr-btn cr-btn-sm ai-retry-btn';
+  retryBtn.textContent = 'Retry';
+  retryBtn.hidden = true;
+
+  statusRow.append(statusLine, retryBtn);
 
   const output = document.createElement('div');
   output.className = 'ai-output';
   output.hidden = true;
 
   let busy = false;
+  let activeController = null;
+  let lastRequest = null;
+
+  function setBusyState(isBusy) {
+    busy = isBusy;
+    submitBtn.disabled = isBusy;
+    cancelBtn.hidden = !isBusy;
+    presetRow.querySelectorAll('button').forEach((b) => { b.disabled = isBusy; });
+  }
+
+  function formatSec(ms) {
+    return Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : '—';
+  }
 
   async function runQuestion(questionText, overrideMode = mode) {
     const q = String(questionText || '').trim();
     if (!q || busy) return;
-    busy = true;
-    submitBtn.disabled = true;
-    presetRow.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+
+    lastRequest = { question: q, mode: overrideMode };
+    retryBtn.hidden = true;
+    setBusyState(true);
     statusLine.classList.remove('error');
-    statusLine.textContent = 'Analysing current view context…';
+    statusLine.textContent = 'Preparing context & connecting to analyst…';
+    output.hidden = true;
+    output.replaceChildren();
+
+    activeController = new AbortController();
+    let streamMeta = null;
+    let receivedAny = false;
+
     try {
       const context = typeof getContext === 'function' ? getContext() : null;
-      const result = await askOrbitalAnalyst({ mode: overrideMode, question: q, context });
+      const result = await askOrbitalAnalystStream({
+        mode: overrideMode,
+        question: q,
+        context,
+        signal: activeController.signal,
+        onMeta: (meta) => {
+          streamMeta = meta || {};
+          if (!receivedAny) {
+            statusLine.textContent = `Generating response (${streamMeta.model || 'analyst'})…`;
+          }
+        },
+        onDelta: (_chunk, accumulated) => {
+          if (!receivedAny) {
+            receivedAny = true;
+            output.hidden = false;
+            statusLine.textContent = 'Streaming answer…';
+          }
+          const nearBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 64;
+          appendFormattedText(output, accumulated);
+          if (nearBottom) {
+            output.scrollTop = output.scrollHeight;
+          }
+        }
+      });
+
       output.hidden = false;
       appendFormattedText(output, result.answer);
       const stamp = result.generatedAt ? result.generatedAt.slice(11, 16) + ' UTC' : '';
-      statusLine.textContent = `Grounded in ${result.source || 'platform'} data${stamp ? ` · ${stamp}` : ''}.`;
+      const timings = [];
+      if (Number.isFinite(result.firstTokenMs)) timings.push(`First token ${formatSec(result.firstTokenMs)}`);
+      if (Number.isFinite(result.totalMs)) timings.push(`Total ${formatSec(result.totalMs)}`);
+      const sourceLabel = result.source || streamMeta?.source || 'platform';
+      const parts = [
+        `Grounded in ${sourceLabel} data`,
+        ...timings,
+        result.model || streamMeta?.model || null,
+        stamp || null
+      ].filter(Boolean);
+      statusLine.textContent = parts.join(' · ');
     } catch (error) {
-      output.hidden = true;
-      statusLine.classList.add('error');
-      statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
+      if (error?.name === 'AbortError' || activeController?.signal?.aborted) {
+        statusLine.classList.remove('error');
+        statusLine.textContent = receivedAny
+          ? 'Generation cancelled — partial response retained above.'
+          : 'Generation cancelled.';
+        retryBtn.hidden = false;
+      } else {
+        if (!receivedAny) output.hidden = true;
+        statusLine.classList.add('error');
+        statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
+        if (error?.retryable !== false) {
+          retryBtn.hidden = false;
+        }
+      }
     } finally {
-      busy = false;
-      submitBtn.disabled = false;
-      presetRow.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+      activeController = null;
+      setBusyState(false);
     }
   }
+
+  cancelBtn.addEventListener('click', () => {
+    if (activeController) {
+      activeController.abort();
+    }
+  });
+
+  retryBtn.addEventListener('click', () => {
+    if (lastRequest) {
+      runQuestion(lastRequest.question, lastRequest.mode);
+    }
+  });
 
   presets.forEach((preset) => {
     const item = typeof preset === 'string' ? { label: preset, question: preset, mode } : preset;
@@ -151,7 +245,10 @@ export function mountAiAnalyst(container, {
 
   container.append(header, disclaimer);
   if (presets.length) container.append(presetRow);
-  container.append(form, statusLine, output);
+  container.append(form, statusRow, output);
 
-  return { runQuestion };
+  return {
+    runQuestion,
+    cancel: () => activeController?.abort()
+  };
 }

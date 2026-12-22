@@ -64,6 +64,12 @@
         <div class="vis-loading-chip" id="loadingChip" role="status" aria-live="polite">
           <span class="cr-status-dot"></span>
           <span id="loadingChipText">Loading orbital catalogue…</span>
+          <span class="vis-loading-meta" id="loadingProgressText"></span>
+          <button type="button" class="cr-btn cr-btn-sm" id="loadingRetryBtn" hidden>Retry</button>
+        </div>
+        <div class="vis-camera-chip" id="cameraModeChip" hidden role="status" aria-live="polite">
+          <span id="cameraModeText">Inspecting spacecraft · Drag to orbit · Scroll to zoom</span>
+          <button type="button" class="cr-btn cr-btn-sm" id="exitTrackBtn" title="Return to Earth overview (R)">Earth View</button>
         </div>
         <div class="vis-perf-chip" id="perfChip" hidden role="status">
           <span id="perfChipText">High frame time detected</span>
@@ -291,8 +297,16 @@
             <div><dt>Propagation</dt><dd id="objPropStatus">Unavailable</dd></div>
           </dl>
 
+          <div class="vis-obj-section-title">3D Representation <small>Representative model</small></div>
+          <dl class="vis-obj-dl">
+            <div><dt>Model Class</dt><dd id="objModelClass">Unavailable</dd></div>
+            <div><dt>Catalogue Dims</dt><dd id="objModelDims">Unavailable</dd></div>
+            <div><dt>Classification</dt><dd id="objModelBasis">Unavailable</dd></div>
+          </dl>
+          <p class="vis-micro-note">Representative 3D geometry · not an exact spacecraft CAD replica or physical scale.</p>
+
           <div class="vis-obj-actions vis-obj-actions-3">
-            <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="focusObjBtn" title="Focus camera on selected object (F)">Focus</button>
+            <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="focusObjBtn" title="Enter close-up 3D tracking view (F)">Inspect 3D</button>
             <button type="button" class="cr-btn cr-btn-sm" id="clearSelectionBtn" title="Clear selected trajectory and plane">Clear</button>
             <a class="cr-btn cr-btn-sm" id="compareObjLink" href="/traffic-analysis">Compare ↗</a>
           </div>

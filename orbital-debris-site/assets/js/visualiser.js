@@ -1,5 +1,7 @@
 import {
   EARTH_RADIUS_KM,
+  loadCachedCatalogue,
+  loadCataloguePreview,
   loadFullCatalogue,
   propagateObject,
   eciToGeodetic,
@@ -13,6 +15,7 @@ import {
   formatElementAge
 } from './orbital-core.js';
 import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
+import { classifySpacecraftModel } from './spacecraft-models.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 
 // Mutually exclusive categories: precedence ensures every parsed object belongs to EXACTLY one bucket
@@ -669,7 +672,7 @@ function clearSelection() {
     'objId', 'objCategory', 'objType', 'objConst', 'objCountry', 'objStatus',
     'objAlt', 'objApsides', 'objSma', 'objEcc', 'objInc', 'objRaan', 'objArgp',
     'objMa', 'objMeanMotion', 'objPeriod', 'objSource', 'objEpoch', 'objAge',
-    'objRetrieved', 'objPropStatus'
+    'objRetrieved', 'objPropStatus', 'objModelClass', 'objModelDims', 'objModelBasis'
   ].forEach((id) => {
     const node = el(id);
     if (node) {
@@ -703,6 +706,11 @@ function selectObject(obj, focusCamera = false) {
   el('objSource').textContent = formatOrUnavailable(obj.source);
 
   el('objSvgWrap').replaceChildren(makeSpacecraftSvg(obj.objectType, obj.constellation));
+
+  const modelInfo = sceneApi.getFocusedModelInfo() || classifySpacecraftModel(obj);
+  if (el('objModelClass')) el('objModelClass').textContent = modelInfo.label;
+  if (el('objModelDims')) el('objModelDims').textContent = modelInfo.dimensionsText;
+  if (el('objModelBasis')) el('objModelBasis').textContent = modelInfo.basis;
 
   if (obj.epoch && Number.isFinite(obj.epoch.getTime())) {
     el('objEpoch').textContent = formatDisplayDateTime(obj.epoch, { mode: timeMode, includeZone: true, includeSeconds: false });
@@ -798,6 +806,21 @@ sceneApi.onHover((hit) => {
 
 sceneApi.onSelect((obj) => selectObject(obj, false));
 sceneApi.onOrientationChange(({ rotationX, rotationY }) => drawAxesGizmo(el('axesGizmo'), rotationX, rotationY));
+sceneApi.onCameraModeChange(({ mode, modelInfo }) => {
+  const chip = el('cameraModeChip');
+  const txt = el('cameraModeText');
+  const focusBtn = el('focusObjBtn');
+  if (chip) {
+    chip.hidden = mode !== 'track';
+  }
+  if (mode === 'track' && txt) {
+    const label = modelInfo?.label || 'spacecraft';
+    txt.textContent = `Tracking ${label} (representative) · Drag to orbit · Scroll to zoom`;
+  }
+  if (focusBtn) {
+    focusBtn.textContent = mode === 'track' ? 'Re-center' : 'Inspect 3D';
+  }
+});
 
 // Category quick buttons
 el('catsAllBtn')?.addEventListener('click', () => {
@@ -890,8 +913,9 @@ el('toggleHover')?.addEventListener('change', (e) => {
   if (!hoverEnabled) hoverCard.hidden = true;
 });
 el('resetCameraBtn')?.addEventListener('click', () => sceneApi.resetCamera());
+el('exitTrackBtn')?.addEventListener('click', () => sceneApi.exitTrackMode());
 el('focusObjBtn')?.addEventListener('click', () => {
-  if (selectedObject) sceneApi.focusCameraOnObject(selectedObject, simDate);
+  if (selectedObject) sceneApi.inspectObject(selectedObject, simDate);
 });
 el('clearSelectionBtn')?.addEventListener('click', clearSelection);
 el('searchInput')?.addEventListener('input', renderSearchResults);
@@ -1007,13 +1031,14 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === 'r' || e.key === 'R') {
     sceneApi.resetCamera();
   } else if (e.key === 'f' || e.key === 'F') {
-    if (selectedObject) sceneApi.focusCameraOnObject(selectedObject, simDate);
+    if (selectedObject) sceneApi.inspectObject(selectedObject, simDate);
   } else if (e.key === 'ArrowLeft') {
     stepMinutes(-5);
   } else if (e.key === 'ArrowRight') {
     stepMinutes(5);
   } else if (e.key === 'Escape') {
     hoverCard.hidden = true;
+    if (sceneApi.getCameraMode() === 'track') sceneApi.exitTrackMode();
   }
 });
 
@@ -1104,33 +1129,56 @@ mountAiAnalyst(el('aiAnalyst'), {
     'Explain why LEO hosts the densest constellation traffic',
     'What are the limitations of SGP4 TLE propagation?'
   ],
-  getContext: () => ({
-    source: catalogData?.format || 'unknown',
-    dataState: deriveDataStatusLabel(catalogData).toLowerCase(),
-    fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
-    simulationTimeUtc: simDate.toISOString(),
-    simulationSpeed: speed,
-    clockMode,
-    totalLoaded: allObjects.length,
-    visibleCount: sceneApi.getPopulationStats().visible,
-    enabledCategories: Array.from(enabledCategories),
-    selectedObject: selectedObject ? {
-      id: selectedObject.id,
-      name: selectedObject.name,
-      type: selectedObject.objectType,
-      constellation: selectedObject.constellation,
-      status: selectedObject.status,
-      regime: selectedObject.regime,
-      country: selectedObject.country,
-      epoch: selectedObject.epoch?.toISOString?.() || null,
-      elementAge: selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate).text : null
-    } : null
-  })
+  getContext: () => {
+    let selAlt = null;
+    let selInc = null;
+    let selModel = null;
+    if (selectedObject) {
+      const m = selectedObject.meanElements;
+      selAlt = Number.isFinite(m?.meanAltKm) ? Math.round(m.meanAltKm) : null;
+      selInc = Number.isFinite(m?.inclinationDeg) ? Number(m.inclinationDeg.toFixed(1)) : null;
+      selModel = classifySpacecraftModel(selectedObject).label;
+    }
+    return {
+      source: catalogData?.format || 'unknown',
+      dataState: catalogData?.partial ? 'partial' : deriveDataStatusLabel(catalogData).toLowerCase(),
+      fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
+      simulationTimeUtc: simDate.toISOString(),
+      simulationSpeed: speed,
+      clockMode,
+      totalLoaded: allObjects.length,
+      visibleCount: sceneApi.getPopulationStats().visible,
+      enabledCategories: Array.from(enabledCategories),
+      selectedObject: selectedObject ? {
+        id: selectedObject.id,
+        name: selectedObject.name,
+        type: selectedObject.objectType,
+        constellation: selectedObject.constellation,
+        status: selectedObject.status,
+        regime: selectedObject.regime,
+        country: selectedObject.country,
+        meanAltKm: selAlt,
+        inclinationDeg: selInc,
+        modelClass: selModel,
+        epoch: selectedObject.epoch?.toISOString?.() || null,
+        elementAge: selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate).text : null
+      } : null
+    };
+  }
 });
 
 function updateStatusBadge(data) {
   const pill = el('statusPill');
   pill.classList.remove('loading', 'warn', 'fallback', 'demo');
+  if (data?.partial) {
+    pill.classList.add('loading');
+    const total = Number(data.totalObjectsReported || data.totalObjects || 0);
+    el('statusText').textContent = total > data.objects.length
+      ? `PARTIAL (${data.objects.length.toLocaleString()} / ${total.toLocaleString()})`
+      : `PARTIAL (${data.objects.length.toLocaleString()})`;
+    pill.title = 'Progressive preview loaded while full tracked orbital catalogue finishes downloading.';
+    return;
+  }
   const label = deriveDataStatusLabel(data);
   if (label === 'LIVE') {
     el('statusText').textContent = `LIVE (${data.objects.length.toLocaleString()})`;
@@ -1153,65 +1201,215 @@ function updateStatusBadge(data) {
   }
 }
 
+let loadGeneration = 0;
+let hideChipTimer = null;
+
+function setLoadingChip({ visible = true, text = '', meta = '', isError = false, showRetry = false } = {}) {
+  const chip = el('loadingChip');
+  const txt = el('loadingChipText');
+  const prog = el('loadingProgressText');
+  const retry = el('loadingRetryBtn');
+  if (hideChipTimer) {
+    clearTimeout(hideChipTimer);
+    hideChipTimer = null;
+  }
+  if (!chip) return;
+  chip.hidden = !visible;
+  chip.classList.toggle('is-error', Boolean(isError));
+  if (txt && text !== undefined) txt.textContent = text;
+  if (prog && meta !== undefined) prog.textContent = meta;
+  if (retry) retry.hidden = !showRetry;
+}
+
+async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageText = 'Propagating orbital objects…' } = {}) {
+  if (myGen !== loadGeneration) return false;
+  catalogData = dataset;
+  allObjects = dataset.objects || [];
+  updateStatusBadge(dataset);
+
+  const warnings = [];
+  if (dataset.warning) warnings.push(dataset.warning);
+  if (dataset.refreshCooldownSeconds) {
+    warnings.push(`Refresh cooldown active (${dataset.refreshCooldownSeconds}s remaining); showing cached dataset.`);
+  }
+  if (warnings.length) {
+    el('feedBanner').hidden = false;
+    el('feedBanner').textContent = warnings.join(' ');
+  } else {
+    el('feedBanner').hidden = true;
+  }
+
+  const label = isPartial ? 'PARTIAL PREVIEW' : deriveDataStatusLabel(dataset);
+  el('footerSourceInfo').textContent = `Status: ${label} · Source: ${dataset.format} · Retrieved ${formatDisplayDateTime(dataset.fetchedAt, { mode: timeMode })} · Estimated propagated positions (SGP4/SDP4, not live telemetry)`;
+
+  populateDynamicFilterOptions();
+  renderCategoryToggles();
+
+  const result = await sceneApi.setPopulationProgressive(allObjects, simDate, {
+    colorFn: getObjectColorHex,
+    visibilityFn: isObjVisible,
+    chunkSize: 2800,
+    frameBudgetMs: 13,
+    isCancelled: () => myGen !== loadGeneration,
+    onProgress: ({ processed, total }) => {
+      if (myGen !== loadGeneration) return;
+      const pct = total > 0 ? Math.round((processed / total) * 100) : 100;
+      setLoadingChip({
+        visible: true,
+        text: stageText,
+        meta: `${processed.toLocaleString()} / ${total.toLocaleString()} (${pct}%)`
+      });
+    }
+  });
+
+  if (result.cancelled || myGen !== loadGeneration) return false;
+  applyFilters();
+
+  const keepSelected = selectedObject && allObjects.find((o) => String(o.id) === String(selectedObject.id));
+  const defaultPick =
+    keepSelected ||
+    (initialSelectId && allObjects.find((o) => String(o.id) === initialSelectId)) ||
+    allObjects.find((o) => /ISS \(ZARYA\)|ISS|ZARYA/i.test(o.name) && isObjVisible(o)) ||
+    allObjects.find((o) => isObjVisible(o) && o.constellation === 'Starlink') ||
+    allObjects.find(isObjVisible) ||
+    allObjects[0];
+  if (defaultPick) selectObject(defaultPick, false);
+  return true;
+}
+
 async function loadCatalogueAndMount({ refresh = false } = {}) {
+  loadGeneration += 1;
+  const myGen = loadGeneration;
+  const tBootStart = performance.now();
   const refreshBtn = el('refreshBtn');
-  const loadingChip = el('loadingChip');
-  const loadingChipText = el('loadingChipText');
   if (refreshBtn) {
     refreshBtn.disabled = true;
     refreshBtn.textContent = 'Refreshing…';
   }
-  if (loadingChip) {
-    loadingChip.hidden = false;
-    loadingChipText.textContent = refresh ? 'Refreshing orbital catalogue…' : 'Loading orbital catalogue…';
-  }
+  setLoadingChip({
+    visible: true,
+    text: refresh ? 'Refreshing orbital catalogue…' : 'Connecting to orbital data source…',
+    meta: '',
+    isError: false,
+    showRetry: false
+  });
+
+  let mountedSomething = false;
+  let fullArrived = false;
+  const previewCtrl = new AbortController();
+
   try {
-    catalogData = await loadFullCatalogue({ refresh });
-    allObjects = catalogData.objects || [];
-    updateStatusBadge(catalogData);
-
-    const warnings = [];
-    if (catalogData.warning) warnings.push(catalogData.warning);
-    if (catalogData.refreshCooldownSeconds) {
-      warnings.push(`Refresh cooldown active (${catalogData.refreshCooldownSeconds}s remaining); showing cached dataset.`);
+    // Stage A: Instant browser IndexedDB cache hydration when available (background ETag check follows)
+    let cached = null;
+    if (!refresh) {
+      cached = await loadCachedCatalogue();
+      if (myGen !== loadGeneration) return;
+      if (cached?.objects?.length) {
+        const ok = await mountCatalogueDataset(cached, {
+          myGen,
+          isPartial: false,
+          stageText: 'Mounting cached catalogue…'
+        });
+        if (ok) {
+          mountedSomething = true;
+          setLoadingChip({
+            visible: true,
+            text: 'Checking for newer orbital elements…',
+            meta: `${cached.objects.length.toLocaleString()} cached`
+          });
+        }
+      }
     }
-    if (warnings.length) {
-      el('feedBanner').hidden = false;
-      el('feedBanner').textContent = warnings.join(' ');
-    } else {
-      el('feedBanner').hidden = true;
+
+    // Stage B & C: If nothing mounted yet, fetch preview slice + full catalogue in parallel
+    const fullPromise = loadFullCatalogue({
+      refresh,
+      useBrowserCache: true,
+      onStage: (stage, message) => {
+        if (myGen !== loadGeneration || fullArrived) return;
+        if (!mountedSomething) {
+          setLoadingChip({ visible: true, text: message, meta: stage === 'download' ? 'Full dataset' : '' });
+        }
+      }
+    });
+
+    if (!mountedSomething) {
+      loadCataloguePreview({ signal: previewCtrl.signal })
+        .then(async (previewData) => {
+          if (fullArrived || myGen !== loadGeneration || mountedSomething) return;
+          if (!previewData?.objects?.length) return;
+          const totalLabel = previewData.totalObjectsReported || previewData.totalObjects || previewData.objects.length;
+          const ok = await mountCatalogueDataset(previewData, {
+            myGen,
+            isPartial: previewData.partial !== false,
+            stageText: `Loading preview (${totalLabel.toLocaleString()} total)…`
+          });
+          if (ok && !fullArrived && myGen === loadGeneration) {
+            mountedSomething = true;
+            setLoadingChip({
+              visible: true,
+              text: 'Downloading full catalogue…',
+              meta: `Showing ${previewData.objects.length.toLocaleString()} / ${totalLabel.toLocaleString()}`
+            });
+          }
+        })
+        .catch(() => {
+          // Preview is an optional fast path; full catalogue handles authoritative errors
+        });
     }
 
-    el('footerSourceInfo').textContent = `Status: ${deriveDataStatusLabel(catalogData)} · Source: ${catalogData.format} · Retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Estimated propagated positions (SGP4/SDP4, not live telemetry)`;
+    // Stage D: Wait for authoritative full catalogue
+    const fullData = await fullPromise;
+    fullArrived = true;
+    previewCtrl.abort();
+    if (myGen !== loadGeneration) return;
 
-    if (loadingChipText) {
-      loadingChipText.textContent = `Propagating ${allObjects.length.toLocaleString()} orbital objects…`;
+    // Skip redundant re-propagation if ETag verified our already-mounted browser cache
+    const unchangedCache = mountedSomething && cached && fullData.fromBrowserCache && fullData.objects?.length === cached.objects?.length && fullData.etag && fullData.etag === cached.etag;
+    if (unchangedCache) {
+      catalogData = fullData;
+      updateStatusBadge(fullData);
+      const elapsedS = ((performance.now() - tBootStart) / 1000).toFixed(1);
+      setLoadingChip({
+        visible: true,
+        text: `Catalogue verified · ${fullData.objects.length.toLocaleString()} objects`,
+        meta: `${elapsedS}s`
+      });
+      hideChipTimer = setTimeout(() => setLoadingChip({ visible: false }), 1800);
+      return;
     }
-    await new Promise((resolve) => requestAnimationFrame(resolve));
 
-    populateDynamicFilterOptions();
-    renderCategoryToggles();
-    sceneApi.setPopulation(allObjects, simDate, { colorFn: getObjectColorHex, visibilityFn: isObjVisible });
-    applyFilters();
-
-    const keepSelected = selectedObject && allObjects.find((o) => String(o.id) === String(selectedObject.id));
-    const defaultPick =
-      keepSelected ||
-      (initialSelectId && allObjects.find((o) => String(o.id) === initialSelectId)) ||
-      allObjects.find((o) => /ISS \(ZARYA\)|ISS|ZARYA/i.test(o.name) && isObjVisible(o)) ||
-      allObjects.find((o) => isObjVisible(o) && o.constellation === 'Starlink') ||
-      allObjects.find(isObjVisible) ||
-      allObjects[0];
-    if (defaultPick) selectObject(defaultPick, false);
-    if (loadingChip) loadingChip.hidden = true;
+    const ok = await mountCatalogueDataset(fullData, {
+      myGen,
+      isPartial: false,
+      stageText: `Propagating full catalogue…`
+    });
+    if (ok && myGen === loadGeneration) {
+      const elapsedS = ((performance.now() - tBootStart) / 1000).toFixed(1);
+      const srcNote = fullData.fromBrowserCache ? 'cached' : (fullData.cacheHit ? 'server cache' : 'live');
+      setLoadingChip({
+        visible: true,
+        text: `Catalogue ready · ${fullData.objects.length.toLocaleString()} objects`,
+        meta: `${srcNote} · ${elapsedS}s`
+      });
+      hideChipTimer = setTimeout(() => setLoadingChip({ visible: false }), 2200);
+    }
   } catch (err) {
+    previewCtrl.abort();
+    if (myGen !== loadGeneration) return;
     el('statusPill').classList.add('warn');
     el('statusText').textContent = 'UNAVAILABLE';
     el('feedBanner').hidden = false;
     el('feedBanner').textContent = `Catalogue load failed: ${err?.message || 'Unknown error'}`;
-    if (loadingChipText) loadingChipText.textContent = 'Catalogue load failed';
+    setLoadingChip({
+      visible: true,
+      text: `Catalogue load failed: ${err?.message || 'Network error'}`,
+      meta: '',
+      isError: true,
+      showRetry: true
+    });
   } finally {
-    if (refreshBtn) {
+    if (myGen === loadGeneration && refreshBtn) {
       refreshBtn.disabled = false;
       refreshBtn.textContent = 'Refresh';
     }
@@ -1219,12 +1417,11 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
 }
 
 el('refreshBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
+el('loadingRetryBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
 
-// Boot Catalogue
+// Boot Catalogue & start render loop immediately so Earth and progressive chunks display smoothly
 syncTzButtonUI();
 updateClockModeBadge();
-(async () => {
-  await loadCatalogueAndMount({ refresh: false });
-  el('utcClock').textContent = formatClock(simDate);
-  requestAnimationFrame(tick);
-})();
+el('utcClock').textContent = formatClock(simDate);
+requestAnimationFrame(tick);
+loadCatalogueAndMount({ refresh: false });

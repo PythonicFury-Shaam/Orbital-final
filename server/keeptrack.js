@@ -20,6 +20,9 @@ const SOCRATES_TTL_MS = 60 * 60 * 1000;
 const cache = {
   cataloguePayload: null,
   catalogueGzip: null,
+  previewPayload: null,
+  previewGzip: null,
+  previewCount: 0,
   summary: null,
   etag: null,
   fetchedAt: null,
@@ -27,6 +30,7 @@ const cache = {
   source: null, // 'keeptrack' | 'celestrak-fallback'
   warning: null,
   lastError: null,
+  lastFetchDurationMs: null,
   rateLimit: { remaining: null, dailyRemaining: null, reset: null },
   inFlight: null,
   socrates: null,
@@ -36,6 +40,40 @@ const cache = {
   accounting: null,
   lastCacheHit: false
 };
+
+const PREVIEW_MAX_OBJECTS = 3000;
+
+function compactPurpose(rawPurpose) {
+  if (!rawPurpose) return '';
+  const str = String(rawPurpose).trim();
+  if (!str) return '';
+  const firstLine = str.split(/\r?\n/)[0].trim();
+  return firstLine.length > 140 ? `${firstLine.slice(0, 137)}…` : firstLine;
+}
+
+function buildPreviewTuples(tuples, maxCount = PREVIEW_MAX_OBJECTS) {
+  if (!Array.isArray(tuples) || tuples.length <= maxCount) return tuples ? tuples.slice() : [];
+  const chosen = [];
+  const seenIds = new Set();
+  // Always include Space Stations first so flagship objects are visible immediately
+  for (let i = 0; i < tuples.length && chosen.length < maxCount; i += 1) {
+    if (tuples[i][6] === 'Space Stations') {
+      chosen.push(tuples[i]);
+      seenIds.add(tuples[i][0]);
+    }
+  }
+  const remaining = maxCount - chosen.length;
+  const stride = Math.max(1, tuples.length / Math.max(remaining, 1));
+  for (let k = 0; chosen.length < maxCount; k += 1) {
+    const idx = Math.min(tuples.length - 1, Math.floor(k * stride));
+    const item = tuples[idx];
+    if (!item || seenIds.has(item[0])) continue;
+    seenIds.add(item[0]);
+    chosen.push(item);
+    if (idx === tuples.length - 1) break;
+  }
+  return chosen;
+}
 
 function captureRateLimit(headers) {
   const remaining = headers.get('x-ratelimit-remaining');
@@ -152,7 +190,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     const objectType = classifyObjectType(raw.type ?? extra?.type ?? raw.OBJECT_TYPE, name, source);
     const status = classifyStatus(raw.status ?? extra?.status, objectType);
     const constellation = classifyConstellation(name, altName);
-    const purpose = String(raw.purpose || extra?.purpose || '').trim();
+    const purpose = compactPurpose(raw.purpose || extra?.purpose || '');
     const category = classifyCategory(objectType, status, constellation, purpose, name);
 
     let elements = null;
@@ -324,13 +362,14 @@ function parseCelesTrakTleFallback(text) {
 }
 
 async function fetchKeepTrackCatalogue() {
-  // 1) Lightweight freshness check before pulling the 15 MB brief payload
+  const tStart = Date.now();
+  // 1) Lightweight freshness check before pulling bulk catalogue
   let remoteUpdatedAt = null;
   let remoteEtag = null;
   try {
     const metaRes = await fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief/last-update`, {
       headers: makeAuthHeaders(),
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(5000)
     }, 1);
     captureRateLimit(metaRes.headers);
     if (metaRes.ok) {
@@ -341,6 +380,7 @@ async function fetchKeepTrackCatalogue() {
           remoteEtag.replace(/^W\//, '') === cache.etag.replace(/^W\//, '') &&
           cache.cataloguePayload) {
         cache.fetchedAt = new Date().toISOString();
+        cache.lastFetchDurationMs = Date.now() - tStart;
         return;
       }
     }
@@ -348,40 +388,24 @@ async function fetchKeepTrackCatalogue() {
     console.warn('KeepTrack last-update check failed, proceeding to bulk fetch:', error.message);
   }
 
-  // 2) Conditional bulk fetch of /v4/sats/brief using ETag
+  // 2) Fetch /v4/sats/brief IN PARALLEL with enrichment endpoints (eliminates serial waterfall delay)
   const briefHeaders = makeAuthHeaders();
   if (cache.source === 'keeptrack' && cache.etag) {
     briefHeaders['If-None-Match'] = cache.etag;
   }
-  const briefRes = await fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief`, {
+  const debrisMetaMap = new Map();
+  let debrisCount = null;
+
+  const briefTask = fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief`, {
     headers: briefHeaders,
     signal: AbortSignal.timeout(45000)
   }, 2);
-  captureRateLimit(briefRes.headers);
 
-  if (briefRes.status === 304 && cache.cataloguePayload) {
-    cache.fetchedAt = new Date().toISOString();
-    cache.warning = null;
-    return;
-  }
-  if (!briefRes.ok) {
-    throw new Error(`KeepTrack /v4/sats/brief returned HTTP ${briefRes.status}`);
-  }
-
-  const briefRecords = await briefRes.json();
-  if (!Array.isArray(briefRecords) || briefRecords.length === 0) {
-    throw new Error('KeepTrack /v4/sats/brief returned an empty dataset');
-  }
-  const newEtag = briefRes.headers.get('etag') || remoteEtag || null;
-
-  // 3) Opportunistically enrich debris/R/B dimensions from /v4/sats/debris & /v4/sats/geo
-  const debrisMetaMap = new Map();
-  let debrisCount = null;
-  await Promise.allSettled([
+  const enrichmentTask = Promise.allSettled([
     (async () => {
       const r = await fetch(`${KEEPTRACK_BASE}/v4/sats/debris`, {
         headers: makeAuthHeaders(),
-        signal: AbortSignal.timeout(30000)
+        signal: AbortSignal.timeout(18000)
       });
       captureRateLimit(r.headers);
       if (!r.ok) return;
@@ -396,7 +420,7 @@ async function fetchKeepTrackCatalogue() {
     (async () => {
       const r = await fetch(`${KEEPTRACK_BASE}/v4/sats/geo`, {
         headers: makeAuthHeaders(),
-        signal: AbortSignal.timeout(20000)
+        signal: AbortSignal.timeout(12000)
       });
       captureRateLimit(r.headers);
       if (!r.ok) return;
@@ -411,7 +435,7 @@ async function fetchKeepTrackCatalogue() {
     (async () => {
       const r = await fetch(`${KEEPTRACK_BASE}/v4/metrics/debris/count`, {
         headers: makeAuthHeaders(),
-        signal: AbortSignal.timeout(8000)
+        signal: AbortSignal.timeout(6000)
       });
       captureRateLimit(r.headers);
       if (!r.ok) return;
@@ -419,6 +443,29 @@ async function fetchKeepTrackCatalogue() {
       if (typeof json?.count === 'number') debrisCount = json.count;
     })()
   ]);
+
+  const briefRes = await briefTask;
+  captureRateLimit(briefRes.headers);
+
+  if (briefRes.status === 304 && cache.cataloguePayload) {
+    cache.fetchedAt = new Date().toISOString();
+    cache.warning = null;
+    cache.lastFetchDurationMs = Date.now() - tStart;
+    return;
+  }
+  if (!briefRes.ok) {
+    throw new Error(`KeepTrack /v4/sats/brief returned HTTP ${briefRes.status}`);
+  }
+
+  const [briefRecords] = await Promise.all([
+    briefRes.json(),
+    enrichmentTask
+  ]);
+
+  if (!Array.isArray(briefRecords) || briefRecords.length === 0) {
+    throw new Error('KeepTrack /v4/sats/brief returned an empty dataset');
+  }
+  const newEtag = briefRes.headers.get('etag') || remoteEtag || null;
 
   const { classified, tuples, accounting } = normalizeKeepTrackRecords(briefRecords, debrisMetaMap);
   const nowIso = new Date().toISOString();
@@ -434,6 +481,11 @@ async function fetchKeepTrackCatalogue() {
     warning: null
   });
 
+  const fields = [
+    'id', 'name', 'tle1', 'tle2', 'objectType', 'status', 'constellation',
+    'category', 'regime', 'country', 'purpose', 'launchDate', 'rcs', 'source',
+    'altName', 'rawCountry', 'dims'
+  ];
   const payloadStr = JSON.stringify({
     version: 3,
     source: 'keeptrack',
@@ -442,16 +494,33 @@ async function fetchKeepTrackCatalogue() {
     sourceUpdatedAt: summary.sourceUpdatedAt,
     etag: newEtag,
     accounting,
-    fields: [
-      'id', 'name', 'tle1', 'tle2', 'objectType', 'status', 'constellation',
-      'category', 'regime', 'country', 'purpose', 'launchDate', 'rcs', 'source',
-      'altName', 'rawCountry', 'dims'
-    ],
+    fields,
     summary,
     objects: tuples
   });
+
+  const previewTuples = buildPreviewTuples(tuples, PREVIEW_MAX_OBJECTS);
+  const previewStr = JSON.stringify({
+    version: 3,
+    partial: previewTuples.length < tuples.length,
+    totalObjects: tuples.length,
+    previewCount: previewTuples.length,
+    source: 'keeptrack',
+    attribution: summary.attribution,
+    fetchedAt: nowIso,
+    sourceUpdatedAt: summary.sourceUpdatedAt,
+    etag: newEtag,
+    accounting,
+    fields,
+    summary,
+    objects: previewTuples
+  });
+
   cache.cataloguePayload = payloadStr;
   cache.catalogueGzip = zlib.gzipSync(Buffer.from(payloadStr, 'utf8'), { level: 6 });
+  cache.previewPayload = previewStr;
+  cache.previewGzip = zlib.gzipSync(Buffer.from(previewStr, 'utf8'), { level: 6 });
+  cache.previewCount = previewTuples.length;
   cache.summary = summary;
   cache.accounting = accounting;
   cache.etag = newEtag;
@@ -461,6 +530,7 @@ async function fetchKeepTrackCatalogue() {
   cache.debrisCount = debrisCount;
   cache.warning = null;
   cache.lastError = null;
+  cache.lastFetchDurationMs = Date.now() - tStart;
 }
 
 async function fetchFallbackCatalogue(reason) {
@@ -503,6 +573,9 @@ async function fetchFallbackCatalogue(reason) {
   });
   cache.cataloguePayload = fallbackStr;
   cache.catalogueGzip = zlib.gzipSync(Buffer.from(fallbackStr, 'utf8'), { level: 6 });
+  cache.previewPayload = fallbackStr;
+  cache.previewGzip = cache.catalogueGzip;
+  cache.previewCount = tuples.length;
   cache.summary = summary;
   cache.accounting = accounting;
   cache.etag = null;
@@ -628,6 +701,9 @@ function getStatus() {
     legacyTleCount: cache.summary?.legacyTleCount ?? null,
     payloadBytesRaw: cache.cataloguePayload ? Buffer.byteLength(cache.cataloguePayload, 'utf8') : null,
     payloadBytesGzip: cache.catalogueGzip ? cache.catalogueGzip.length : null,
+    previewCount: cache.previewCount || null,
+    previewBytesGzip: cache.previewGzip ? cache.previewGzip.length : null,
+    lastFetchDurationMs: cache.lastFetchDurationMs,
     reportedDebrisCount: cache.debrisCount,
     accounting: cache.accounting,
     etag: cache.etag,

@@ -9,6 +9,7 @@ import {
   orbitalPeriodSeconds,
   stateToElements
 } from './orbital-core.js';
+import { createSpacecraftLibrary, classifySpacecraftModel } from './spacecraft-models.js';
 
 export const WORLD_SCALE = 1.68 / EARTH_RADIUS_KM;
 
@@ -110,96 +111,66 @@ function createSatPointTexture() {
   return texture;
 }
 
-function buildDetailedModel(object, colorHex = 0x70d9eb) {
-  const group = new THREE.Group();
-  const type = String(object?.objectType || '').toUpperCase();
-  const accent = new THREE.Color(colorHex);
+function createOrbitalEnvironmentMap(renderer) {
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader?.();
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x06101f);
 
-  const reticle = new THREE.Mesh(
-    new THREE.RingGeometry(0.11, 0.128, 32),
-    new THREE.MeshBasicMaterial({
-      color: accent,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    })
-  );
-  reticle.name = 'reticle';
-  group.add(reticle);
+    // Subtle deep-space dome gradient
+    const skyGeom = new THREE.SphereGeometry(20, 16, 12);
+    const skyMat = new THREE.MeshBasicMaterial({ color: 0x0a1a30, side: THREE.BackSide });
+    envScene.add(new THREE.Mesh(skyGeom, skyMat));
 
-  const halo = new THREE.Mesh(
-    new THREE.SphereGeometry(0.085, 16, 12),
-    new THREE.MeshBasicMaterial({
-      color: accent,
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending
-    })
-  );
-  group.add(halo);
+    // Warm solar studio key disc
+    const sunDiscGeom = new THREE.CircleGeometry(3.2, 20);
+    const sunDiscMat = new THREE.MeshBasicMaterial({ color: 0xfff5e4, side: THREE.DoubleSide });
+    const sunDisc = new THREE.Mesh(sunDiscGeom, sunDiscMat);
+    sunDisc.position.set(-10, 7, 10);
+    sunDisc.lookAt(0, 0, 0);
+    envScene.add(sunDisc);
 
-  if (type === 'ROCKET BODY') {
-    const body = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.022, 0.024, 0.088, 16),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.6, roughness: 0.32 })
-    );
-    const band = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0245, 0.0245, 0.016, 16),
-      new THREE.MeshStandardMaterial({ color: accent, emissive: accent, emissiveIntensity: 0.35, metalness: 0.4, roughness: 0.4 })
-    );
-    band.position.y = 0.012;
-    const nozzle = new THREE.Mesh(
-      new THREE.ConeGeometry(0.018, 0.026, 14),
-      new THREE.MeshStandardMaterial({ color: 0x384152, metalness: 0.85, roughness: 0.28 })
-    );
-    nozzle.position.y = -0.052;
-    group.add(body, band, nozzle);
-  } else if (type === 'DEBRIS' || type === 'UNCLASSIFIED') {
-    const shard = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.036, 0),
-      new THREE.MeshStandardMaterial({
-        color: accent,
-        emissive: accent,
-        emissiveIntensity: 0.45,
-        metalness: 0.55,
-        roughness: 0.38,
-        flatShading: true
-      })
-    );
-    group.add(shard);
-  } else {
-    const bus = new THREE.Mesh(
-      new THREE.BoxGeometry(0.038, 0.032, 0.034),
-      new THREE.MeshStandardMaterial({ color: 0xd9b36c, metalness: 0.78, roughness: 0.28 })
-    );
-    const dish = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.014, 0.004, 0.01, 14),
-      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, metalness: 0.5, roughness: 0.35 })
-    );
-    dish.position.set(0, 0.02, 0.012);
-    dish.rotation.x = Math.PI * 0.42;
+    // Secondary crisp rim panel for specular edge definition on metals & Kapton foil
+    const rimGeom = new THREE.PlaneGeometry(12, 6);
+    const rimMat = new THREE.MeshBasicMaterial({ color: 0x5ca4e8, side: THREE.DoubleSide });
+    const rimPanel = new THREE.Mesh(rimGeom, rimMat);
+    rimPanel.position.set(11, 4, -8);
+    rimPanel.lookAt(0, 0, 0);
+    envScene.add(rimPanel);
 
-    const panelMat = new THREE.MeshStandardMaterial({
-      color: 0x1d4e78,
-      emissive: accent,
-      emissiveIntensity: 0.25,
-      metalness: 0.55,
-      roughness: 0.28,
-      side: THREE.DoubleSide
-    });
-    const wingGeom = new THREE.BoxGeometry(0.072, 0.004, 0.028);
-    const leftWing = new THREE.Mesh(wingGeom, panelMat);
-    leftWing.position.x = -0.062;
-    const rightWing = new THREE.Mesh(wingGeom, panelMat);
-    rightWing.position.x = 0.062;
-    const mastGeom = new THREE.BoxGeometry(0.02, 0.004, 0.006);
-    const mast = new THREE.Mesh(mastGeom, new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7 }));
-    group.add(bus, dish, mast, leftWing, rightWing);
+    // Cool Earth-albedo bounce card below
+    const earthBounceGeom = new THREE.CircleGeometry(11, 20);
+    const earthBounceMat = new THREE.MeshBasicMaterial({ color: 0x2f7ec4, side: THREE.DoubleSide });
+    const earthBounce = new THREE.Mesh(earthBounceGeom, earthBounceMat);
+    earthBounce.position.set(0, -10, 0);
+    earthBounce.rotation.x = -Math.PI / 2;
+    envScene.add(earthBounce);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    skyGeom.dispose(); skyMat.dispose();
+    sunDiscGeom.dispose(); sunDiscMat.dispose();
+    rimGeom.dispose(); rimMat.dispose();
+    earthBounceGeom.dispose(); earthBounceMat.dispose();
+    pmrem.dispose();
+    return envRT;
+  } catch (err) {
+    console.warn('Unable to generate procedural PMREM environment:', err);
+    return null;
   }
+}
 
-  return group;
+function buildReticleRing(colorHex = 0x70d9eb, innerR = 0.11, outerR = 0.125) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(colorHex),
+    transparent: true,
+    opacity: 0.86,
+    side: THREE.DoubleSide,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(innerR, outerR, 36), mat);
+  mesh.name = 'reticle';
+  return mesh;
 }
 
 export function getObjectColorHex(object) {
@@ -252,7 +223,13 @@ export function createOrbitalScene(canvas) {
   renderer.toneMappingExposure = 1.05;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 260);
+  const envRenderTarget = createOrbitalEnvironmentMap(renderer);
+  if (envRenderTarget) {
+    scene.environment = envRenderTarget.texture;
+  }
+  const spacecraftLib = createSpacecraftLibrary(maxAnisotropy);
+
+  const camera = new THREE.PerspectiveCamera(42, width / height, 0.015, 260);
   camera.position.set(0, 2.1, 8.2);
   camera.lookAt(0, 0, 0);
   const initialCameraPosition = camera.position.clone();
@@ -260,10 +237,18 @@ export function createOrbitalScene(canvas) {
   const root = new THREE.Group();
   scene.add(root);
 
-  scene.add(new THREE.AmbientLight(0x6b8aa8, 0.72));
-  const sunLight = new THREE.DirectionalLight(0xfff6e8, 2.5);
+  scene.add(new THREE.AmbientLight(0x6b8aa8, 0.58));
+  const sunLight = new THREE.DirectionalLight(0xfff6e8, 2.65);
   sunLight.position.set(-4, 3, 5);
   root.add(sunLight);
+
+  const rimLight = new THREE.DirectionalLight(0x7cc4ff, 0.62);
+  rimLight.position.set(5, 2, -6);
+  root.add(rimLight);
+
+  // Subtle local Earth-albedo bounce light illuminating nadir sides of focused spacecraft in close-up mode
+  const earthBounceLight = new THREE.PointLight(0x4aa8ff, 0, 2.0, 1.4);
+  root.add(earthBounceLight);
 
   const earthRadius = EARTH_RADIUS_KM * WORLD_SCALE;
   const earthFrame = new THREE.Group();
@@ -549,6 +534,20 @@ export function createOrbitalScene(canvas) {
   const _earthCenterWorld = new THREE.Vector3();
   const _earthSphere = new THREE.Sphere(_earthCenterWorld, earthRadius * 0.992);
   const _earthHitPoint = new THREE.Vector3();
+  const _focusLocalPos = new THREE.Vector3();
+  const _focusWorldPos = new THREE.Vector3();
+  const _velLocal = new THREE.Vector3();
+  const _nadirLocal = new THREE.Vector3();
+  const _sideLocal = new THREE.Vector3();
+  const _upLocal = new THREE.Vector3();
+  const _rotMat = new THREE.Matrix4();
+  const _orientQuat = new THREE.Quaternion();
+  const _desiredCamWorld = new THREE.Vector3();
+  const _desiredLookWorld = new THREE.Vector3();
+  const _currentLookWorld = new THREE.Vector3(0, 0, 0);
+  const _tmpVecA = new THREE.Vector3();
+  const _tmpVecB = new THREE.Vector3();
+  let popBuildToken = 0;
 
   // Scientific GPU point population manager (keeps ALL catalogue objects loaded on GPU;
   // toggles category visibility via aAlpha and density thinning via deterministic aDensityRank)
@@ -715,6 +714,7 @@ export function createOrbitalScene(canvas) {
   }
 
   function clearPopulation() {
+    popBuildToken += 1;
     if (popPoints) {
       populationGroup.remove(popPoints);
       popPoints = null;
@@ -818,6 +818,149 @@ export function createOrbitalScene(canvas) {
     popPoints.renderOrder = 3;
     populationGroup.add(popPoints);
     popCursor = 0;
+  }
+
+  /**
+   * Time-sliced progressive population loader. Propagates objects in ~13 ms
+   * requestAnimationFrame chunks so the browser UI remains responsive while
+   * mounting 35k+ orbital records.
+   */
+  function setPopulationProgressive(
+    objects,
+    date = new Date(),
+    {
+      colorFn = getObjectColorHex,
+      visibilityFn = null,
+      chunkSize = 2600,
+      frameBudgetMs = 13,
+      onProgress = null,
+      isCancelled = null
+    } = {}
+  ) {
+    clearPopulation();
+    if (!Array.isArray(objects) || !objects.length) {
+      return Promise.resolve({ cancelled: false, stats: getPopulationStats() });
+    }
+    const myToken = popBuildToken;
+    if (typeof visibilityFn === 'function') popVisibleFn = visibilityFn;
+
+    popObjects = objects;
+    popTotal = objects.length;
+    popPositions = new Float32Array(popTotal * 3);
+    popColors = new Float32Array(popTotal * 3);
+    popSizes = new Float32Array(popTotal);
+    popAlphas = new Float32Array(popTotal);
+    popDensityRanks = new Float32Array(popTotal);
+    popValidFlags = new Uint8Array(popTotal);
+    popFailureReasons = {};
+
+    popGeom = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(popPositions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const colAttr = new THREE.BufferAttribute(popColors, 3);
+    const sizeAttr = new THREE.BufferAttribute(popSizes, 1);
+    const alphaAttr = new THREE.BufferAttribute(popAlphas, 1);
+    alphaAttr.setUsage(THREE.DynamicDrawUsage);
+    const rankAttr = new THREE.BufferAttribute(popDensityRanks, 1);
+
+    popGeom.setAttribute('position', posAttr);
+    popGeom.setAttribute('color', colAttr);
+    popGeom.setAttribute('aSize', sizeAttr);
+    popGeom.setAttribute('aAlpha', alphaAttr);
+    popGeom.setAttribute('aDensityRank', rankAttr);
+    popGeom.setDrawRange(0, 0);
+
+    popPoints = new THREE.Points(popGeom, popMaterial);
+    popPoints.frustumCulled = false;
+    popPoints.renderOrder = 3;
+    populationGroup.add(popPoints);
+    popCursor = 0;
+
+    const targetSec = date.getTime() / 1000;
+    const tStart = performance.now();
+    let idx = 0;
+    let okCount = 0;
+    let failCount = 0;
+    let filterVisCount = 0;
+    let displayVisCount = 0;
+    const dLimit = markerOptions.density;
+
+    return new Promise((resolve) => {
+      function step() {
+        if (myToken !== popBuildToken || (typeof isCancelled === 'function' && isCancelled())) {
+          resolve({ cancelled: true, stats: getPopulationStats() });
+          return;
+        }
+        const sliceStart = performance.now();
+        let inChunk = 0;
+        while (idx < popTotal && (inChunk < 350 || (inChunk < chunkSize && performance.now() - sliceStart < frameBudgetMs))) {
+          const obj = popObjects[idx];
+          _color.setHex(colorFn(obj));
+          popColors[idx * 3] = _color.r;
+          popColors[idx * 3 + 1] = _color.g;
+          popColors[idx * 3 + 2] = _color.b;
+          popSizes[idx] = basePointSizeFor(obj);
+          const rank = obj.constellation === 'Space Stations' ? 0.0 : ((idx * 0.6180339887498949) % 1);
+          popDensityRanks[idx] = rank;
+
+          if (propagatePositionAtSec(obj, targetSec, _eci)) {
+            popPositions[idx * 3] = _eci.x * WORLD_SCALE;
+            popPositions[idx * 3 + 1] = _eci.z * WORLD_SCALE;
+            popPositions[idx * 3 + 2] = -_eci.y * WORLD_SCALE;
+            popValidFlags[idx] = 1;
+            okCount += 1;
+            const vis = popVisibleFn(obj) ? baseAlphaFor(obj) : 0;
+            popAlphas[idx] = vis;
+            if (vis > 0) {
+              filterVisCount += 1;
+              if (rank <= dLimit) displayVisCount += 1;
+            }
+          } else {
+            popPositions[idx * 3] = 99999;
+            popPositions[idx * 3 + 1] = 99999;
+            popPositions[idx * 3 + 2] = 99999;
+            popValidFlags[idx] = 0;
+            popAlphas[idx] = 0;
+            failCount += 1;
+            const reason = obj._sgp4Reason || 'Unknown propagation failure';
+            popFailureReasons[reason] = (popFailureReasons[reason] || 0) + 1;
+          }
+          idx += 1;
+          inChunk += 1;
+        }
+
+        popPropagatedCount = okCount;
+        popFailedCount = failCount;
+        popFilterVisibleCount = filterVisCount;
+        popDisplayVisibleCount = displayVisCount;
+        popInitialPropMs = performance.now() - tStart;
+
+        popGeom.setDrawRange(0, idx);
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+        sizeAttr.needsUpdate = true;
+        alphaAttr.needsUpdate = true;
+        rankAttr.needsUpdate = true;
+
+        if (typeof onProgress === 'function') {
+          onProgress({
+            processed: idx,
+            total: popTotal,
+            propagated: okCount,
+            failed: failCount,
+            visible: filterVisCount,
+            displayVisible: displayVisCount
+          });
+        }
+
+        if (idx < popTotal) {
+          requestAnimationFrame(step);
+        } else {
+          resolve({ cancelled: false, stats: getPopulationStats() });
+        }
+      }
+      requestAnimationFrame(step);
+    });
   }
 
   function applyVisibilityFilter(visibilityFn) {
@@ -987,16 +1130,36 @@ export function createOrbitalScene(canvas) {
   let hoveredObject = null;
   let lastHoverCheckMs = 0;
 
-  // Focused selected-object overlay (detailed hero model + orbit path + optional plane + nadir altitude line)
+  // Focused selected-object overlay (realistic procedural PBR spacecraft + orbit path + plane + nadir line)
   const focusGroup = new THREE.Group();
   root.add(focusGroup);
   let focusedObject = null;
   let focusedMarker = null;
+  let focusedModelBody = null;
+  let focusedReticle = null;
+  let focusedModelInfo = null;
   let focusedOrbitLine = null;
   let focusedPlaneMesh = null;
   let focusedNadirLine = null;
   let focusedSubSatDot = null;
   const _nadirPos = new Float32Array(6);
+
+  // Camera tracking mode state ('earth' overview vs 'track' target-locked spacecraft inspection)
+  let cameraMode = 'earth';
+  let onCameraModeChange = null;
+  let trackYaw = 0.72;
+  let trackPitch = 0.34;
+  let trackDist = 0.42;
+  let cameraTarget = null;
+  let returningToEarth = false;
+
+  function setCameraMode(nextMode) {
+    if (cameraMode === nextMode) return;
+    cameraMode = nextMode;
+    if (typeof onCameraModeChange === 'function') {
+      onCameraModeChange({ mode: cameraMode, modelInfo: focusedModelInfo });
+    }
+  }
 
   function clearFocusVisuals() {
     while (focusGroup.children.length) {
@@ -1004,7 +1167,7 @@ export function createOrbitalScene(canvas) {
       focusGroup.remove(child);
       child.traverse?.((node) => {
         if (node.geometry) node.geometry.dispose();
-        if (node.material) {
+        if (!node.userData?.sharedMaterial && node.material) {
           if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
           else node.material.dispose();
         }
@@ -1012,10 +1175,17 @@ export function createOrbitalScene(canvas) {
     }
     focusedObject = null;
     focusedMarker = null;
+    focusedModelBody = null;
+    focusedReticle = null;
+    focusedModelInfo = null;
     focusedOrbitLine = null;
     focusedPlaneMesh = null;
     focusedNadirLine = null;
     focusedSubSatDot = null;
+    earthBounceLight.intensity = 0;
+    if (cameraMode === 'track') {
+      exitTrackMode();
+    }
     syncMarkerUniforms();
   }
 
@@ -1064,14 +1234,65 @@ export function createOrbitalScene(canvas) {
     focusedSubSatDot.visible = true;
   }
 
+  // Orient spacecraft body along real velocity vector (+Z forward) and local nadir (-Y Earth-facing)
+  function orientSpacecraftBody(state, posVec) {
+    if (!focusedModelBody || !state?.velocity) return;
+    _velLocal.set(state.velocity.x, state.velocity.z, -state.velocity.y);
+    if (_velLocal.lengthSq() < 1e-8) return;
+    _velLocal.normalize();
+    _nadirLocal.copy(posVec).negate();
+    if (_nadirLocal.lengthSq() < 1e-8) return;
+    _nadirLocal.normalize();
+
+    // Right-hand basis: X = up × forward, Y = forward × X, Z = forward
+    _upLocal.copy(_nadirLocal).negate();
+    _sideLocal.crossVectors(_upLocal, _velLocal);
+    if (_sideLocal.lengthSq() < 1e-6) return;
+    _sideLocal.normalize();
+    _upLocal.crossVectors(_velLocal, _sideLocal).normalize();
+    _rotMat.makeBasis(_sideLocal, _upLocal, _velLocal);
+    _orientQuat.setFromRotationMatrix(_rotMat);
+    focusedModelBody.quaternion.copy(_orientQuat);
+  }
+
   function setFocusedObject(object, date = new Date(), { showPlane = true, showOrbit = true, color = null } = {}) {
-    clearFocusVisuals();
-    if (!object) return null;
+    // Preserve camera mode if swapping object directly inside clearFocusVisuals
+    const wasTracking = cameraMode === 'track';
+    while (focusGroup.children.length) {
+      const child = focusGroup.children[0];
+      focusGroup.remove(child);
+      child.traverse?.((node) => {
+        if (node.geometry) node.geometry.dispose();
+        if (!node.userData?.sharedMaterial && node.material) {
+          if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
+          else node.material.dispose();
+        }
+      });
+    }
+    focusedObject = null;
+    focusedMarker = null;
+    focusedModelBody = null;
+    focusedReticle = null;
+    focusedModelInfo = null;
+    focusedOrbitLine = null;
+    focusedPlaneMesh = null;
+    focusedNadirLine = null;
+    focusedSubSatDot = null;
+
+    if (!object) {
+      earthBounceLight.intensity = 0;
+      if (wasTracking) exitTrackMode();
+      syncMarkerUniforms();
+      return null;
+    }
+
     focusedObject = object;
     const accent = color ?? getObjectColorHex(object);
 
     const state = propagateObject(object, date);
     if (!state) {
+      earthBounceLight.intensity = 0;
+      if (wasTracking) exitTrackMode();
       syncMarkerUniforms();
       return null;
     }
@@ -1080,21 +1301,33 @@ export function createOrbitalScene(canvas) {
     const points = propagateOrbitSamples(object, date, Number.isFinite(period) ? period : null, 128);
 
     if (points.length >= 2) {
-      focusedOrbitLine = addOrbitLine(points, accent, 0.90, focusGroup, true);
+      focusedOrbitLine = addOrbitLine(points, accent, 0.88, focusGroup, true);
       if (focusedOrbitLine) {
         focusedOrbitLine.visible = Boolean(showOrbit);
         focusedOrbitLine.renderOrder = 4;
       }
-      focusedPlaneMesh = addOrbitalPlane(points, accent, 0.09, focusGroup);
+      focusedPlaneMesh = addOrbitalPlane(points, accent, 0.085, focusGroup);
       if (focusedPlaneMesh) {
         focusedPlaneMesh.visible = Boolean(showOrbit && showPlane);
       }
     }
 
     const posVec = toSceneVector(state.position);
-    focusedMarker = buildDetailedModel(object, accent);
+    focusedMarker = new THREE.Group();
     focusedMarker.position.copy(posVec);
     focusedMarker.renderOrder = 5;
+
+    const { group: modelGroup, info } = spacecraftLib.buildModel(object);
+    modelGroup.traverse((n) => { n.userData.sharedMaterial = true; });
+    focusedModelBody = modelGroup;
+    focusedModelInfo = info;
+    orientSpacecraftBody(state, posVec);
+    focusedMarker.add(modelGroup);
+
+    focusedReticle = buildReticleRing(accent, 0.115, 0.13);
+    focusedReticle.renderOrder = 6;
+    focusedMarker.add(focusedReticle);
+
     focusGroup.add(focusedMarker);
 
     // Subtle nadir altitude drop line from current propagated position down to Earth surface
@@ -1103,7 +1336,7 @@ export function createOrbitalScene(canvas) {
     const nadirMat = new THREE.LineDashedMaterial({
       color: accent,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.48,
       dashSize: 0.08,
       gapSize: 0.06,
       depthWrite: false
@@ -1120,8 +1353,19 @@ export function createOrbitalScene(canvas) {
     focusGroup.add(focusedSubSatDot);
     updateNadirLine(posVec);
 
+    if (wasTracking) {
+      trackDist = THREE.MathUtils.clamp(info.inspectDistance || 0.40, 0.24, 0.85);
+      if (typeof onCameraModeChange === 'function') {
+        onCameraModeChange({ mode: cameraMode, modelInfo: focusedModelInfo });
+      }
+    }
+
     syncMarkerUniforms();
     return state;
+  }
+
+  function getFocusedModelInfo() {
+    return focusedModelInfo || (focusedObject ? classifySpacecraftModel(focusedObject) : null);
   }
 
   function setSelectedOrbitVisible(showOrbit, showPlane = null) {
@@ -1141,28 +1385,58 @@ export function createOrbitalScene(canvas) {
     if (!focusedObject || !focusedMarker) return null;
     const state = propagateObject(focusedObject, date);
     if (state?.position) {
-      const posVec = toSceneVector(state.position);
-      focusedMarker.position.copy(posVec);
-      updateNadirLine(posVec);
-      const reticle = focusedMarker.getObjectByName('reticle');
-      if (reticle) reticle.lookAt(camera.position);
+      _focusLocalPos.set(
+        state.position.x * WORLD_SCALE,
+        state.position.z * WORLD_SCALE,
+        -state.position.y * WORLD_SCALE
+      );
+      focusedMarker.position.copy(_focusLocalPos);
+      orientSpacecraftBody(state, _focusLocalPos);
+      updateNadirLine(_focusLocalPos);
     }
     return state;
   }
 
-  // Smooth camera transition targets (cleared immediately on user drag)
-  let cameraTarget = null;
+  function inspectObject(object, date = new Date()) {
+    const targetObj = object || focusedObject;
+    if (!targetObj) return;
+    if (!focusedObject || String(focusedObject.id) !== String(targetObj.id)) {
+      setFocusedObject(targetObj, date);
+    }
+    const state = updateFocusedObject(date);
+    if (!state?.position || !focusedMarker) return;
+
+    const info = getFocusedModelInfo();
+    trackDist = THREE.MathUtils.clamp(info?.inspectDistance || 0.40, 0.24, 0.85);
+    // Start from a crisp 3/4 lit aerospace viewing angle
+    trackYaw = 0.78;
+    trackPitch = 0.34;
+    returningToEarth = false;
+    cameraTarget = null;
+    setCameraMode('track');
+  }
+
+  function exitTrackMode() {
+    if (cameraMode === 'earth' && !returningToEarth) {
+      resetCamera();
+      return;
+    }
+    setCameraMode('earth');
+    returningToEarth = true;
+    earthBounceLight.intensity = 0;
+    cameraTarget = {
+      rotationX: 0.18,
+      rotationY: -0.45,
+      z: initialCameraPosition.z
+    };
+  }
 
   function focusCameraOnObject(object, date = new Date()) {
-    if (!object) return;
-    const state = propagateObject(object, date);
-    if (!state?.position) return;
-    const v = toSceneVector(state.position);
-    const radius = Math.max(v.length(), earthRadius * 1.1);
-    const targetRotY = -Math.atan2(v.x, v.z);
-    const targetRotX = Math.asin(THREE.MathUtils.clamp(v.y / radius, -0.95, 0.95));
-    const targetZ = THREE.MathUtils.clamp(Math.max(radius * 2.45, earthRadius * 2.25), earthRadius * 1.8, 22);
-    cameraTarget = { rotationX: targetRotX, rotationY: targetRotY, z: targetZ };
+    inspectObject(object, date);
+  }
+
+  function getCameraMode() {
+    return cameraMode;
   }
 
   const layers = new Map();
@@ -1235,12 +1509,19 @@ export function createOrbitalScene(canvas) {
   }
 
   function addMarker(object, color = 0x70d9eb, size = 1) {
-    const marker = buildDetailedModel(object, color);
+    const marker = new THREE.Group();
+    const { group: modelGroup } = spacecraftLib.buildModel(object);
+    modelGroup.traverse((n) => { n.userData.sharedMaterial = true; });
+    marker.add(modelGroup);
+
+    const ring = buildReticleRing(color, 0.11, 0.128);
+    marker.add(ring);
+
     marker.scale.setScalar(size);
     marker.userData.object = object;
 
     const selectMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11 * size, 10, 8),
+      new THREE.SphereGeometry(0.115 * size, 10, 8),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
     );
     selectMesh.userData.object = object;
@@ -1276,10 +1557,10 @@ export function createOrbitalScene(canvas) {
     }
 
     if (popPoints && popAlphas && popDensityRanks) {
-      const camDist = camera.position.length();
+      const camDist = camera.position.distanceTo(_earthCenterWorld);
       raycaster.params.Points.threshold = THREE.MathUtils.clamp(
         camDist * 0.011 * markerOptions.sizeScale * (markerOptions.enhancedVisibility ? 1.35 : 1.0),
-        0.032,
+        0.025,
         0.22
       );
       const hits = raycaster.intersectObject(popPoints, false);
@@ -1313,8 +1594,13 @@ export function createOrbitalScene(canvas) {
       const dx = event.clientX - pointerDown.x;
       const dy = event.clientY - pointerDown.y;
       if (Math.abs(dx) + Math.abs(dy) > 3) dragged = true;
-      rotationY += dx * 0.006;
-      rotationX = THREE.MathUtils.clamp(rotationX + dy * 0.004, -Math.PI * 0.48, Math.PI * 0.48);
+      if (cameraMode === 'track') {
+        trackYaw -= dx * 0.008;
+        trackPitch = THREE.MathUtils.clamp(trackPitch + dy * 0.006, -Math.PI * 0.44, Math.PI * 0.44);
+      } else {
+        rotationY += dx * 0.006;
+        rotationX = THREE.MathUtils.clamp(rotationX + dy * 0.004, -Math.PI * 0.48, Math.PI * 0.48);
+      }
       pointerDown = { x: event.clientX, y: event.clientY };
       if (onHover) onHover(null);
       hoverRing.visible = false;
@@ -1371,7 +1657,12 @@ export function createOrbitalScene(canvas) {
   function handleWheel(event) {
     event.preventDefault();
     cameraTarget = null;
-    camera.position.z = THREE.MathUtils.clamp(camera.position.z + event.deltaY * 0.005, earthRadius * 1.4, 34);
+    if (cameraMode === 'track') {
+      const scale = Math.exp(event.deltaY * 0.0012);
+      trackDist = THREE.MathUtils.clamp(trackDist * scale, 0.14, 4.2);
+    } else {
+      camera.position.z = THREE.MathUtils.clamp(camera.position.z + event.deltaY * 0.005, earthRadius * 1.4, 34);
+    }
   }
 
   canvas.style.cursor = 'grab';
@@ -1399,6 +1690,12 @@ export function createOrbitalScene(canvas) {
 
   const cloudReferenceTime = Date.UTC(2000, 0, 1, 12);
   function resetCamera() {
+    if (cameraMode === 'track') {
+      exitTrackMode();
+      return;
+    }
+    returningToEarth = true;
+    earthBounceLight.intensity = 0;
     cameraTarget = {
       rotationX: 0.18,
       rotationY: -0.45,
@@ -1422,8 +1719,23 @@ export function createOrbitalScene(canvas) {
 
     const simulationDate = date instanceof Date && Number.isFinite(date.getTime()) ? date : new Date();
 
-    if (cameraTarget) {
-      // Frame-rate independent exponential damping
+    const elapsedCloudSeconds = (simulationDate.getTime() - cloudReferenceTime) / 1000;
+    cloudDriftGroup.rotation.y = (elapsedCloudSeconds * 0.0000025) % (2 * Math.PI);
+    earthFrame.rotation.y = greenwichMeanSiderealTime(simulationDate);
+
+    const sunEci = sunDirectionEci(simulationDate);
+    sunLocalVector.copy(toSceneVector(sunEci));
+    if (sunLocalVector.lengthSq() < 1e-8) sunLocalVector.set(-0.6, 0.35, 0.72);
+    sunLocalVector.normalize();
+    sunLight.position.copy(sunLocalVector).multiplyScalar(60);
+    rimLight.position.copy(sunLocalVector).negate().multiplyScalar(50);
+
+    // Update focused object continuously every frame while tracking so motion is silky smooth at all speeds
+    if (cameraMode === 'track' && focusedObject && focusedMarker) {
+      updateFocusedObject(simulationDate);
+    }
+
+    if (cameraMode === 'earth' && cameraTarget) {
       const k = 1 - Math.exp(-6.5 * dt);
       const diffX = cameraTarget.rotationX - rotationX;
       let diffY = cameraTarget.rotationY - rotationY;
@@ -1441,19 +1753,49 @@ export function createOrbitalScene(canvas) {
       }
     }
 
-    const elapsedCloudSeconds = (simulationDate.getTime() - cloudReferenceTime) / 1000;
-    cloudDriftGroup.rotation.y = (elapsedCloudSeconds * 0.0000025) % (2 * Math.PI);
-    earthFrame.rotation.y = greenwichMeanSiderealTime(simulationDate);
-
-    const sunEci = sunDirectionEci(simulationDate);
-    sunLocalVector.copy(toSceneVector(sunEci));
-    if (sunLocalVector.lengthSq() < 1e-8) sunLocalVector.set(-0.6, 0.35, 0.72);
-    sunLocalVector.normalize();
-    sunLight.position.copy(sunLocalVector).multiplyScalar(60);
-
     root.rotation.x = rotationX;
     root.rotation.y = rotationY;
     root.updateMatrixWorld(true);
+
+    if (cameraMode === 'track' && focusedMarker) {
+      focusedMarker.getWorldPosition(_focusWorldPos);
+      // Spherical offset around the live moving spacecraft
+      const cosP = Math.cos(trackPitch);
+      _tmpVecA.set(
+        Math.sin(trackYaw) * cosP * trackDist,
+        Math.sin(trackPitch) * trackDist,
+        Math.cos(trackYaw) * cosP * trackDist
+      );
+      _desiredCamWorld.copy(_focusWorldPos).add(_tmpVecA);
+      // Prevent camera from ever clipping beneath Earth's surface
+      const earthDist = _desiredCamWorld.length();
+      const minEarthDist = earthRadius * 1.022;
+      if (earthDist < minEarthDist && earthDist > 1e-5) {
+        _desiredCamWorld.multiplyScalar(minEarthDist / earthDist);
+      }
+      const k = 1 - Math.exp(-8.0 * dt);
+      camera.position.lerp(_desiredCamWorld, k);
+      _desiredLookWorld.copy(_focusWorldPos);
+      _currentLookWorld.lerp(_desiredLookWorld, k);
+      camera.lookAt(_currentLookWorld);
+
+      // Position cool Earth-albedo bounce light on nadir side of focused spacecraft
+      _tmpVecB.copy(focusedMarker.position).normalize().multiplyScalar(-0.42);
+      earthBounceLight.position.copy(focusedMarker.position).add(_tmpVecB);
+      earthBounceLight.intensity = 1.65;
+    } else if (returningToEarth) {
+      const k = 1 - Math.exp(-7.0 * dt);
+      camera.position.lerp(initialCameraPosition, k);
+      _currentLookWorld.lerp(_tmpVecB.set(0, 0, 0), k);
+      camera.lookAt(_currentLookWorld);
+      if (camera.position.distanceTo(initialCameraPosition) < 0.025 && _currentLookWorld.length() < 0.015) {
+        camera.position.copy(initialCameraPosition);
+        _currentLookWorld.set(0, 0, 0);
+        camera.lookAt(0, 0, 0);
+        returningToEarth = false;
+      }
+    }
+
     camera.updateMatrixWorld(true);
 
     sunLight.getWorldPosition(sunWorldVector).normalize();
@@ -1466,11 +1808,27 @@ export function createOrbitalScene(canvas) {
     atmosphereMaterial.uniforms.uSunDirection.value.copy(sunWorldVector);
     atmosphereMaterial.uniforms.uCameraPosition.value.copy(cameraWorldVector);
 
-    if (focusedMarker) {
-      const reticle = focusedMarker.getObjectByName('reticle');
-      if (reticle) reticle.lookAt(camera.position);
+    // Distance-dependent LOD reticle (visible from orbit, fades cleanly for crisp close-up inspection)
+    if (focusedMarker && focusedReticle) {
+      focusedMarker.getWorldPosition(_focusWorldPos);
+      const camToObj = cameraWorldVector.distanceTo(_focusWorldPos);
+      const reticleFade = THREE.MathUtils.smoothstep(camToObj, 0.52, 1.35);
+      focusedReticle.visible = reticleFade > 0.02;
+      if (focusedReticle.visible) {
+        focusedReticle.material.opacity = reticleFade * 0.86;
+        focusedReticle.lookAt(cameraWorldVector);
+      }
+      if (focusedNadirLine?.material) {
+        focusedNadirLine.material.opacity = 0.14 + reticleFade * 0.36;
+      }
+      if (focusedModelBody) {
+        // Slightly reduce exaggerated overview scale when inspecting closely so spacecraft fills viewport gracefully
+        const baseScale = focusedModelInfo?.modelScale ?? 1.0;
+        const closeFactor = THREE.MathUtils.lerp(1.0, 1.25, reticleFade);
+        focusedModelBody.scale.setScalar(baseScale * closeFactor);
+      }
     }
-    if (hoverRing.visible) hoverRing.lookAt(camera.position);
+    if (hoverRing.visible) hoverRing.lookAt(cameraWorldVector);
     if (onOrientationChange) onOrientationChange({ rotationX, rotationY });
 
     renderer.render(scene, camera);
@@ -1486,7 +1844,8 @@ export function createOrbitalScene(canvas) {
       geometries: renderer.info.memory.geometries,
       sampleOrbitCount: lastSampleOrbitCount,
       isSoftwareRenderer,
-      pixelRatio
+      pixelRatio,
+      cameraMode
     };
   }
 
@@ -1505,6 +1864,7 @@ export function createOrbitalScene(canvas) {
     addLayer,
     addMarker,
     setPopulation,
+    setPopulationProgressive,
     updatePopulation,
     applyVisibilityFilter,
     getPopulationStats,
@@ -1517,11 +1877,16 @@ export function createOrbitalScene(canvas) {
     setSampleOrbitsVisible,
     clearSampleOrbits,
     setFocusedObject,
+    getFocusedModelInfo,
     setSelectedOrbitVisible,
     setSelectedPlaneVisible,
     updateFocusedObject,
     clearFocusVisuals,
     focusCameraOnObject,
+    inspectObject,
+    exitTrackMode,
+    getCameraMode,
+    onCameraModeChange(callback) { onCameraModeChange = callback; },
     onSelect(callback) { onSelect = callback; },
     onHover(callback) { onHover = callback; },
     onOrientationChange(callback) { onOrientationChange = callback; },
@@ -1537,6 +1902,8 @@ export function createOrbitalScene(canvas) {
       clearPopulation();
       clearSampleOrbits();
       clearFocusVisuals();
+      spacecraftLib.dispose();
+      if (envRenderTarget) envRenderTarget.dispose();
       fallbackDayTexture.dispose();
       fallbackNightTexture.dispose();
       fallbackSpecularTexture.dispose();
@@ -1549,6 +1916,7 @@ export function createOrbitalScene(canvas) {
       const disposedMaterials = new Set();
       scene.traverse((object) => {
         object.geometry?.dispose();
+        if (object.userData?.sharedMaterial) return;
         const materials = Array.isArray(object.material) ? object.material : [object.material];
         materials.filter(Boolean).forEach((material) => {
           if (disposedMaterials.has(material)) return;

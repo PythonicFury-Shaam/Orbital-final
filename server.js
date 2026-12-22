@@ -14,7 +14,17 @@ const STATIC_DIR = path.join(__dirname, 'orbital-debris-site');
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(compression({ threshold: 1024 }));
+app.use(compression({
+  threshold: 1024,
+  filter: (req, res) => {
+    const accept = String(req.headers.accept || '');
+    const ct = String(res.getHeader('Content-Type') || '');
+    if (req.path === '/api/ai/stream' || /text\/event-stream/i.test(accept) || /text\/event-stream/i.test(ct)) {
+      return false;
+    }
+    return compression.filter(req, res);
+  }
+}));
 
 // Security headers + basic hardening
 app.use((req, res, next) => {
@@ -51,7 +61,7 @@ app.use('/api', (req, res, next) => {
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, If-None-Match');
-      res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Orbital-Source, X-Orbital-Cache, X-Orbital-Refresh-Cooldown');
+      res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Orbital-Source, X-Orbital-Cache, X-Orbital-Refresh-Cooldown, X-Orbital-Partial, X-Orbital-Total, X-Orbital-Fetch-Ms');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
@@ -123,6 +133,53 @@ app.get('/api/catalogue/summary', async (_req, res) => {
   }
 });
 
+app.get('/api/catalogue/preview', async (req, res) => {
+  try {
+    const cache = await ensureCatalogue(false);
+    const payload = cache.previewPayload || cache.cataloguePayload;
+    if (!payload) {
+      res.status(502).json({ error: 'Catalogue preview is currently unavailable.' });
+      return;
+    }
+    const baseEtag = cache.etag || `"${crypto.createHash('sha1').update(`${cache.source}:${cache.fetchedAt}`).digest('hex').slice(0, 16)}"`;
+    const etag = baseEtag.replace(/^W\//i, '').replace(/^"|"$/g, '');
+    const previewEtag = `"p-${etag}"`;
+    const reqIfNoneMatch = req.headers['if-none-match'];
+    const totalCount = cache.summary?.totalObjects ?? cache.previewCount ?? 0;
+    const isPartial = Boolean(cache.previewCount && totalCount > cache.previewCount);
+
+    res.setHeader('ETag', previewEtag);
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    res.setHeader('X-Orbital-Source', cache.source || 'unknown');
+    res.setHeader('X-Orbital-Cache', cache.lastCacheHit ? 'HIT' : 'MISS');
+    res.setHeader('X-Orbital-Partial', isPartial ? 'true' : 'false');
+    res.setHeader('X-Orbital-Total', String(totalCount));
+    if (cache.lastFetchDurationMs !== null) {
+      res.setHeader('X-Orbital-Fetch-Ms', String(cache.lastFetchDurationMs));
+    }
+
+    if (reqIfNoneMatch && reqIfNoneMatch.replace(/^W\//i, '') === previewEtag) {
+      res.status(304).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Vary', 'Accept-Encoding');
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const gz = cache.previewGzip || cache.catalogueGzip;
+    if (gz && /\bgzip\b/i.test(acceptEncoding)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(gz.length));
+      res.end(gz);
+      return;
+    }
+    res.send(payload);
+  } catch (error) {
+    console.error('Catalogue preview error:', error);
+    res.status(502).json({ error: 'Unable to load orbital catalogue preview.' });
+  }
+});
+
 app.get('/api/catalogue', async (req, res) => {
   try {
     const wantRefresh = req.query.refresh === '1';
@@ -139,10 +196,16 @@ app.get('/api/catalogue', async (req, res) => {
 
     const etag = cache.etag || `"${crypto.createHash('sha1').update(`${cache.source}:${cache.fetchedAt}`).digest('hex').slice(0, 16)}"`;
     const reqIfNoneMatch = req.headers['if-none-match'];
+    const totalCount = cache.summary?.totalObjects ?? 0;
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
     res.setHeader('X-Orbital-Source', cache.source || 'unknown');
     res.setHeader('X-Orbital-Cache', cache.lastCacheHit ? 'HIT' : 'MISS');
+    res.setHeader('X-Orbital-Partial', 'false');
+    res.setHeader('X-Orbital-Total', String(totalCount));
+    if (cache.lastFetchDurationMs !== null) {
+      res.setHeader('X-Orbital-Fetch-Ms', String(cache.lastFetchDurationMs));
+    }
     if (wantRefresh && !allowForce) {
       res.setHeader('X-Orbital-Refresh-Cooldown', String(Math.ceil((FORCED_REFRESH_COOLDOWN_MS - (now - lastForcedRefreshMs)) / 1000)));
     }
@@ -211,7 +274,11 @@ app.use('/api/ai', express.json({ limit: '64kb' }));
 app.post('/api/ai/analyze', checkAiRateLimit, (req, res) => {
   handleAnalyze(req, res);
 });
-app.all('/api/ai/analyze', (_req, res) => {
+app.post('/api/ai/stream', checkAiRateLimit, (req, res) => {
+  req.body = { ...(req.body && typeof req.body === 'object' ? req.body : {}), stream: true };
+  handleAnalyze(req, res);
+});
+app.all(['/api/ai/analyze', '/api/ai/stream'], (_req, res) => {
   res.setHeader('Allow', 'POST');
   res.status(405).json({ error: 'Method not allowed' });
 });
@@ -241,6 +308,10 @@ app.use(express.static(STATIC_DIR, { dotfiles: 'deny', index: ['index.html'] }))
 if (require.main === module) {
   app.listen(PORT, HOST, () => {
     console.log(`ORBITAL server listening on http://${HOST}:${PORT}`);
+    // Pre-warm orbital catalogue in the background so first visitor gets instant cached response
+    ensureCatalogue(false).catch((err) => {
+      console.warn('Background catalogue pre-warm failed:', err?.message || err);
+    });
   });
 }
 

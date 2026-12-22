@@ -1,23 +1,19 @@
 const { GoogleGenAI } = require('@google/genai');
 const { getCachedSummary, getStatus } = require('./keeptrack.js');
 
+const DEFAULT_MODEL = 'gemini-helium';
+
 const SYSTEM_INSTRUCTION = [
-  'You are the ORBITAL Aerospace Analyst, a concise, scientifically rigorous astrodynamics assistant embedded inside the ORBITAL platform.',
-  'STRICT SCIENTIFIC GROUNDING RULES:',
-  '1. ONLY interpret the structured real-catalogue or simulation data provided in the prompt context.',
-  '2. NEVER invent orbital positions, velocities, NORAD/catalogue IDs, launch dates, miss distances, epochs, object counts, covariance matrices, or collision probabilities.',
-  '3. If a figure is missing or unavailable in the provided context, explicitly say so rather than guessing.',
-  '4. Always distinguish clearly between:',
-  '   - Live/cached tracked SGP4 catalogue data (KeepTrack API V4 / CelesTrak GP)',
-  '   - Provider-reported conjunction screening (SOCRATES)',
-  '   - Locally computed geometric closest-approach estimates',
-  '   - Simplified synthetic two-body experiments',
-  '5. Never present a geometric closest approach as a verified collision probability (Pc), and never claim to provide flight-dynamics certification or exact physical satellite positions.',
-  '6. Highlight scientific limitations concisely where relevant: TLE/OMM general-perturbation mean elements are not osculating Keplerian elements; TLE feeds lack covariance; simplified fragmentation/sustainability models are educational only.',
-  '7. Keep responses clear, structured with short headings or concise bullet points (aim for 120–240 words unless asked for more detail). No fluff or hype.'
+  'You are the ORBITAL Aerospace Analyst, a concise, scientifically rigorous astrodynamics assistant inside ORBITAL.',
+  'STRICT GROUNDING RULES:',
+  '1. ONLY interpret the supplied catalogue or simulation context. NEVER invent positions, velocities, NORAD IDs, launch dates, miss distances, epochs, counts, covariance matrices, or collision probabilities (Pc).',
+  '2. If a requested value is missing from the context, state that explicitly.',
+  '3. Distinguish clearly between: (a) live/cached tracked SGP4 catalogue data (KeepTrack API V4 / CelesTrak GP), (b) provider-reported conjunction screening (SOCRATES), (c) locally computed geometric closest-approach estimates, and (d) idealised two-body educational simulations.',
+  '4. Never present geometric closest approach as covariance-backed Pc or certified flight-dynamics guidance.',
+  '5. Note SGP4/TLE mean-element and missing-covariance limitations concisely where relevant.',
+  '6. Structure responses with short headings or concise bullets (target 100–200 words unless deeper detail is requested). No fluff.'
 ].join('\n');
 
-// Explicitly accepted modes matching all frontend modules + legacy aliases
 const ALLOWED_MODES = new Set([
   'visualiser',
   'traffic',
@@ -31,27 +27,50 @@ const ALLOWED_MODES = new Set([
 
 const MODE_GUIDANCE = {
   visualiser: 'Focus on the selected/visible orbital population, element freshness, SGP4 estimation limits, and regime distribution.',
-  object: 'Focus on the selected catalogued object, its orbital parameters, regime, element epoch age, and metadata limitations.',
+  object: 'Focus on the selected catalogued object, its orbital parameters, regime, element epoch age, representative model caveat, and metadata limitations.',
   traffic: 'Focus on orbital shell density, constellation share, debris/rocket body counts, and distinguishing SOCRATES reported events from local geometric screening.',
   conjunction: 'Focus on close-approach geometry, relative velocity, element epoch ages, and why geometric separation alone is not covariance-backed collision probability.',
   trajectory: 'Focus on the idealised two-body impulsive maneuver, periapsis/apoapsis/inclination effects, and omitted perturbations (J2, drag, SRP, third-body).',
   lab: 'Focus on the two-body educational sandbox scenario and explicitly disclose model assumptions.',
   sustainability: 'Focus on qualitative mitigation levers and clarify that illustrative indices are not certified multi-decade forecasts.',
-  general: 'Provide a concise grounded overview of the current platform context.'
+  general: 'Provide a concise grounded overview using only the supplied platform context.'
 };
 
-function getClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
-    return null;
+// Low-latency thinking config: minimal for fast grounded Q&A, low for deeper multi-variable analysis
+function getThinkingLevel(mode) {
+  switch (mode) {
+    case 'conjunction':
+    case 'trajectory':
+    case 'traffic':
+    case 'lab':
+    case 'sustainability':
+      return 'low';
+    default:
+      return 'minimal';
   }
-  return new GoogleGenAI({
-    apiKey: apiKey.trim(),
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-  });
 }
 
-function safeJsonSnippet(value, maxChars = 6000) {
+// Reuse a singleton GoogleGenAI client to avoid per-request initialization overhead
+let cachedClient = null;
+let cachedApiKey = '';
+
+function getClient() {
+  const apiKey = typeof process.env.GEMINI_API_KEY === 'string' ? process.env.GEMINI_API_KEY.trim() : '';
+  if (!apiKey) {
+    return null;
+  }
+  if (cachedClient && cachedApiKey === apiKey) {
+    return cachedClient;
+  }
+  cachedApiKey = apiKey;
+  cachedClient = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+  });
+  return cachedClient;
+}
+
+function safeJsonSnippet(value, maxChars = 2400) {
   if (value === undefined || value === null) return 'None provided';
   try {
     const text = JSON.stringify(value);
@@ -59,6 +78,103 @@ function safeJsonSnippet(value, maxChars = 6000) {
   } catch {
     return 'Invalid context object';
   }
+}
+
+// Scope catalogue context strictly to the active mode — avoids bloating prompts with irrelevant tables
+function buildScopedSummary(mode, summary, status) {
+  if (!summary) {
+    return {
+      source: status.source,
+      dataState: 'unavailable',
+      totalObjects: null
+    };
+  }
+  const base = {
+    source: summary.source,
+    dataState: status.cacheHit ? 'cached' : 'live',
+    fetchedAt: summary.fetchedAt,
+    totalObjects: summary.totalObjects,
+    medianTleAgeHours: summary.medianTleAgeHours,
+    staleTleCount: summary.staleTleCount
+  };
+  if (mode === 'trajectory' || mode === 'lab') {
+    // Trajectory sandbox experiments are synthetic two-body — minimal catalogue reference only
+    return { source: base.source, totalObjects: base.totalObjects, fetchedAt: base.fetchedAt };
+  }
+  if (mode === 'object') {
+    return base;
+  }
+  if (mode === 'traffic' || mode === 'conjunction' || mode === 'sustainability') {
+    return {
+      ...base,
+      objectTypes: summary.objectTypes,
+      regimes: summary.regimes,
+      topConstellations: summary.constellations?.slice(0, 6),
+      topCategories: summary.categories?.slice(0, 6)
+    };
+  }
+  // visualiser / general
+  return {
+    ...base,
+    objectTypes: summary.objectTypes,
+    regimes: summary.regimes,
+    topConstellations: summary.constellations?.slice(0, 5)
+  };
+}
+
+function classifyUpstreamError(error) {
+  const message = error instanceof Error ? error.message : String(error || 'Unknown upstream AI error');
+  const status = Number(error?.status ?? error?.statusCode ?? 0);
+  const name = String(error?.name || '');
+  if (status === 429 || /429|RESOURCE_EXHAUSTED/i.test(message)) {
+    return {
+      statusCode: 429,
+      code: 'RATE_LIMIT',
+      retryable: true,
+      message: 'AI rate limit reached upstream. Please wait briefly and retry.'
+    };
+  }
+  if (status === 401 || status === 403 || /403|401|API_KEY_INVALID|PERMISSION_DENIED/i.test(message)) {
+    return {
+      statusCode: 403,
+      code: 'AUTH_ERROR',
+      retryable: false,
+      message: 'AI API key was rejected or lacks permission. Verify GEMINI_API_KEY in server secrets.'
+    };
+  }
+  if (status === 404 || /404|NOT_FOUND/i.test(message)) {
+    return {
+      statusCode: 404,
+      code: 'MODEL_UNAVAILABLE',
+      retryable: false,
+      message: `Requested AI model (${DEFAULT_MODEL}) is currently unavailable.`
+    };
+  }
+  if (status === 504 || name === 'AbortError' || name === 'TimeoutError' || /timeout|abort|ETIMEDOUT/i.test(message)) {
+    return {
+      statusCode: 504,
+      code: 'TIMEOUT',
+      retryable: true,
+      message: 'AI request timed out upstream. Please retry or shorten your question.'
+    };
+  }
+  return {
+    statusCode: 502,
+    code: 'UPSTREAM_ERROR',
+    retryable: true,
+    message: 'AI analysis service is temporarily unavailable. Please retry.'
+  };
+}
+
+function isTransientError(error) {
+  const message = error instanceof Error ? error.message : String(error || '');
+  return /ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|503|500|UNAVAILABLE/i.test(message) && !/429|403|401|404/i.test(message);
+}
+
+function writeSse(res, eventName, payload) {
+  if (res.writableEnded || res.destroyed) return;
+  res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+  if (typeof res.flush === 'function') res.flush();
 }
 
 async function handleAnalyze(req, res) {
@@ -78,7 +194,7 @@ async function handleAnalyze(req, res) {
   }
   const mode = rawMode;
 
-  const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+  const question = typeof body.question === 'string' ? body.question.trim().slice(0, 800) : '';
   if (!question) {
     res.status(400).json({ error: 'Please enter a question or select an analysis prompt.' });
     return;
@@ -88,100 +204,182 @@ async function handleAnalyze(req, res) {
   if (!ai) {
     res.status(503).json({
       error: 'GEMINI_API_KEY is not configured on the server. Set GEMINI_API_KEY in your host environment variables (AI Studio Settings > Secrets, Vercel Project Settings > Environment Variables, or your Node host) and redeploy to enable the AI Orbital Analyst.',
-      mode
+      code: 'KEY_MISSING',
+      mode,
+      retryable: false
     });
     return;
   }
 
+  const acceptHeader = String(req.headers.accept || '');
+  const wantsStream = Boolean(body.stream === true || /text\/event-stream/i.test(acceptHeader));
+  const thinkingLevel = getThinkingLevel(mode);
   const summary = getCachedSummary();
   const status = getStatus();
-  const compactSummary = summary
-    ? {
-        source: summary.source,
-        sourceLabel: summary.sourceLabel,
-        cacheState: status.cacheHit ? 'cached' : 'fresh',
-        fetchedAt: summary.fetchedAt,
-        sourceUpdatedAt: summary.sourceUpdatedAt,
-        totalObjects: summary.totalObjects,
-        objectTypes: summary.objectTypes,
-        regimes: summary.regimes,
-        topConstellations: summary.constellations?.slice(0, 10),
-        topCategories: summary.categories?.slice(0, 10),
-        topCountries: summary.countries?.slice(0, 8),
-        meanTleAgeHours: summary.meanTleAgeHours,
-        medianTleAgeHours: summary.medianTleAgeHours,
-        staleTleCount: summary.staleTleCount,
-        legacyTleCount: summary.legacyTleCount,
-        accounting: summary.accounting
-          ? {
-              rawReturned: summary.accounting.rawReturned,
-              usableElements: summary.accounting.usableElements,
-              duplicatesRemoved: summary.accounting.duplicatesRemoved,
-              missingOrInvalidElements: summary.accounting.missingOrInvalidElements
-            }
-          : null
-      }
-    : { source: status.source, totalObjects: null };
+  const scopedSummary = buildScopedSummary(mode, summary, status);
+  const contextLimit = mode === 'object' || mode === 'conjunction' || mode === 'trajectory' ? 2800 : 2200;
 
   const userPrompt = [
-    `ANALYSIS MODE: ${mode.toUpperCase()}`,
-    `MODE FOCUS: ${MODE_GUIDANCE[mode] || MODE_GUIDANCE.general}`,
-    `PLATFORM CATALOGUE SNAPSHOT: ${safeJsonSnippet(compactSummary, 2800)}`,
-    `CURRENT VIEW / SIMULATION CONTEXT: ${safeJsonSnippet(body.context, 5500)}`,
-    `USER QUESTION: ${question}`,
-    'Respond with accurate, concise analysis grounded ONLY in the data above.'
+    `MODE: ${mode.toUpperCase()} — ${MODE_GUIDANCE[mode] || MODE_GUIDANCE.general}`,
+    `CATALOGUE: ${safeJsonSnippet(scopedSummary, 1400)}`,
+    `CONTEXT: ${safeJsonSnippet(body.context, contextLimit)}`,
+    `QUESTION: ${question}`
   ].join('\n\n');
 
-  try {
-    let timeoutId;
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error('Upstream AI request timeout')), 30000);
+  const reqStartMs = Date.now();
+  const dataState = status.cacheHit ? 'cached' : (status.source === 'keeptrack' ? 'live' : status.source || 'unavailable');
+
+  // --- SSE STREAMING PATH ---
+  if (wantsStream) {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+    writeSse(res, 'meta', {
+      model: DEFAULT_MODEL,
+      mode,
+      thinkingLevel,
+      source: status.source,
+      dataState,
+      catalogueFetchedAt: status.fetchedAt
     });
-    let interaction;
+
+    const abortController = new AbortController();
+    let clientClosed = false;
+    const onClose = () => {
+      clientClosed = true;
+      abortController.abort();
+    };
+    req.on('close', onClose);
+
+    const totalTimer = setTimeout(() => {
+      abortController.abort(new Error('Upstream AI stream timeout'));
+    }, 48000);
+
+    let firstTokenMs = null;
+    let emittedAny = false;
+
     try {
-      interaction = await Promise.race([
-        ai.interactions.create({
-          model: 'gemini-helium',
+      let attempt = 0;
+      let stream;
+      while (attempt < 2) {
+        try {
+          stream = await ai.interactions.create({
+            model: DEFAULT_MODEL,
+            input: userPrompt,
+            system_instruction: SYSTEM_INSTRUCTION,
+            generation_config: { thinking_level: thinkingLevel },
+            stream: true,
+            store: false
+          }, { signal: abortController.signal });
+          break;
+        } catch (err) {
+          attempt += 1;
+          if (clientClosed || abortController.signal.aborted || attempt >= 2 || !isTransientError(err)) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 450));
+        }
+      }
+
+      for await (const event of stream) {
+        if (clientClosed || abortController.signal.aborted) break;
+        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+          if (firstTokenMs === null) firstTokenMs = Date.now() - reqStartMs;
+          emittedAny = true;
+          writeSse(res, 'delta', { text: event.delta.text });
+        }
+      }
+
+      if (!clientClosed) {
+        if (!emittedAny) {
+          writeSse(res, 'error', {
+            error: 'The AI model returned an empty response. Please retry.',
+            code: 'EMPTY_RESPONSE',
+            retryable: true,
+            mode
+          });
+        } else {
+          writeSse(res, 'done', {
+            model: DEFAULT_MODEL,
+            mode,
+            source: status.source,
+            dataState,
+            firstTokenMs,
+            totalMs: Date.now() - reqStartMs,
+            generatedAt: new Date().toISOString()
+          });
+        }
+      }
+    } catch (error) {
+      if (!clientClosed) {
+        const info = classifyUpstreamError(error);
+        console.error('AI Orbital Analyst stream error:', info.code, error instanceof Error ? error.message : error);
+        writeSse(res, 'error', {
+          error: info.message,
+          code: info.code,
+          retryable: info.retryable,
+          mode
+        });
+      }
+    } finally {
+      clearTimeout(totalTimer);
+      req.off('close', onClose);
+      if (!res.writableEnded && !res.destroyed) res.end();
+    }
+    return;
+  }
+
+  // --- NON-STREAMING JSON PATH (backward compatible) ---
+  const abortController = new AbortController();
+  const timer = setTimeout(() => abortController.abort(new Error('Upstream AI request timeout')), 28000);
+  try {
+    let interaction;
+    let attempt = 0;
+    while (attempt < 2) {
+      try {
+        interaction = await ai.interactions.create({
+          model: DEFAULT_MODEL,
           input: userPrompt,
           system_instruction: SYSTEM_INSTRUCTION,
-          generation_config: { thinking_level: 'low' },
+          generation_config: { thinking_level: thinkingLevel },
           store: false
-        }),
-        timeoutPromise
-      ]);
-    } finally {
-      clearTimeout(timeoutId);
+        }, { signal: abortController.signal });
+        break;
+      } catch (err) {
+        attempt += 1;
+        if (abortController.signal.aborted || attempt >= 2 || !isTransientError(err)) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 450));
+      }
     }
     const text = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
     if (!text) {
-      res.status(502).json({ error: 'The AI model returned an empty response. Please try again.' });
+      res.status(502).json({ error: 'The AI model returned an empty response. Please try again.', code: 'EMPTY_RESPONSE', retryable: true, mode });
       return;
     }
     res.json({
       answer: text,
-      model: 'gemini-helium',
+      model: DEFAULT_MODEL,
+      thinkingLevel,
       mode,
       source: status.source,
-      dataState: status.cacheHit ? 'cached' : 'live',
+      dataState,
       catalogueFetchedAt: status.fetchedAt,
+      totalMs: Date.now() - reqStartMs,
       generatedAt: new Date().toISOString()
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown upstream AI error';
-    console.error('AI Orbital Analyst error:', message);
-    const statusCode = /429|RESOURCE_EXHAUSTED/i.test(message) ? 429
-      : /403|401|API_KEY_INVALID|PERMISSION_DENIED/i.test(message) ? 403
-        : /timeout|abort/i.test(message) ? 504
-          : 502;
-    const clientMsg = statusCode === 429
-      ? 'AI rate limit reached upstream. Please wait briefly and try again.'
-      : statusCode === 403
-        ? 'AI API key was rejected or lacks permission. Verify GEMINI_API_KEY in server secrets.'
-        : statusCode === 504
-          ? 'AI request timed out. Please try a shorter question.'
-          : 'AI analysis is temporarily unavailable.';
-    res.status(statusCode).json({ error: clientMsg, mode });
+    const info = classifyUpstreamError(error);
+    console.error('AI Orbital Analyst error:', info.code, error instanceof Error ? error.message : error);
+    res.status(info.statusCode).json({ error: info.message, code: info.code, retryable: info.retryable, mode });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-module.exports = { handleAnalyze, ALLOWED_MODES };
+module.exports = { handleAnalyze, ALLOWED_MODES, getThinkingLevel, buildScopedSummary, classifyUpstreamError };

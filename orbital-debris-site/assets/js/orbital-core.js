@@ -22,10 +22,16 @@ const API_BASE = resolveApiBaseUrl();
 const OMM_URL = `${API_BASE}/api/omm`;
 const TLE_URL = `${API_BASE}/api/tle`;
 const CATALOGUE_URL = `${API_BASE}/api/catalogue`;
+const CATALOGUE_PREVIEW_URL = `${API_BASE}/api/catalogue/preview`;
 const CATALOGUE_SUMMARY_URL = `${API_BASE}/api/catalogue/summary`;
 const CATALOGUE_STATUS_URL = `${API_BASE}/api/catalogue/status`;
 const SOCRATES_URL = `${API_BASE}/api/socrates`;
 const AI_ANALYZE_URL = `${API_BASE}/api/ai/analyze`;
+const AI_STREAM_URL = `${API_BASE}/api/ai/stream`;
+const IDB_NAME = 'orbital_catalogue_cache_v3';
+const IDB_STORE = 'datasets';
+const IDB_KEY_FULL = 'full_catalogue';
+const IDB_TTL_MS = 30 * 60 * 1000;
 const JULIAN_UNIX_EPOCH = 2440587.5;
 const DAY_SECONDS = 86400;
 const TWO_PI = Math.PI * 2;
@@ -535,43 +541,208 @@ export function makeDemoCatalog(epoch = new Date()) {
   };
 }
 
-export async function loadFullCatalogue({ refresh = false } = {}) {
+function openCatalogueIdb() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readCatalogueCache() {
+  const db = await openCatalogueIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_KEY_FULL);
+      req.onsuccess = () => {
+        const entry = req.result;
+        db.close();
+        if (!entry || !entry.payload || !Array.isArray(entry.payload.objects) || !entry.savedAt) {
+          resolve(null);
+          return;
+        }
+        if (Date.now() - entry.savedAt > IDB_TTL_MS) {
+          resolve(null);
+          return;
+        }
+        resolve(entry);
+      };
+      req.onerror = () => { db.close(); resolve(null); };
+    } catch {
+      try { db.close(); } catch {}
+      resolve(null);
+    }
+  });
+}
+
+async function writeCatalogueCache(payload, etag = null) {
+  if (!payload || payload.source !== 'keeptrack' || !Array.isArray(payload.objects) || payload.objects.length < 100) return;
+  const db = await openCatalogueIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put({ payload, etag, savedAt: Date.now() }, IDB_KEY_FULL);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSeconds = 0, fromBrowserCache = false, timing = null } = {}) {
+  const tExpStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const objects = payload.objects.map(expandTuple);
+  const expandMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tExpStart;
+  const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
+  const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+  const accounting = payload.accounting || payload.summary?.accounting || {
+    rawReturned: objects.length,
+    duplicatesRemoved: 0,
+    missingOrInvalidElements: 0,
+    usableElements: objects.length,
+    tleRecords: objects.filter((o) => o.line1 !== 'OMM').length,
+    ommRecords: objects.filter((o) => o.line1 === 'OMM').length,
+    excludedSamples: []
+  };
+  return {
+    objects,
+    partial: Boolean(payload.partial),
+    totalObjectsReported: Number.isFinite(payload.totalObjects) ? payload.totalObjects : objects.length,
+    source: payload.source || 'keeptrack',
+    format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Stations (Limited Fallback)',
+    attribution: payload.attribution || 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
+    fetchedAt,
+    sourceUpdatedAt,
+    etag: payload.etag || null,
+    cacheHit,
+    fromBrowserCache,
+    refreshCooldownSeconds: Number.isFinite(refreshCooldownSeconds) && refreshCooldownSeconds > 0 ? refreshCooldownSeconds : 0,
+    summary: payload.summary || null,
+    accounting,
+    warning: payload.summary?.warning || '',
+    timing: timing ? { ...timing, expandMs: Number(expandMs.toFixed(1)) } : { expandMs: Number(expandMs.toFixed(1)) }
+  };
+}
+
+export async function loadCachedCatalogue() {
+  const entry = await readCatalogueCache();
+  if (!entry) return null;
+  return hydrateCataloguePayload(entry.payload, {
+    cacheHit: true,
+    fromBrowserCache: true,
+    timing: { downloadMs: 0, parseMs: 0 }
+  });
+}
+
+export async function loadCataloguePreview({ signal = null } = {}) {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const response = await fetch(CATALOGUE_PREVIEW_URL, {
+    signal: signal || AbortSignal.timeout(25000)
+  });
+  if (!response.ok) throw new Error(`Preview endpoint returned HTTP ${response.status}`);
+  const tHeaders = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const payload = await response.json();
+  const tParsed = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (!payload || !Array.isArray(payload.objects) || payload.objects.length === 0) {
+    throw new Error('Catalogue preview returned no objects.');
+  }
+  const cacheHeader = (response.headers.get('x-orbital-cache') || '').toUpperCase();
+  const totalHeader = Number(response.headers.get('x-orbital-total') || payload.totalObjects || payload.objects.length);
+  const partialHeader = response.headers.get('x-orbital-partial') === 'true' || Boolean(payload.partial);
+  return hydrateCataloguePayload({ ...payload, partial: partialHeader, totalObjects: totalHeader }, {
+    cacheHit: cacheHeader === 'HIT',
+    timing: {
+      ttfbMs: Number((tHeaders - t0).toFixed(1)),
+      downloadMs: Number((tParsed - t0).toFixed(1))
+    }
+  });
+}
+
+export async function loadFullCatalogue({ refresh = false, onStage = null, useBrowserCache = true } = {}) {
   try {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let cachedEntry = null;
+    if (!refresh && useBrowserCache) {
+      cachedEntry = await readCatalogueCache();
+    }
+
     const url = refresh ? `${CATALOGUE_URL}?refresh=1` : CATALOGUE_URL;
-    const response = await fetch(url, { signal: AbortSignal.timeout(45000) });
+    const headers = {};
+    if (!refresh && cachedEntry?.etag) {
+      headers['If-None-Match'] = cachedEntry.etag;
+    }
+
+    if (onStage) onStage('connect', 'Connecting to orbital data source…');
+    const response = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(45000)
+    });
+    const tHeaders = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    if (response.status === 304 && cachedEntry?.payload) {
+      if (onStage) onStage('prepare', 'Using verified browser-cached catalogue…');
+      return hydrateCataloguePayload(cachedEntry.payload, {
+        cacheHit: true,
+        fromBrowserCache: true,
+        timing: {
+          ttfbMs: Number((tHeaders - t0).toFixed(1)),
+          downloadMs: Number((tHeaders - t0).toFixed(1)),
+          parseMs: 0
+        }
+      });
+    }
+
     if (!response.ok) throw new Error(`Catalogue endpoint returned HTTP ${response.status}`);
-    const payload = await response.json();
+    if (onStage) onStage('download', 'Retrieving full orbital catalogue…');
+    const rawText = await response.text();
+    const tDownloaded = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (onStage) onStage('parse', 'Parsing orbital elements…');
+    const payload = JSON.parse(rawText);
+    const tParsed = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
     if (!payload || !Array.isArray(payload.objects) || payload.objects.length === 0) {
       throw new Error('Catalogue endpoint returned no objects.');
     }
-    const objects = payload.objects.map(expandTuple);
-    const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
-    const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+
+    const etag = response.headers.get('etag') || payload.etag || null;
+    if (useBrowserCache && payload.source === 'keeptrack') {
+      // Persist asynchronously without blocking rendering
+      writeCatalogueCache({ ...payload, etag }, etag).catch(() => {});
+    }
+
     const cacheHeader = (response.headers.get('x-orbital-cache') || '').toUpperCase();
     const cooldownRaw = Number(response.headers.get('x-orbital-refresh-cooldown') || 0);
-    const accounting = payload.accounting || payload.summary?.accounting || {
-      rawReturned: objects.length,
-      duplicatesRemoved: 0,
-      missingOrInvalidElements: 0,
-      usableElements: objects.length,
-      tleRecords: objects.filter((o) => o.line1 !== 'OMM').length,
-      ommRecords: objects.filter((o) => o.line1 === 'OMM').length,
-      excludedSamples: []
-    };
-    return {
-      objects,
-      source: payload.source || 'keeptrack',
-      format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Stations (Limited Fallback)',
-      attribution: payload.attribution || 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
-      fetchedAt,
-      sourceUpdatedAt,
-      etag: payload.etag || null,
+    const serverFetchMs = Number(response.headers.get('x-orbital-fetch-ms'));
+    return hydrateCataloguePayload({ ...payload, etag }, {
       cacheHit: cacheHeader === 'HIT',
-      refreshCooldownSeconds: Number.isFinite(cooldownRaw) && cooldownRaw > 0 ? cooldownRaw : 0,
-      summary: payload.summary || null,
-      accounting,
-      warning: payload.summary?.warning || ''
-    };
+      refreshCooldownSeconds: cooldownRaw,
+      timing: {
+        ttfbMs: Number((tHeaders - t0).toFixed(1)),
+        downloadMs: Number((tDownloaded - t0).toFixed(1)),
+        parseMs: Number((tParsed - tDownloaded).toFixed(1)),
+        serverFetchMs: Number.isFinite(serverFetchMs) ? serverFetchMs : null,
+        rawBytes: rawText.length
+      }
+    });
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unknown error';
     console.warn('Full catalogue unavailable, falling back to limited CelesTrak OMM/TLE stations feed:', reason);
@@ -581,8 +752,11 @@ export async function loadFullCatalogue({ refresh = false } = {}) {
       : `Full catalogue endpoint unavailable (${reason}). Showing limited CelesTrak GP stations fallback (${fallback.objects.length} objects) — NOT the full tracked catalogue.`;
     return {
       ...fallback,
+      partial: false,
+      totalObjectsReported: fallback.objects.length,
       format: fallback.source === 'demo' ? 'Synthetic Demo (Offline)' : `CelesTrak GP Stations (Limited Fallback — ${fallback.objects.length} objects)`,
       cacheHit: false,
+      fromBrowserCache: false,
       refreshCooldownSeconds: 0,
       fallbackReason: reason,
       warning: [fallbackMsg, fallback.warning].filter(Boolean).join(' ')
@@ -608,12 +782,12 @@ export async function loadSocrates() {
   return response.json();
 }
 
-export async function askOrbitalAnalyst({ mode = 'general', question, context = null }) {
+export async function askOrbitalAnalyst({ mode = 'general', question, context = null, signal = null }) {
   const response = await fetch(AI_ANALYZE_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mode, question, context }),
-    signal: AbortSignal.timeout(45000)
+    signal: signal || AbortSignal.timeout(40000)
   });
   let json = {};
   try {
@@ -622,9 +796,149 @@ export async function askOrbitalAnalyst({ mode = 'general', question, context = 
     json = {};
   }
   if (!response.ok) {
-    throw new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
+    const err = new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
+    err.code = json.code || `HTTP_${response.status}`;
+    err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
+    throw err;
   }
   return json;
+}
+
+/**
+ * Real SSE streaming client for the AI Orbital Analyst.
+ * Emits incremental tokens via onDelta(chunkText, accumulatedText).
+ */
+export async function askOrbitalAnalystStream({
+  mode = 'general',
+  question,
+  context = null,
+  signal = null,
+  onMeta = null,
+  onDelta = null
+}) {
+  const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const timeoutCtrl = new AbortController();
+  const timer = setTimeout(() => timeoutCtrl.abort(new Error('AI request timed out.')), 52000);
+  const combinedSignal = signal && typeof AbortSignal.any === 'function'
+    ? AbortSignal.any([signal, timeoutCtrl.signal])
+    : (signal || timeoutCtrl.signal);
+
+  try {
+    const response = await fetch(AI_STREAM_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream'
+      },
+      body: JSON.stringify({ mode, question, context, stream: true }),
+      signal: combinedSignal
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+
+    // Non-SSE error or JSON fallback
+    if (!response.ok || !/text\/event-stream/i.test(contentType)) {
+      let json = {};
+      try {
+        json = await response.json();
+      } catch {
+        json = {};
+      }
+      if (!response.ok) {
+        const err = new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
+        err.code = json.code || `HTTP_${response.status}`;
+        err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
+        throw err;
+      }
+      const answer = typeof json.answer === 'string' ? json.answer : '';
+      if (!answer) throw new Error('AI service returned an empty response.');
+      if (onMeta) onMeta(json);
+      if (onDelta) onDelta(answer, answer);
+      return {
+        ...json,
+        answer,
+        streamed: false,
+        firstTokenMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart),
+        totalMs: json.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
+      };
+    }
+
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      throw new Error('Browser streaming body is unavailable.');
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let metaInfo = {};
+    let doneInfo = {};
+    let firstTokenMs = null;
+
+    const handleBlock = (rawBlock) => {
+      const lines = rawBlock.split(/\r?\n/);
+      let eventType = 'message';
+      let dataStr = '';
+      for (const line of lines) {
+        if (line.startsWith('event:')) eventType = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+      }
+      if (!dataStr) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(dataStr);
+      } catch {
+        return;
+      }
+      if (eventType === 'meta') {
+        metaInfo = parsed || {};
+        if (onMeta) onMeta(metaInfo);
+      } else if (eventType === 'delta' && parsed?.text) {
+        if (firstTokenMs === null) {
+          firstTokenMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart);
+        }
+        accumulated += parsed.text;
+        if (onDelta) onDelta(parsed.text, accumulated);
+      } else if (eventType === 'done') {
+        doneInfo = parsed || {};
+      } else if (eventType === 'error') {
+        const err = new Error(parsed?.error || 'AI stream interrupted.');
+        err.code = parsed?.code || 'STREAM_ERROR';
+        err.retryable = Boolean(parsed?.retryable ?? true);
+        throw err;
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() || '';
+      for (const block of blocks) {
+        if (block.trim()) handleBlock(block);
+      }
+    }
+    if (buffer.trim()) handleBlock(buffer);
+
+    if (!accumulated.trim()) {
+      const err = new Error('The AI model returned an empty stream. Please retry.');
+      err.code = 'EMPTY_RESPONSE';
+      err.retryable = true;
+      throw err;
+    }
+
+    return {
+      ...metaInfo,
+      ...doneInfo,
+      answer: accumulated.trim(),
+      streamed: true,
+      firstTokenMs: doneInfo.firstTokenMs ?? firstTokenMs,
+      totalMs: doneInfo.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function loadCatalog() {
