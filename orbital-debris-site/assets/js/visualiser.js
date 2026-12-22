@@ -5,7 +5,11 @@ import {
   stateToElements,
   orbitalPeriodSeconds,
   vectorMagnitude,
-  formatCatalogTimestamp
+  getLocalTimeZone,
+  getTimeDisplayMode,
+  setTimeDisplayMode,
+  formatDisplayDateTime,
+  formatElementAge
 } from './orbital-core.js';
 import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
@@ -157,8 +161,24 @@ function drawAxesGizmo(svgEl, rotX, rotY) {
   }
 }
 
-function formatUtcClock(date) {
-  return date.toISOString().slice(0, 19).replace('T', ' ');
+let timeMode = getTimeDisplayMode();
+
+function formatClock(date) {
+  return formatDisplayDateTime(date, { mode: timeMode, includeZone: true, includeSeconds: true });
+}
+
+function syncTzButtonUI() {
+  const tzBtn = el('tzToggleBtn');
+  const zoneLbl = el('clockZoneLabel');
+  if (tzBtn) {
+    tzBtn.textContent = timeMode === 'utc' ? 'Local' : 'UTC';
+    tzBtn.title = timeMode === 'utc'
+      ? `Switch to local time (${getLocalTimeZone()})`
+      : 'Switch display to UTC';
+  }
+  if (zoneLbl) {
+    zoneLbl.textContent = timeMode === 'utc' ? 'UTC:' : 'LOCAL:';
+  }
 }
 
 const el = (id) => document.getElementById(id);
@@ -177,17 +197,59 @@ sceneApi.addLayer('LEO', 2000, 0x38d9f5, true);
 sceneApi.addLayer('MEO', 20200, 0x34d399, true);
 sceneApi.addLayer('GEO', 35786, 0xf59e0b, true);
 
-// State
+// Authoritative Simulation Clock State
+// REAL-TIME tracks wall clock directly; ACCELERATED / HISTORICAL use explicit wall-clock anchor so drift never accumulates
 let catalogData = null;
 let allObjects = [];
 let selectedObject = null;
 let playing = true;
-let speed = 60;
-let simDate = new Date();
-let lastFrameMs = performance.now();
+let speed = 1; // Default 1x REAL-TIME
+let clockMode = 'REAL-TIME'; // 'REAL-TIME' | 'ACCELERATED' | 'PAUSED' | 'HISTORICAL'
+let anchorSimMs = Date.now();
+let anchorPerfMs = performance.now();
+let simDate = new Date(anchorSimMs);
 let lastPopUpdateMs = 0;
 let lastClockDrawMs = 0;
 let hoverEnabled = true;
+
+function getAuthoritativeSimDate(nowPerf = performance.now()) {
+  if (clockMode === 'REAL-TIME') return new Date();
+  if (clockMode === 'PAUSED') return new Date(anchorSimMs);
+  return new Date(anchorSimMs + (nowPerf - anchorPerfMs) * speed);
+}
+
+function updateClockModeBadge() {
+  const badge = el('clockModeBadge');
+  if (!badge) return;
+  badge.textContent = clockMode;
+  badge.style.color = clockMode === 'REAL-TIME'
+    ? '#34d399'
+    : clockMode === 'ACCELERATED'
+      ? '#38d9f5'
+      : '#f59e0b';
+}
+
+function forcePropagateNow(targetDate) {
+  simDate = targetDate;
+  if (allObjects.length) {
+    sceneApi.updatePopulation(simDate, allObjects.length);
+  }
+  sceneApi.updateFocusedObject(simDate);
+  updateSelectedLiveTelemetry();
+  el('utcClock').textContent = formatClock(simDate);
+  updateClockModeBadge();
+}
+
+function resyncToRealTime() {
+  playing = true;
+  speed = 1;
+  clockMode = 'REAL-TIME';
+  el('speedSelect').value = '1';
+  anchorSimMs = Date.now();
+  anchorPerfMs = performance.now();
+  updatePlayButtonUI();
+  forcePropagateNow(new Date(anchorSimMs));
+}
 
 // Filter state: ALL ON by default (strict separation of catalogue vs visibility)
 const enabledCategories = new Set(CATEGORY_DEFS.map((d) => d.key));
@@ -349,10 +411,13 @@ function selectObject(obj, focusCamera = false) {
   svgWrap.replaceChildren(makeSpacecraftSvg(obj.objectType, obj.constellation));
 
   if (obj.epoch && Number.isFinite(obj.epoch.getTime())) {
-    const ageDays = Math.max(0, (Date.now() - obj.epoch.getTime()) / 86400000);
-    el('objEpoch').textContent = `${obj.epoch.toISOString().slice(0, 16).replace('T', ' ')}${ageDays > 14 ? ` (${ageDays.toFixed(0)}d stale)` : ''}`;
+    el('objEpoch').textContent = formatDisplayDateTime(obj.epoch, { mode: timeMode, includeZone: true, includeSeconds: false });
+    const age = formatElementAge(obj.epoch, simDate);
+    el('objAge').textContent = age.text;
+    el('objAge').style.color = age.stale ? '#fb923c' : '#eef6fc';
   } else {
     el('objEpoch').textContent = '—';
+    el('objAge').textContent = '—';
   }
 
   el('compareObjLink').href = `/traffic-analysis?objectA=${encodeURIComponent(obj.id)}`;
@@ -368,10 +433,22 @@ function updateSelectedLiveTelemetry() {
   const altKm = rKm - EARTH_RADIUS_KM;
   const osc = stateToElements(state);
   const periodSec = orbitalPeriodSeconds(osc.a);
+  const peKm = Number.isFinite(osc.a) && Number.isFinite(osc.e) ? osc.a * (1 - osc.e) - EARTH_RADIUS_KM : NaN;
+  const apKm = Number.isFinite(osc.a) && Number.isFinite(osc.e) ? osc.a * (1 + osc.e) - EARTH_RADIUS_KM : NaN;
+  const meanMotion = selectedObject.meanElements?.meanMotionRevPerDay ?? (Number.isFinite(periodSec) ? 86400 / periodSec : NaN);
+
   el('objAlt').textContent = Number.isFinite(altKm) ? `${altKm.toFixed(1)} km` : '—';
+  el('objApsides').textContent = Number.isFinite(peKm) && Number.isFinite(apKm) ? `${peKm.toFixed(0)} / ${apKm.toFixed(0)} km` : '—';
+  el('objSma').textContent = Number.isFinite(osc.a) ? `${osc.a.toFixed(1)} km` : '—';
   el('objInc').textContent = Number.isFinite(osc.i) ? `${(osc.i * 180 / Math.PI).toFixed(2)}°` : '—';
   el('objPeriod').textContent = Number.isFinite(periodSec) ? `${(periodSec / 60).toFixed(1)} min` : '—';
+  el('objMeanMotion').textContent = Number.isFinite(meanMotion) ? `${meanMotion.toFixed(4)} rev/d` : '—';
   el('objEcc').textContent = Number.isFinite(osc.e) ? osc.e.toFixed(5) : '—';
+  if (selectedObject.epoch) {
+    const age = formatElementAge(selectedObject.epoch, simDate);
+    el('objAge').textContent = age.text;
+    el('objAge').style.color = age.stale ? '#fb923c' : '#eef6fc';
+  }
 }
 
 // Hover & Click callbacks
@@ -443,44 +520,82 @@ function updatePlayButtonUI() {
   }
 }
 playBtn.addEventListener('click', () => {
-  playing = !playing;
+  if (playing) {
+    anchorSimMs = getAuthoritativeSimDate().getTime();
+    anchorPerfMs = performance.now();
+    playing = false;
+    clockMode = 'PAUSED';
+  } else {
+    playing = true;
+    anchorPerfMs = performance.now();
+    if (speed === 1 && Math.abs(Date.now() - anchorSimMs) < 5000) {
+      clockMode = 'REAL-TIME';
+    } else if (speed > 1) {
+      clockMode = 'ACCELERATED';
+    } else {
+      clockMode = 'HISTORICAL';
+    }
+  }
   updatePlayButtonUI();
+  updateClockModeBadge();
 });
+
 el('stepBackBtn').addEventListener('click', () => {
-  simDate = new Date(simDate.getTime() - 5 * 60 * 1000);
-  sceneApi.updatePopulation(simDate, allObjects.length);
-  sceneApi.updateFocusedObject(simDate);
-  updateSelectedLiveTelemetry();
-  el('utcClock').textContent = formatUtcClock(simDate);
+  const base = getAuthoritativeSimDate().getTime();
+  anchorSimMs = base - 5 * 60 * 1000;
+  anchorPerfMs = performance.now();
+  clockMode = playing ? 'HISTORICAL' : 'PAUSED';
+  forcePropagateNow(new Date(anchorSimMs));
 });
+
 el('stepFwdBtn').addEventListener('click', () => {
-  simDate = new Date(simDate.getTime() + 5 * 60 * 1000);
-  sceneApi.updatePopulation(simDate, allObjects.length);
-  sceneApi.updateFocusedObject(simDate);
-  updateSelectedLiveTelemetry();
-  el('utcClock').textContent = formatUtcClock(simDate);
+  const base = getAuthoritativeSimDate().getTime();
+  anchorSimMs = base + 5 * 60 * 1000;
+  anchorPerfMs = performance.now();
+  clockMode = playing ? 'HISTORICAL' : 'PAUSED';
+  forcePropagateNow(new Date(anchorSimMs));
 });
-el('speedSelect').addEventListener('change', (e) => { speed = Number(e.target.value) || 60; });
-el('nowBtn').addEventListener('click', () => {
-  simDate = new Date();
-  sceneApi.updatePopulation(simDate, allObjects.length);
-  sceneApi.updateFocusedObject(simDate);
-  updateSelectedLiveTelemetry();
-  el('utcClock').textContent = formatUtcClock(simDate);
+
+el('speedSelect').addEventListener('change', (e) => {
+  const nextSpeed = Number(e.target.value) || 1;
+  if (nextSpeed === 1) {
+    // Returning to 1x ALWAYS re-synchronises to wall-clock real time and immediately recomputes positions
+    resyncToRealTime();
+    return;
+  }
+  anchorSimMs = getAuthoritativeSimDate().getTime();
+  anchorPerfMs = performance.now();
+  speed = nextSpeed;
+  playing = true;
+  clockMode = 'ACCELERATED';
+  updatePlayButtonUI();
+  forcePropagateNow(new Date(anchorSimMs));
 });
+
+el('tzToggleBtn').addEventListener('click', () => {
+  timeMode = setTimeDisplayMode(timeMode === 'utc' ? 'local' : 'utc');
+  syncTzButtonUI();
+  el('utcClock').textContent = formatClock(simDate);
+  if (selectedObject?.epoch) {
+    el('objEpoch').textContent = formatDisplayDateTime(selectedObject.epoch, { mode: timeMode, includeZone: true, includeSeconds: false });
+  }
+});
+
+el('nowBtn').addEventListener('click', resyncToRealTime);
 
 // Accounting Dialog
 const accDialog = el('accountingDialog');
 el('accountingBtn').addEventListener('click', () => {
   const stats = sceneApi.getPopulationStats();
   const acc = catalogData?.accounting || {};
-  el('accSourceLine').textContent = `Source: ${catalogData?.format || '—'} · Retrieved: ${formatCatalogTimestamp(catalogData?.fetchedAt)} · Catalogue Updated: ${formatCatalogTimestamp(catalogData?.sourceUpdatedAt)}`;
+  const cacheLabel = catalogData?.cacheHit ? 'CACHED' : 'FRESH';
+  el('accSourceLine').textContent = `Source: ${catalogData?.format || '—'} (${cacheLabel}) · Retrieved: ${formatDisplayDateTime(catalogData?.fetchedAt, { mode: timeMode })} · Catalogue Updated: ${formatDisplayDateTime(catalogData?.sourceUpdatedAt, { mode: timeMode })}`;
   const items = [
     ['Raw Returned', acc.rawReturned ?? allObjects.length],
     ['Deduplicated Loaded', allObjects.length],
     ['Duplicates Removed', acc.duplicatesRemoved ?? 0],
-    ['Missing / Invalid', acc.missingOrInvalidElements ?? 0],
-    ['Usable Elements', acc.usableElements ?? allObjects.length],
+    ['Missing ID (excluded)', acc.missingIdCount ?? 0],
+    ['Missing/Invalid Elem', (acc.missingElementsCount ?? 0) + (acc.invalidElementsCount ?? 0)],
     ['TLE / OMM Records', `${acc.tleRecords ?? 0} / ${acc.ommRecords ?? 0}`],
     ['Propagated OK', stats.propagated],
     ['Propagation Failed', stats.failed],
@@ -504,21 +619,17 @@ el('accountingBtn').addEventListener('click', () => {
 });
 el('closeAccountingBtn').addEventListener('click', () => accDialog.close());
 
-// Animation Loop
+// Animation Loop (authoritative wall-clock synced)
 function tick(nowMs) {
-  const dt = Math.min((nowMs - lastFrameMs) / 1000, 0.1);
-  lastFrameMs = nowMs;
-  if (playing) {
-    simDate = new Date(simDate.getTime() + dt * speed * 1000);
-  }
+  simDate = getAuthoritativeSimDate(nowMs);
   if (nowMs - lastPopUpdateMs > 180) {
     lastPopUpdateMs = nowMs;
     sceneApi.updatePopulation(simDate, 5500);
     sceneApi.updateFocusedObject(simDate);
   }
-  if (nowMs - lastClockDrawMs > 400) {
+  if (nowMs - lastClockDrawMs > 350) {
     lastClockDrawMs = nowMs;
-    el('utcClock').textContent = formatUtcClock(simDate);
+    el('utcClock').textContent = formatClock(simDate);
     updateSelectedLiveTelemetry();
   }
   sceneApi.render(simDate);
@@ -536,7 +647,11 @@ mountAiAnalyst(el('aiAnalyst'), {
   ],
   getContext: () => ({
     source: catalogData?.format || 'unknown',
+    dataState: catalogData?.source === 'demo' ? 'synthetic' : (catalogData?.cacheHit ? 'cached' : 'live'),
     fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
+    simulationTimeUtc: simDate.toISOString(),
+    simulationSpeed: speed,
+    clockMode,
     totalLoaded: allObjects.length,
     visibleCount: sceneApi.getPopulationStats().visible,
     enabledCategories: Array.from(enabledCategories),
@@ -548,41 +663,64 @@ mountAiAnalyst(el('aiAnalyst'), {
       status: selectedObject.status,
       regime: selectedObject.regime,
       country: selectedObject.country,
-      epoch: selectedObject.epoch?.toISOString?.() || null
+      epoch: selectedObject.epoch?.toISOString?.() || null,
+      elementAge: selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate).text : null
     } : null
   })
 });
 
-// Boot Catalogue
-(async () => {
-  try {
-    catalogData = await loadFullCatalogue();
-    allObjects = catalogData.objects || [];
-
-    const pill = el('statusPill');
-    pill.classList.remove('loading', 'warn', 'fallback', 'demo');
-    if (catalogData.source === 'keeptrack') {
-      el('statusText').textContent = 'Live';
-    } else if (catalogData.source === 'demo') {
-      pill.classList.add('demo');
-      el('statusText').textContent = 'Demo Mode';
+function updateStatusBadge(data) {
+  const pill = el('statusPill');
+  pill.classList.remove('loading', 'warn', 'fallback', 'demo');
+  if (data.source === 'keeptrack') {
+    if (data.cacheHit) {
+      el('statusText').textContent = `Cached (${data.objects.length.toLocaleString()})`;
+      pill.title = `Cached KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}`;
     } else {
-      pill.classList.add('fallback');
-      el('statusText').textContent = 'Fallback';
+      el('statusText').textContent = `Live (${data.objects.length.toLocaleString()})`;
+      pill.title = `Live KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}`;
     }
+  } else if (data.source === 'demo') {
+    pill.classList.add('demo');
+    el('statusText').textContent = `Synthetic (${data.objects.length})`;
+  } else {
+    pill.classList.add('fallback');
+    el('statusText').textContent = `Fallback (${data.objects.length})`;
+  }
+}
 
-    if (catalogData.warning) {
+async function loadCatalogueAndMount({ refresh = false } = {}) {
+  const refreshBtn = el('refreshBtn');
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = 'Refreshing…';
+  }
+  try {
+    catalogData = await loadFullCatalogue({ refresh });
+    allObjects = catalogData.objects || [];
+    updateStatusBadge(catalogData);
+
+    const warnings = [];
+    if (catalogData.warning) warnings.push(catalogData.warning);
+    if (catalogData.refreshCooldownSeconds) {
+      warnings.push(`Refresh cooldown active (${catalogData.refreshCooldownSeconds}s remaining); showing cached dataset.`);
+    }
+    if (warnings.length) {
       el('feedBanner').hidden = false;
-      el('feedBanner').textContent = catalogData.warning;
+      el('feedBanner').textContent = warnings.join(' ');
+    } else {
+      el('feedBanner').hidden = true;
     }
 
-    el('footerSourceInfo').textContent = `Source: ${catalogData.format} · Updated ${formatCatalogTimestamp(catalogData.sourceUpdatedAt)} · SGP4/SDP4 (TEME / GMST / UTC)`;
+    el('footerSourceInfo').textContent = `Source: ${catalogData.format} · Retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · SGP4/SDP4 (TEME / GMST / UTC internal)`;
 
     renderCategoryToggles();
     sceneApi.setPopulation(allObjects, simDate, { colorFn: getObjectColorHex, visibilityFn: isObjVisible });
     applyFilters();
 
+    const keepSelected = selectedObject && allObjects.find((o) => String(o.id) === String(selectedObject.id));
     const defaultPick =
+      keepSelected ||
       (initialSelectId && allObjects.find((o) => String(o.id) === initialSelectId)) ||
       allObjects.find((o) => isObjVisible(o) && o.constellation === 'Starlink') ||
       allObjects.find((o) => /ISS|ZARYA/i.test(o.name)) ||
@@ -595,7 +733,20 @@ mountAiAnalyst(el('aiAnalyst'), {
     el('feedBanner').hidden = false;
     el('feedBanner').textContent = `Catalogue load failed: ${err?.message || 'Unknown error'}`;
   } finally {
-    el('utcClock').textContent = formatUtcClock(simDate);
-    requestAnimationFrame(tick);
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = 'Refresh';
+    }
   }
+}
+
+el('refreshBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
+
+// Boot Catalogue
+syncTzButtonUI();
+updateClockModeBadge();
+(async () => {
+  await loadCatalogueAndMount({ refresh: false });
+  el('utcClock').textContent = formatClock(simDate);
+  requestAnimationFrame(tick);
 })();

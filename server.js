@@ -56,7 +56,9 @@ app.get('/api/catalogue/summary', async (_req, res) => {
   try {
     const cache = await ensureCatalogue(false);
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
-    res.json(cache.summary);
+    res.setHeader('X-Orbital-Cache', cache.lastCacheHit ? 'HIT' : 'MISS');
+    res.setHeader('X-Orbital-Source', cache.source || 'unknown');
+    res.json({ ...cache.summary, cacheHit: cache.lastCacheHit });
   } catch (error) {
     console.error('Catalogue summary error:', error);
     res.status(502).json({ error: 'Unable to load orbital catalogue summary.' });
@@ -82,6 +84,10 @@ app.get('/api/catalogue', async (req, res) => {
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
     res.setHeader('X-Orbital-Source', cache.source || 'unknown');
+    res.setHeader('X-Orbital-Cache', cache.lastCacheHit ? 'HIT' : 'MISS');
+    if (wantRefresh && !allowForce) {
+      res.setHeader('X-Orbital-Refresh-Cooldown', String(Math.ceil((FORCED_REFRESH_COOLDOWN_MS - (now - lastForcedRefreshMs)) / 1000)));
+    }
 
     if (reqIfNoneMatch && reqIfNoneMatch.replace(/^W\//, '') === etag.replace(/^W\//, '')) {
       res.status(304).end();

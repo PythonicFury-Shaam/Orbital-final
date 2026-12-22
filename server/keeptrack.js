@@ -31,7 +31,8 @@ const cache = {
   socratesFetchedAt: null,
   socratesInFlight: null,
   debrisCount: null,
-  accounting: null
+  accounting: null,
+  lastCacheHit: false
 };
 
 function captureRateLimit(headers) {
@@ -99,6 +100,9 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     rawReturned: Array.isArray(briefRecords) ? briefRecords.length : 0,
     duplicatesRemoved: 0,
     missingOrInvalidElements: 0,
+    missingIdCount: 0,
+    missingElementsCount: 0,
+    invalidElementsCount: 0,
     usableElements: 0,
     tleRecords: 0,
     ommRecords: 0,
@@ -114,6 +118,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
   for (const raw of briefRecords) {
     if (!raw || typeof raw !== 'object') {
       accounting.missingOrInvalidElements += 1;
+      accounting.invalidElementsCount += 1;
       recordExclusion('', '', 'Malformed null/non-object record');
       continue;
     }
@@ -122,7 +127,8 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     const hasOmm = !hasTle && raw.MEAN_MOTION !== undefined && raw.INCLINATION !== undefined && raw.EPOCH;
     if (!id) {
       accounting.missingOrInvalidElements += 1;
-      recordExclusion('', raw.name, 'Missing catalogue identifier');
+      accounting.missingIdCount += 1;
+      recordExclusion('', raw.name, hasTle || hasOmm ? 'Missing catalogue identifier (elements present)' : 'Missing catalogue identifier and orbital elements (likely unnumbered analyst/Vimpel entry)');
       continue;
     }
     if (seen.has(id)) {
@@ -131,6 +137,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     }
     if (!hasTle && !hasOmm) {
       accounting.missingOrInvalidElements += 1;
+      accounting.missingElementsCount += 1;
       recordExclusion(id, raw.name, 'Missing usable TLE and OMM elements');
       continue;
     }
@@ -157,6 +164,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
       epoch = parseTleEpochIso(tle1);
       if (!elements) {
         accounting.missingOrInvalidElements += 1;
+        accounting.invalidElementsCount += 1;
         recordExclusion(id, name, 'Invalid TLE mean elements');
         continue;
       }
@@ -167,6 +175,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
       const incDeg = Number(raw.INCLINATION);
       if (!Number.isFinite(nRevDay) || nRevDay <= 0 || !Number.isFinite(incDeg)) {
         accounting.missingOrInvalidElements += 1;
+        accounting.invalidElementsCount += 1;
         recordExclusion(id, name, 'Invalid OMM mean elements');
         continue;
       }
@@ -498,13 +507,17 @@ async function ensureCatalogue(forceRefresh = false) {
   const ttl = cache.source === 'keeptrack' ? CACHE_TTL_MS : FALLBACK_TTL_MS;
 
   if (!forceRefresh && cache.cataloguePayload && age < ttl) {
+    cache.lastCacheHit = true;
     return cache;
   }
 
   if (cache.inFlight) {
     await cache.inFlight;
+    cache.lastCacheHit = true;
     return cache;
   }
+
+  cache.lastCacheHit = false;
 
   cache.inFlight = (async () => {
     const key = getKeepTrackKey();
@@ -588,13 +601,18 @@ async function ensureSocrates() {
 }
 
 function getStatus() {
+  const ageMs = cache.fetchedAt ? Math.max(0, Date.now() - Date.parse(cache.fetchedAt)) : null;
   return {
     keepTrackConfigured: Boolean(getKeepTrackKey()),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
     source: cache.source || (getKeepTrackKey() ? 'pending-keeptrack' : 'pending-fallback'),
+    cacheHit: cache.lastCacheHit,
+    cacheAgeSeconds: ageMs !== null ? Math.round(ageMs / 1000) : null,
     fetchedAt: cache.fetchedAt,
     sourceUpdatedAt: cache.sourceUpdatedAt,
     totalObjects: cache.summary?.totalObjects ?? null,
+    meanTleAgeHours: cache.summary?.meanTleAgeHours ?? null,
+    staleTleCount: cache.summary?.staleTleCount ?? null,
     reportedDebrisCount: cache.debrisCount,
     accounting: cache.accounting,
     etag: cache.etag,

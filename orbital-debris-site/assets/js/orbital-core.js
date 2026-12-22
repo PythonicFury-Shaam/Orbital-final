@@ -22,6 +22,123 @@ export const REFERENCE_FRAME_INFO = Object.freeze({
   elementType: 'SGP4/SDP4 General-Perturbation Mean Elements (not osculating Keplerian)'
 });
 
+const TIME_MODE_STORAGE_KEY = 'orbital_time_display_mode';
+
+export function getLocalTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function getTimeDisplayMode() {
+  try {
+    const saved = window.localStorage.getItem(TIME_MODE_STORAGE_KEY);
+    if (saved === 'utc' || saved === 'local') return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return 'local';
+}
+
+export function setTimeDisplayMode(mode) {
+  const next = mode === 'utc' ? 'utc' : 'local';
+  try {
+    window.localStorage.setItem(TIME_MODE_STORAGE_KEY, next);
+  } catch {
+    // ignore storage restrictions
+  }
+  return next;
+}
+
+export function formatDisplayDateTime(value, { mode = getTimeDisplayMode(), includeZone = true, includeSeconds = true } = {}) {
+  if (!value) return 'Unknown timestamp';
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Invalid timestamp';
+  const isUtc = mode === 'utc';
+  const tz = isUtc ? 'UTC' : getLocalTimeZone();
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(includeSeconds ? { second: '2-digit' } : {}),
+      hour12: false,
+      ...(includeZone ? { timeZoneName: 'short' } : {})
+    }).formatToParts(date);
+    const get = (t) => parts.find((p) => p.type === t)?.value || '';
+    const timeStr = includeSeconds ? `${get('hour')}:${get('minute')}:${get('second')}` : `${get('hour')}:${get('minute')}`;
+    const zoneStr = includeZone ? ` ${isUtc ? 'UTC' : (get('timeZoneName') || tz)}` : '';
+    return `${get('year')}-${get('month')}-${get('day')} ${timeStr}${zoneStr}`;
+  } catch {
+    return `${date.toISOString().slice(0, includeSeconds ? 19 : 16).replace('T', ' ')} UTC`;
+  }
+}
+
+export function formatDisplayTimeOnly(value, { mode = getTimeDisplayMode() } = {}) {
+  if (!value) return '—';
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  const isUtc = mode === 'utc';
+  const tz = isUtc ? 'UTC' : getLocalTimeZone();
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZoneName: 'short'
+    }).formatToParts(date);
+    const get = (t) => parts.find((p) => p.type === t)?.value || '';
+    return `${get('hour')}:${get('minute')}:${get('second')} ${isUtc ? 'UTC' : (get('timeZoneName') || tz)}`;
+  } catch {
+    return `${date.toISOString().slice(11, 19)} UTC`;
+  }
+}
+
+export function toDateTimeLocalInputValue(date, mode = getTimeDisplayMode()) {
+  const d = date instanceof Date && Number.isFinite(date.getTime()) ? date : new Date();
+  if (mode === 'utc') {
+    return d.toISOString().slice(0, 16);
+  }
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function parseUserDateTimeInput(value, mode = getTimeDisplayMode()) {
+  if (!value || typeof value !== 'string') return new Date();
+  const parsed = mode === 'utc'
+    ? new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : `${value}Z`)
+    : new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed : new Date();
+}
+
+export function formatElementAge(epochValue, refDate = new Date()) {
+  if (!epochValue) return { text: 'Unknown', days: NaN, stale: false };
+  const epoch = epochValue instanceof Date ? epochValue : new Date(epochValue);
+  if (!Number.isFinite(epoch.getTime())) return { text: 'Invalid', days: NaN, stale: false };
+  const diffMs = refDate.getTime() - epoch.getTime();
+  const hours = diffMs / 3600000;
+  const days = diffMs / 86400000;
+  const stale = days > 14;
+  if (Math.abs(hours) < 1) {
+    return { text: `${Math.round(diffMs / 60000)}m ${diffMs >= 0 ? 'old' : 'ahead'}`, days, stale: false };
+  }
+  if (Math.abs(days) < 2) {
+    return { text: `${Math.abs(hours).toFixed(1)}h ${diffMs >= 0 ? 'old' : 'ahead'}`, days, stale: false };
+  }
+  return {
+    text: `${Math.abs(days).toFixed(1)}d ${diffMs >= 0 ? 'old' : 'ahead'}${stale ? ' (stale)' : ''}`,
+    days,
+    stale
+  };
+}
+
 function julianDate(date) {
   return JULIAN_UNIX_EPOCH + date.getTime() / (DAY_SECONDS * 1000);
 }
@@ -379,6 +496,8 @@ export async function loadFullCatalogue({ refresh = false } = {}) {
     const objects = payload.objects.map(expandTuple);
     const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
     const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+    const cacheHeader = (response.headers.get('x-orbital-cache') || '').toUpperCase();
+    const cooldownRaw = Number(response.headers.get('x-orbital-refresh-cooldown') || 0);
     const accounting = payload.accounting || payload.summary?.accounting || {
       rawReturned: objects.length,
       duplicatesRemoved: 0,
@@ -391,11 +510,13 @@ export async function loadFullCatalogue({ refresh = false } = {}) {
     return {
       objects,
       source: payload.source || 'keeptrack',
-      format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Fallback',
+      format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Stations (Limited Fallback)',
       attribution: payload.attribution || 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
       fetchedAt,
       sourceUpdatedAt,
       etag: payload.etag || null,
+      cacheHit: cacheHeader === 'HIT',
+      refreshCooldownSeconds: Number.isFinite(cooldownRaw) && cooldownRaw > 0 ? cooldownRaw : 0,
       summary: payload.summary || null,
       accounting,
       warning: payload.summary?.warning || ''
@@ -709,18 +830,46 @@ export function applyDeltaV(elements, deltaVMps, direction = 'prograde', epoch =
   };
 }
 
-export function closestApproach(objectA, objectB, start, durationSeconds, samples = 240) {
-  const sampleCount = Math.max(2, Math.floor(samples));
-  const sampleSeconds = durationSeconds / sampleCount;
+function estimateMinPeriodSeconds(objectA, objectB) {
+  const periodOf = (obj) => {
+    const n = obj?.meanElements?.meanMotionRevPerDay;
+    if (Number.isFinite(n) && n > 0) return DAY_SECONDS / n;
+    const a = obj?.elements?.a || obj?.meanElements?.semiMajorAxisKm;
+    if (Number.isFinite(a) && a > EARTH_RADIUS_KM) return orbitalPeriodSeconds(a);
+    return 5400; // default LEO ~90 min
+  };
+  return Math.max(4800, Math.min(periodOf(objectA), periodOf(objectB)));
+}
+
+export function closestApproach(objectA, objectB, start, durationSeconds, samples = null) {
+  const startDate = start instanceof Date && Number.isFinite(start.getTime()) ? start : new Date();
+  const duration = Number(durationSeconds);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new Error('Screening duration must be a positive number of seconds.');
+  }
+
+  // Adaptive sampling: target <= 1/120th of the faster orbital period, bounded for responsiveness
+  const minPeriodSec = estimateMinPeriodSeconds(objectA, objectB);
+  const targetStepSec = Math.max(10, Math.min(45, minPeriodSec / 160));
+  const adaptiveCount = Math.ceil(duration / targetStepSec);
+  const maxSamples = 1200;
+  const sampleCount = samples !== null && Number.isFinite(Number(samples))
+    ? Math.max(24, Math.min(maxSamples, Math.floor(Number(samples))))
+    : Math.max(120, Math.min(maxSamples, adaptiveCount));
+  const sampleSeconds = duration / sampleCount;
+
   const series = [];
-  let bestIndex = -1;
+  let propagationFailures = 0;
 
   for (let index = 0; index <= sampleCount; index += 1) {
     const offsetSeconds = index * sampleSeconds;
-    const date = new Date(start.getTime() + offsetSeconds * 1000);
+    const date = new Date(startDate.getTime() + offsetSeconds * 1000);
     const stateA = propagateObject(objectA, date);
     const stateB = propagateObject(objectB, date);
-    if (!stateA || !stateB) continue;
+    if (!stateA || !stateB) {
+      propagationFailures += 1;
+      continue;
+    }
     const separationKm = stateDistanceKm(stateA.position, stateB.position);
     const relativeVelocityKmS = vectorMagnitude({
       x: stateA.velocity.x - stateB.velocity.x,
@@ -728,53 +877,101 @@ export function closestApproach(objectA, objectB, start, durationSeconds, sample
       z: stateA.velocity.z - stateB.velocity.z
     });
     series.push({ date, offsetSeconds, separationKm, relativeVelocityKmS, stateA, stateB });
-    if (bestIndex < 0 || separationKm < series[bestIndex].separationKm) bestIndex = series.length - 1;
   }
-  if (bestIndex < 0) throw new Error('SGP4 could not propagate both objects across the requested interval.');
+  if (!series.length) {
+    throw new Error('SGP4 could not propagate both objects across the requested interval.');
+  }
 
-  const best = series[bestIndex];
-  if (bestIndex > 0 && bestIndex < series.length - 1) {
-    let left = series[bestIndex - 1].offsetSeconds;
-    let right = series[bestIndex + 1].offsetSeconds;
-    const ratio = (Math.sqrt(5) - 1) / 2;
-    let x1 = right - ratio * (right - left);
-    let x2 = left + ratio * (right - left);
-    const separationAt = (seconds) => {
-      const date = new Date(start.getTime() + seconds * 1000);
-      const a = propagateObject(objectA, date);
-      const b = propagateObject(objectB, date);
-      return a && b ? stateDistanceKm(a.position, b.position) : Infinity;
-    };
-    for (let iteration = 0; iteration < 32; iteration += 1) {
-      if (separationAt(x1) < separationAt(x2)) {
-        right = x2;
-        x2 = x1;
-        x1 = right - ratio * (right - left);
-      } else {
-        left = x1;
-        x1 = x2;
-        x2 = left + ratio * (right - left);
+  // Identify ALL local minima across the adaptive grid (not just the single lowest coarse point)
+  const candidateIndices = [];
+  for (let i = 0; i < series.length; i += 1) {
+    const prev = i > 0 ? series[i - 1].separationKm : Infinity;
+    const curr = series[i].separationKm;
+    const next = i < series.length - 1 ? series[i + 1].separationKm : Infinity;
+    if (curr <= prev && curr <= next) candidateIndices.push(i);
+  }
+  if (!candidateIndices.length) candidateIndices.push(0);
+
+  const goldenRatio = (Math.sqrt(5) - 1) / 2;
+  const separationAt = (seconds) => {
+    const date = new Date(startDate.getTime() + seconds * 1000);
+    const a = propagateObject(objectA, date);
+    const b = propagateObject(objectB, date);
+    return a && b ? stateDistanceKm(a.position, b.position) : Infinity;
+  };
+
+  let best = { ...series[candidateIndices[0]] };
+  const refinedCandidates = [];
+
+  // Refine up to 16 sharpest candidate valleys with golden-section search
+  const orderedCandidates = candidateIndices
+    .sort((a, b) => series[a].separationKm - series[b].separationKm)
+    .slice(0, 16);
+
+  for (const idx of orderedCandidates) {
+    let left = idx > 0 ? series[idx - 1].offsetSeconds : series[idx].offsetSeconds;
+    let right = idx < series.length - 1 ? series[idx + 1].offsetSeconds : series[idx].offsetSeconds;
+    let candOffset = series[idx].offsetSeconds;
+    if (right > left) {
+      let x1 = right - goldenRatio * (right - left);
+      let x2 = left + goldenRatio * (right - left);
+      let f1 = separationAt(x1);
+      let f2 = separationAt(x2);
+      for (let iteration = 0; iteration < 32; iteration += 1) {
+        if (f1 < f2) {
+          right = x2;
+          x2 = x1;
+          f2 = f1;
+          x1 = right - goldenRatio * (right - left);
+          f1 = separationAt(x1);
+        } else {
+          left = x1;
+          x1 = x2;
+          f1 = f2;
+          x2 = left + goldenRatio * (right - left);
+          f2 = separationAt(x2);
+        }
       }
+      candOffset = (left + right) / 2;
     }
-    const offsetSeconds = (left + right) / 2;
-    const date = new Date(start.getTime() + offsetSeconds * 1000);
+    const date = new Date(startDate.getTime() + candOffset * 1000);
     const stateA = propagateObject(objectA, date);
     const stateB = propagateObject(objectB, date);
-    if (stateA && stateB) {
-      best.date = date;
-      best.offsetSeconds = offsetSeconds;
-      best.separationKm = stateDistanceKm(stateA.position, stateB.position);
-      best.relativeVelocityKmS = vectorMagnitude({
+    if (!stateA || !stateB) continue;
+    const candidate = {
+      date,
+      offsetSeconds: candOffset,
+      separationKm: stateDistanceKm(stateA.position, stateB.position),
+      relativeVelocityKmS: vectorMagnitude({
         x: stateA.velocity.x - stateB.velocity.x,
         y: stateA.velocity.y - stateB.velocity.y,
         z: stateA.velocity.z - stateB.velocity.z
-      });
-      best.stateA = stateA;
-      best.stateB = stateB;
+      }),
+      stateA,
+      stateB
+    };
+    refinedCandidates.push(candidate);
+    if (candidate.separationKm < best.separationKm) {
+      best = candidate;
     }
   }
 
-  return { series, closest: best };
+  return {
+    series,
+    closest: best,
+    searchMeta: {
+      durationSeconds: duration,
+      sampleCount,
+      searchResolutionSeconds: sampleSeconds,
+      candidatesFound: candidateIndices.length,
+      candidatesRefined: refinedCandidates.length,
+      propagationFailures,
+      minPeriodSeconds: minPeriodSec,
+      model: objectA.kind === 'kepler' || objectB.kind === 'kepler'
+        ? 'Mixed / Two-Body Keplerian (Synthetic)'
+        : 'SGP4/SDP4 General-Perturbation Geometric Screening (no covariance)'
+    }
+  };
 }
 
 export function formatKm(value) {

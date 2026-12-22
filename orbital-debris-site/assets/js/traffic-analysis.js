@@ -3,7 +3,13 @@ import {
   loadSocrates,
   closestApproach,
   propagateObject,
-  formatCatalogTimestamp
+  getLocalTimeZone,
+  getTimeDisplayMode,
+  setTimeDisplayMode,
+  formatDisplayDateTime,
+  formatDisplayTimeOnly,
+  toDateTimeLocalInputValue,
+  parseUserDateTimeInput
 } from './orbital-core.js';
 import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
@@ -74,14 +80,29 @@ function updatePairMarkers(date) {
 })();
 
 // State
+let timeMode = getTimeDisplayMode();
 let catalogData = null;
 let allObjects = [];
 let socratesEvents = [];
+let lastCaResult = null;
+let lastCaPair = null;
 let altMode = 'leo';
 let lastAltBins = [];
 let lastIncBins = [];
 let lastCountryBins = [];
 let lastSepSeries = [];
+
+function syncTaTimeUI() {
+  const btn = el('taTzToggleBtn');
+  if (btn) {
+    btn.textContent = timeMode === 'utc' ? 'Local' : 'UTC';
+    btn.title = timeMode === 'utc' ? `Switch to local time (${getLocalTimeZone()})` : 'Switch display to UTC';
+  }
+  const lbl = el('caStartLabel');
+  if (lbl) {
+    lbl.textContent = timeMode === 'utc' ? 'Start (UTC)' : `Start (${getLocalTimeZone()})`;
+  }
+}
 
 // Canvas DPI helper
 function prepCanvas(canvas) {
@@ -433,7 +454,7 @@ el('sepChart').addEventListener('pointermove', (e) => {
   const st = document.createElement('strong');
   st.textContent = `${s.separationKm.toFixed(2)} km separation`;
   const sp = document.createElement('span');
-  sp.textContent = `${s.date.toISOString().slice(11, 19)} UTC · ${s.relativeVelocityKmS.toFixed(2)} km/s`;
+  sp.textContent = `${formatDisplayTimeOnly(s.date, { mode: timeMode })} · ${s.relativeVelocityKmS.toFixed(2)} km/s`;
   tip.append(st, sp);
   tip.hidden = false;
   tip.style.left = `${Math.min(Math.max(x + 12, 8), rect.width - 190)}px`;
@@ -448,7 +469,7 @@ el('sepScrub').addEventListener('input', (e) => {
   if (!lastSepSeries.length) return;
   const idx = Math.min(lastSepSeries.length - 1, Math.round((Number(e.target.value) / 100) * (lastSepSeries.length - 1)));
   const s = lastSepSeries[idx];
-  el('sepScrubVal').textContent = `${s.date.toISOString().slice(11, 19)} UTC · ${s.separationKm.toFixed(2)} km`;
+  el('sepScrubVal').textContent = `${formatDisplayTimeOnly(s.date, { mode: timeMode })} · ${s.separationKm.toFixed(2)} km`;
   updatePairMarkers(s.date);
   drawSepChart(idx);
 });
@@ -493,24 +514,28 @@ function runClosestApproach() {
     return;
   }
   const startRaw = el('caStart').value;
-  const start = startRaw ? new Date(`${startRaw}Z`) : new Date();
+  const start = startRaw ? parseUserDateTimeInput(startRaw, timeMode) : new Date();
   const hours = Number(el('caHours').value) || 6;
 
   try {
-    const result = closestApproach(objA, objB, start, hours * 3600, 180);
+    // Adaptive sampling (null -> auto step from faster orbital period) + multi-minima refinement
+    const result = closestApproach(objA, objB, start, hours * 3600, null);
+    lastCaResult = result;
+    lastCaPair = { objA, objB };
+    const meta = result.searchMeta || {};
     el('caNameA').textContent = objA.name;
     el('caNameB').textContent = objB.name;
     el('caMinDist').textContent = `${result.closest.separationKm.toFixed(2)} km`;
     el('caRelSpeed').textContent = `${result.closest.relativeVelocityKmS.toFixed(3)} km/s`;
-    el('caTca').textContent = result.closest.date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
-    el('caEpochs').textContent = `A: ${objA.epoch ? objA.epoch.toISOString().slice(0, 10) : '—'} · B: ${objB.epoch ? objB.epoch.toISOString().slice(0, 10) : '—'}`;
-    el('caStatusMsg').textContent = `Refined via golden-section search over ${hours}h window. Geometric screening only — not covariance Pc.`;
+    el('caTca').textContent = formatDisplayDateTime(result.closest.date, { mode: timeMode });
+    el('caEpochs').textContent = `A: ${objA.epoch ? formatDisplayDateTime(objA.epoch, { mode: timeMode, includeSeconds: false }) : '—'} · B: ${objB.epoch ? formatDisplayDateTime(objB.epoch, { mode: timeMode, includeSeconds: false }) : '—'}`;
+    el('caStatusMsg').textContent = `Adaptive grid: ${meta.sampleCount ?? '—'} samples (~${Number(meta.searchResolutionSeconds || 0).toFixed(0)}s step), ${meta.candidatesRefined ?? 1}/${meta.candidatesFound ?? 1} local minima refined${meta.propagationFailures ? `, ${meta.propagationFailures} skipped` : ''}. Geometric screening only — not covariance Pc.`;
     el('caOpenVisLink').href = `/visualiser?select=${encodeURIComponent(objA.id)}`;
 
     lastSepSeries = result.series;
     el('sepCard').hidden = false;
-    el('sepReadout').textContent = `Min ${result.closest.separationKm.toFixed(2)} km at ${result.closest.date.toISOString().slice(11, 19)} UTC`;
-    el('sepScrubVal').textContent = `${result.series[0].date.toISOString().slice(11, 19)} UTC`;
+    el('sepReadout').textContent = `Min ${result.closest.separationKm.toFixed(2)} km at ${formatDisplayTimeOnly(result.closest.date, { mode: timeMode })}`;
+    el('sepScrubVal').textContent = formatDisplayTimeOnly(result.series[0].date, { mode: timeMode });
     drawSepChart();
     renderPairScene(objA, objB, result);
   } catch (err) {
@@ -552,7 +577,7 @@ function renderSocrates(payload) {
     const tca = document.createElement('div');
     tca.className = 'ta-soc-tca';
     const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
-    tca.textContent = `▲ TCA: ${tcaRaw ? String(tcaRaw).slice(0, 16).replace('T', ' ') + ' UTC' : '—'}`;
+    tca.textContent = `▲ TCA: ${tcaRaw ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : '—'}`;
     const objs = document.createElement('div');
     objs.className = 'ta-soc-objs';
     const n1 = ev.SAT1_NAME || ev.OBJECT_NAME_1 || ev.name1 || ev.SAT1 || 'Obj 1';
@@ -587,7 +612,7 @@ function renderSocrates(payload) {
     const age2 = Number(ev.SAT2_AGE_OF_TLE);
     const ageTag = Number.isFinite(age1) && Number.isFinite(age2) ? ` (TLE ${age1.toFixed(1)}d / ${age2.toFixed(1)}d)` : '';
     [
-      tcaRaw ? `${String(tcaRaw).slice(0, 16).replace('T', ' ')}` : '—',
+      tcaRaw ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : '—',
       `${n1} (${id1 || '?'})`,
       `${n2} (${id2 || '?'})`,
       Number.isFinite(Number(ev.MIN_RNG ?? ev.minRange)) ? `${Number(ev.MIN_RNG ?? ev.minRange).toFixed(2)} km` : '—',
@@ -633,12 +658,35 @@ mountAiAnalyst(el('aiAnalyst'), {
   ],
   getContext: () => ({
     source: catalogData?.format || 'unknown',
+    dataState: catalogData?.source === 'demo' ? 'synthetic' : (catalogData?.cacheHit ? 'cached' : 'live'),
+    fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
     totalObjects: allObjects.length,
     starlinkCount: allObjects.filter((o) => o.constellation === 'Starlink').length,
     debrisCount: allObjects.filter((o) => o.objectType === 'DEBRIS').length,
     rocketBodyCount: allObjects.filter((o) => o.objectType === 'ROCKET BODY').length,
-    socratesCount: socratesEvents.length
+    socratesCount: socratesEvents.length,
+    activePairScreening: lastCaResult && lastCaPair ? {
+      objectA: { id: lastCaPair.objA.id, name: lastCaPair.objA.name, epoch: lastCaPair.objA.epoch?.toISOString?.() || null },
+      objectB: { id: lastCaPair.objB.id, name: lastCaPair.objB.name, epoch: lastCaPair.objB.epoch?.toISOString?.() || null },
+      minSeparationKm: Number(lastCaResult.closest.separationKm.toFixed(3)),
+      relativeVelocityKmS: Number(lastCaResult.closest.relativeVelocityKmS.toFixed(3)),
+      tcaUtc: lastCaResult.closest.date.toISOString(),
+      searchMeta: lastCaResult.searchMeta
+    } : null
   })
+});
+
+el('taTzToggleBtn')?.addEventListener('click', () => {
+  const prevDate = el('caStart').value ? parseUserDateTimeInput(el('caStart').value, timeMode) : new Date();
+  timeMode = setTimeDisplayMode(timeMode === 'utc' ? 'local' : 'utc');
+  syncTaTimeUI();
+  el('caStart').value = toDateTimeLocalInputValue(prevDate, timeMode);
+  if (catalogData) {
+    const stale = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > 14 * 86400000).length;
+    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Stale (>14d): ${stale.toLocaleString()}`;
+  }
+  if (socratesEvents.length) renderSocrates({ events: socratesEvents });
+  if (lastCaResult) runClosestApproach();
 });
 
 // Resize listener
@@ -649,8 +697,9 @@ window.addEventListener('resize', () => {
   if (lastSepSeries.length) drawSepChart();
 });
 
-// Init datetime default
-el('caStart').value = new Date().toISOString().slice(0, 16);
+// Init datetime default in current display mode (defaults to browser local time)
+syncTaTimeUI();
+el('caStart').value = toDateTimeLocalInputValue(new Date(), timeMode);
 
 // Load catalogue + SOCRATES
 (async () => {
@@ -662,13 +711,15 @@ el('caStart').value = new Date().toISOString().slice(0, 16);
     const pill = el('statusPill');
     pill.classList.remove('loading', 'warn', 'fallback', 'demo');
     if (catalogData.source === 'keeptrack') {
-      el('statusText').textContent = 'Live';
+      el('statusText').textContent = catalogData.cacheHit
+        ? `Cached (${allObjects.length.toLocaleString()})`
+        : `Live (${allObjects.length.toLocaleString()})`;
     } else if (catalogData.source === 'demo') {
       pill.classList.add('demo');
-      el('statusText').textContent = 'Demo Mode';
+      el('statusText').textContent = `Synthetic (${allObjects.length})`;
     } else {
       pill.classList.add('fallback');
-      el('statusText').textContent = 'Fallback';
+      el('statusText').textContent = `Fallback (${allObjects.length})`;
     }
     if (catalogData.warning) {
       el('feedWarning').hidden = false;
@@ -682,7 +733,7 @@ el('caStart').value = new Date().toISOString().slice(0, 16);
     el('kpiTotal').textContent = allObjects.length.toLocaleString();
     el('kpiActive').textContent = active.toLocaleString();
     el('kpiDebrisPct').textContent = allObjects.length ? `${((debRb / allObjects.length) * 100).toFixed(1)}%` : '0%';
-    el('kpiFreshness').textContent = `${catalogData.format} · ${formatCatalogTimestamp(catalogData.sourceUpdatedAt)} · Stale (>14d): ${stale.toLocaleString()}`;
+    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Stale (>14d): ${stale.toLocaleString()}`;
 
     lastAltBins = buildAltitudeBins(altMode);
     lastIncBins = buildInclinationBins();

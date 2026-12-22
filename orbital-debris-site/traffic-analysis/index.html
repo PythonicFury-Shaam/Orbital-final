@@ -44,6 +44,7 @@
     </nav>
 
     <div class="cr-status-wrap">
+      <button type="button" class="cr-btn cr-btn-sm" id="taTzToggleBtn" title="Toggle Local Time / UTC">UTC</button>
       <a class="cr-home-link" href="/">Home</a>
       <div class="cr-status-pill loading" id="statusPill" role="status" aria-live="polite">
         <span class="cr-status-dot"></span>
@@ -155,7 +156,7 @@
             <div class="ta-ca-stats">
               <div>Min Distance: <strong id="caMinDist">—</strong></div>
               <div>Relative Speed: <strong id="caRelSpeed">—</strong></div>
-              <div>TCA (UTC): <strong id="caTca">—</strong></div>
+              <div>TCA: <strong id="caTca">—</strong></div>
               <div>Epochs: <strong id="caEpochs" style="font-size:11px;color:#9cb7cf">—</strong></div>
             </div>
             <p class="field-note" id="caStatusMsg" style="margin-top:6px"></p>
@@ -177,7 +178,7 @@
             <select id="selectB" class="cr-select" aria-label="Select Object B"></select>
           </div>
           <div>
-            <label for="caStart">Start (UTC)</label>
+            <label for="caStart" id="caStartLabel">Start (Local Time)</label>
             <input type="datetime-local" id="caStart" class="cr-input" />
           </div>
           <div>

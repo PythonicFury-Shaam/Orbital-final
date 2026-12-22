@@ -70,7 +70,10 @@
         <div class="cr-card vis-panel">
           <div class="vis-panel-head">
             <h2>Categories</h2>
-            <button type="button" class="cr-btn cr-btn-sm" id="accountingBtn" aria-haspopup="dialog">Accounting</button>
+            <div style="display:flex;gap:5px">
+              <button type="button" class="cr-btn cr-btn-sm" id="refreshBtn" title="Refresh orbital catalogue">Refresh</button>
+              <button type="button" class="cr-btn cr-btn-sm" id="accountingBtn" aria-haspopup="dialog">Accounting</button>
+            </div>
           </div>
           <div id="categoryToggles"></div>
           <div class="vis-mini-stats">
@@ -127,20 +130,24 @@
           </div>
           <div class="vis-obj-preview" id="objPreview">
             <div id="objSvgWrap" aria-hidden="true"></div>
-            <span class="vis-obj-preview-tag">Representative silhouette · not to scale</span>
+            <span class="vis-obj-preview-tag">Representative silhouette · markers enlarged for visibility</span>
           </div>
           <dl class="vis-obj-dl">
             <div><dt>Name</dt><dd id="objName">Select an object</dd></div>
-            <div><dt>NORAD ID</dt><dd id="objId">—</dd></div>
+            <div><dt>Catalogue ID</dt><dd id="objId">—</dd></div>
             <div><dt>Type</dt><dd id="objType">—</dd></div>
             <div><dt>Constellation</dt><dd id="objConst">—</dd></div>
             <div><dt>Status</dt><dd id="objStatus">—</dd></div>
             <div><dt>Country</dt><dd id="objCountry">—</dd></div>
             <div><dt>Altitude</dt><dd id="objAlt">—</dd></div>
+            <div><dt>Perigee / Apogee</dt><dd id="objApsides">—</dd></div>
+            <div><dt>Semi-Major Axis</dt><dd id="objSma">—</dd></div>
             <div><dt>Inclination</dt><dd id="objInc">—</dd></div>
-            <div><dt>Period</dt><dd id="objPeriod">—</dd></div>
             <div><dt>Eccentricity</dt><dd id="objEcc">—</dd></div>
-            <div><dt>Epoch (UTC)</dt><dd id="objEpoch">—</dd></div>
+            <div><dt>Mean Motion</dt><dd id="objMeanMotion">—</dd></div>
+            <div><dt>Period</dt><dd id="objPeriod">—</dd></div>
+            <div><dt>Element Epoch</dt><dd id="objEpoch">—</dd></div>
+            <div><dt>Element Age</dt><dd id="objAge">—</dd></div>
             <div><dt>Source</dt><dd id="objSource">—</dd></div>
           </dl>
           <div class="vis-obj-actions">
@@ -165,14 +172,16 @@
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.5 3.5v9L13 8 7.5 3.5zM2 3.5v9L7.5 8 2 3.5z"/></svg>
         </button>
         <select id="speedSelect" class="vis-rate-select" aria-label="Simulation speed multiplier">
-          <option value="1">1×</option>
+          <option value="1" selected>1×</option>
           <option value="10">10×</option>
-          <option value="60" selected>60×</option>
+          <option value="60">60×</option>
           <option value="300">300×</option>
           <option value="1800">1800×</option>
         </select>
-        <div class="vis-utc-pill" aria-live="off"><span>UTC:</span><strong id="utcClock">—</strong></div>
-        <button type="button" class="cr-btn cr-btn-sm" id="nowBtn">Now</button>
+        <span class="cr-card-sub" id="clockModeBadge" style="color:#34d399;font-weight:600;white-space:nowrap">REAL-TIME</span>
+        <div class="vis-utc-pill" aria-live="off"><span id="clockZoneLabel">LOCAL:</span><strong id="utcClock">—</strong></div>
+        <button type="button" class="cr-btn cr-btn-sm" id="tzToggleBtn" title="Toggle Local Time / UTC">UTC</button>
+        <button type="button" class="cr-btn cr-btn-sm" id="nowBtn" title="Resynchronise to current real time">Now</button>
       </div>
 
       <!-- Bottom-Right Live XYZ Axes Gizmo -->

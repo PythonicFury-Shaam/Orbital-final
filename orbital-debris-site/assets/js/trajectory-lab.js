@@ -4,10 +4,19 @@ import {
   DEG,
   propagateKepler,
   orbitalPeriodSeconds,
+  stateToElements,
   applyDeltaV
 } from './orbital-core.js';
 import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
+
+function stateFromRV(position, velocity) {
+  try {
+    return stateToElements({ position, velocity });
+  } catch {
+    return null;
+  }
+}
 
 const el = (id) => document.getElementById(id);
 
@@ -230,21 +239,51 @@ el('runFragBtn').addEventListener('click', () => {
   clearFragments();
   const count = Number(el('fragCount').value) || 32;
   const spread = Number(el('fragSpread').value) || 140;
-  const dirs = ['prograde', 'retrograde', 'normal', 'antinormal', 'radial-out', 'radial-in'];
+  const baseState = propagateKepler(baseElements, baseEpoch, baseEpoch);
+  if (!baseState) return;
+  const r = baseState.position;
+  const v = baseState.velocity;
   const geom = new THREE.SphereGeometry(0.022, 8, 6);
   const mat = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
+
+  // Deterministic seeded PRNG (Mulberry32) for reproducible isotropic unit-sphere directions
+  let seed = 0x5f3759df ^ (count * 2654435761) ^ Math.round(spread);
+  const rand = () => {
+    seed += 0x6d2b79f5;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
   for (let i = 0; i < count; i += 1) {
-    const dir = dirs[i % dirs.length];
-    const mag = spread * (0.2 + ((i * 7919) % 100) / 100);
-    const res = applyDeltaV(baseElements, mag, dir, baseEpoch);
-    if (res.hyperbolic) continue;
+    // Fibonacci-jittered uniform sphere sampling over 4*pi steradians
+    const z = 1 - 2 * ((i + 0.5) / count);
+    const phi = i * 2.399963229728653 + (rand() - 0.5) * 0.25;
+    const rho = Math.sqrt(Math.max(0, 1 - z * z));
+    const ux = rho * Math.cos(phi);
+    const uy = rho * Math.sin(phi);
+    const uz = z;
+    // Uniform radial speed magnitude inside [0.15, 1.0] * spread
+    const dvKmS = (spread * (0.15 + 0.85 * Math.cbrt(rand()))) / 1000;
+    const newVel = {
+      x: v.x + ux * dvKmS,
+      y: v.y + uy * dvKmS,
+      z: v.z + uz * dvKmS
+    };
+    const energy = (newVel.x ** 2 + newVel.y ** 2 + newVel.z ** 2) / 2 - 398600.4418 / Math.hypot(r.x, r.y, r.z);
+    if (!Number.isFinite(energy) || energy >= 0) continue;
+    const newElements = stateFromRV(r, newVel);
+    if (!newElements || !Number.isFinite(newElements.a) || newElements.e >= 1 || newElements.a * (1 - newElements.e) <= EARTH_RADIUS_KM) {
+      continue;
+    }
     const mesh = new THREE.Mesh(geom, mat);
     fragGroup.add(mesh);
-    if (i < 12) {
-      const pts = sampleOrbitPoints(res.newElements, 84);
+    if (i < 16) {
+      const pts = sampleOrbitPoints(newElements, 84);
       if (pts.length >= 2) labScene.addOrbitLine(pts, 0xfb7185, 0.24, fragGroup, true);
     }
-    fragments.push({ elements: res.newElements, mesh });
+    fragments.push({ elements: newElements, mesh });
   }
   updateMarkers(simMinutes);
 });
@@ -361,13 +400,18 @@ mountAiAnalyst(el('aiAnalyst'), {
   ],
   getContext: () => ({
     syntheticModel: true,
+    modelAssumptions: 'Idealised two-body Keplerian (omits J2, atmospheric drag, SRP, third-body perturbations)',
     deltaVMps: lastAppliedDv,
     direction: lastAppliedDir,
-    baseAltitudeKm: baseElements.a - EARTH_RADIUS_KM,
-    modAltitudeKm: modElements.a - EARTH_RADIUS_KM,
-    modEccentricity: modElements.e,
-    modInclinationDeg: modElements.i / DEG,
-    fragmentCount: fragments.length
+    baseAltitudeKm: Number((baseElements.a - EARTH_RADIUS_KM).toFixed(1)),
+    modSemiMajorAxisKm: Number(modElements.a.toFixed(1)),
+    modPerigeeAltKm: Number((modElements.a * (1 - modElements.e) - EARTH_RADIUS_KM).toFixed(1)),
+    modApogeeAltKm: Number((modElements.a * (1 + modElements.e) - EARTH_RADIUS_KM).toFixed(1)),
+    modPeriodMin: Number((orbitalPeriodSeconds(modElements.a) / 60).toFixed(2)),
+    modEccentricity: Number(modElements.e.toFixed(5)),
+    modInclinationDeg: Number((modElements.i / DEG).toFixed(2)),
+    fragmentCount: fragments.length,
+    fragmentModel: 'Deterministic Fibonacci-jittered isotropic unit-sphere velocity directions (educational only)'
   })
 });
 
