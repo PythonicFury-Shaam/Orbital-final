@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "outputDirectory": "orbital-debris-site",
   "functions": {
     "api/index.js": {
       "memory": 1024,
@@ -8,13 +9,14 @@
     }
   },
   "routes": [
-    { "src": "^/api/(.*)$", "dest": "/api/index.js" },
-    { "src": "^/(package\\.json|package-lock\\.json|bun\\.lock|readme\\.md|metadata\\.json|deployment\\.md|server\\.js|vercel\\.json)$", "status": 404 },
-    { "src": "^/server/.*$", "status": 404 },
+    { "src": "^/api(?:/.*)?$", "dest": "/api/index.js" },
+    { "src": "^/(?:package\\.json|package-lock\\.json|bun\\.lock|README\\.md|readme\\.md|metadata\\.json|DEPLOYMENT\\.md|deployment\\.md|server\\.js|vercel\\.json|\\.gitignore)$", "status": 404 },
+    { "src": "^/server(?:/.*)?$", "status": 404 },
     { "src": "^/\\.env.*$", "status": 404 },
-    { "src": "^/visualiser/?$", "dest": "/orbital-debris-site/visualiser/index.html" },
-    { "src": "^/traffic-analysis/?$", "dest": "/orbital-debris-site/traffic-analysis/index.html" },
-    { "src": "^/trajectory-lab/?$", "dest": "/orbital-debris-site/trajectory-lab/index.html" },
-    { "src": "^/(.*)$", "dest": "/orbital-debris-site/$1" }
+    { "src": "^/$", "dest": "/index.html" },
+    { "src": "^/visualiser/?$", "dest": "/visualiser/index.html" },
+    { "src": "^/traffic-analysis/?$", "dest": "/traffic-analysis/index.html" },
+    { "src": "^/trajectory-lab/?$", "dest": "/trajectory-lab/index.html" },
+    { "handle": "filesystem" }
   ]
 }

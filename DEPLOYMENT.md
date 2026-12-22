@@ -4,14 +4,17 @@ The previous production 404s on `/api/catalogue`, `/api/catalogue/summary`, `/ap
 
 ## Option 1 — Recommended: Deploy from Repository Root on Vercel (Single Origin)
 
-1. In **Vercel → Project Settings → General → Root Directory**, clear `orbital-debris-site` so it uses the **repository root** (`.`).
-2. Keep Framework Preset as **Other** (the root `vercel.json` routes `/api/*` to `api/index.js` which wraps `server.js` directly with zero duplicated logic, and serves `orbital-debris-site/` for all frontend routes and assets).
+1. In **Vercel → Project Settings → General → Root Directory**, keep the **repository root** (`.`).
+2. Keep Framework Preset as **Other** and leave **Output Directory** blank/default (so `vercel.json` sets `"outputDirectory": "orbital-debris-site"` cleanly). `vercel.json` routes `/api/*` to `/api/index.js` (wrapping `server.js` directly with zero duplicated logic) before serving static files from `orbital-debris-site/`.
+   - **Important**: Do **not** leave a manual `Output Directory` override in the Vercel dashboard (for example `public` or `.`), otherwise Vercel may ignore `outputDirectory: "orbital-debris-site"` and return `404 NOT_FOUND` for `/` and `/visualiser/`.
 3. In **Vercel → Project Settings → Environment Variables**, add:
    - `KEEPTRACK_API_KEY` — your KeepTrack API V4 key (server-side only; never commit to Git or prefix with `VITE_`).
    - `GEMINI_API_KEY` — your Gemini API key for the AI Orbital Analyst (server-side only).
 4. Redeploy from `main`.
 
 > **Payload size note**: Raw `/api/catalogue` JSON is ~11.5 MB, which exceeds Vercel's 4.5 MB serverless response limit if uncompressed. `server/keeptrack.js` pre-gzips the cached payload once per refresh (~2.55 MB) and `server.js` streams it with `Content-Encoding: gzip` when `Accept-Encoding: gzip` is present (all modern browsers).
+>
+> **Health endpoint note**: `/api/health` is non-blocking and reports cached status without triggering an upstream fetch. On a cold serverless instance, it reports `source: "pending-keeptrack"` and `totalObjects: null` until the first request hits `/api/catalogue` or `/api/catalogue/summary`, after which it reports `source: "keeptrack"` and `totalObjects: 35951`.
 
 ## Option 2 — Separate Node.js Backend Host + Vercel Static Frontend
 
