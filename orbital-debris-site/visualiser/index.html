@@ -65,12 +65,21 @@
           <span class="cr-status-dot"></span>
           <span id="loadingChipText">Loading orbital catalogue…</span>
         </div>
+        <div class="vis-perf-chip" id="perfChip" hidden role="status">
+          <span id="perfChipText">High frame time detected</span>
+          <button type="button" class="cr-btn cr-btn-sm" id="perfReduceBtn">Lower density</button>
+          <button type="button" class="vis-chip-dismiss" id="perfDismissBtn" aria-label="Dismiss performance notice">×</button>
+        </div>
       </div>
 
       <div class="vis-banner-note" id="feedBanner" hidden role="status"></div>
 
-      <!-- Floating Left Rail: Categories & View Options -->
-      <aside class="vis-left-rail" aria-label="Filters and view options">
+      <!-- Rail Collapse/Expand Buttons (Desktop/Laptop) -->
+      <button type="button" class="vis-rail-toggle vis-rail-toggle-left" id="toggleLeftRailBtn" aria-expanded="true" aria-controls="leftRail" title="Collapse or expand filters panel">‹ <span>Filters</span></button>
+      <button type="button" class="vis-rail-toggle vis-rail-toggle-right" id="toggleRightRailBtn" aria-expanded="true" aria-controls="rightRail" title="Collapse or expand object info panel"><span>Info</span> ›</button>
+
+      <!-- Floating Left Rail: Categories, Filters, Markers & Orbits, Search -->
+      <aside class="vis-left-rail" id="leftRail" aria-label="Filters and view options">
         <div class="cr-card vis-panel">
           <div class="vis-panel-head">
             <h2>Categories</h2>
@@ -79,38 +88,132 @@
               <button type="button" class="cr-btn cr-btn-sm" id="accountingBtn" aria-haspopup="dialog">Accounting</button>
             </div>
           </div>
+          <div class="vis-quick-row">
+            <button type="button" class="cr-btn cr-btn-sm" id="catsAllBtn" title="Enable all categories">All</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="catsNoneBtn" title="Hide all categories">None</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="resetFiltersBtn" title="Reset all category and attribute filters">Reset</button>
+          </div>
           <div id="categoryToggles"></div>
+          <p class="vis-micro-note">Mutually exclusive groups · totals sum to parsed catalogue.</p>
           <div class="vis-mini-stats">
             <span id="visibleCountLabel">Visible: —</span>
             <span id="loadedCountLabel">Loaded: —</span>
           </div>
+          <div class="vis-mini-stats vis-mini-stats-sub" id="densityNote" hidden>
+            <span id="densityShownLabel">Displayed: —</span>
+            <span>Display thinning only</span>
+          </div>
           <details class="vis-transparency" id="transparencyPanel">
             <summary>Catalogue pipeline details</summary>
             <dl class="vis-transparency-dl">
+              <div><dt>Status</dt><dd id="tpStatusLabel">—</dd></div>
+              <div><dt>Active source</dt><dd id="tpSource">—</dd></div>
+              <div><dt>Cache status</dt><dd id="tpCache">—</dd></div>
+              <div><dt>Retrieved</dt><dd id="tpFetched">—</dd></div>
               <div><dt>Raw received</dt><dd id="tpRaw">—</dd></div>
               <div><dt>Parsed / loaded</dt><dd id="tpParsed">—</dd></div>
               <div><dt>Valid elements</dt><dd id="tpValid">—</dd></div>
               <div><dt>Propagated OK</dt><dd id="tpPropOk">—</dd></div>
               <div><dt>Prop. failed</dt><dd id="tpPropFail">—</dd></div>
-              <div><dt>Rendered</dt><dd id="tpRendered">—</dd></div>
-              <div><dt>Filtered out</dt><dd id="tpFiltered">—</dd></div>
               <div><dt>Excluded (ID/el.)</dt><dd id="tpExcluded">—</dd></div>
-              <div><dt>Source</dt><dd id="tpSource">—</dd></div>
-              <div><dt>Cache</dt><dd id="tpCache">—</dd></div>
-              <div><dt>Retrieved</dt><dd id="tpFetched">—</dd></div>
-              <div><dt>Median age</dt><dd id="tpFreshness">—</dd></div>
+              <div><dt>Match filters</dt><dd id="tpFilteredIn">—</dd></div>
+              <div><dt>Filtered out</dt><dd id="tpFiltered">—</dd></div>
+              <div><dt>Displayed pts</dt><dd id="tpRendered">—</dd></div>
+              <div><dt>Median el. age</dt><dd id="tpFreshness">—</dd></div>
+              <div><dt>Stale (&gt;14d)</dt><dd id="tpStaleCount">—</dd></div>
             </dl>
           </details>
         </div>
 
         <div class="cr-card vis-panel">
+          <details class="vis-details-panel" id="advFilterDetails">
+            <summary class="vis-details-summary">
+              <span>Orbital Filters</span>
+              <span class="cr-card-sub" id="activeFilterBadge">0 active</span>
+            </summary>
+            <div class="vis-filter-grid">
+              <label class="vis-field">
+                <span>Object Type</span>
+                <select id="filterType" class="cr-select vis-select-sm" aria-label="Filter by object type">
+                  <option value="">All types</option>
+                </select>
+              </label>
+              <label class="vis-field">
+                <span>Orbital Regime</span>
+                <select id="filterRegime" class="cr-select vis-select-sm" aria-label="Filter by orbital regime">
+                  <option value="">All regimes</option>
+                </select>
+              </label>
+              <label class="vis-field">
+                <span>Object Status</span>
+                <select id="filterStatus" class="cr-select vis-select-sm" aria-label="Filter by object status">
+                  <option value="">All statuses</option>
+                </select>
+              </label>
+              <div class="vis-field">
+                <span>Mean Altitude (km)</span>
+                <div class="vis-range-pair">
+                  <input type="number" id="filterAltMin" class="cr-input vis-input-sm" placeholder="Min" min="0" step="50" aria-label="Minimum mean altitude in km" />
+                  <input type="number" id="filterAltMax" class="cr-input vis-input-sm" placeholder="Max" min="0" step="50" aria-label="Maximum mean altitude in km" />
+                </div>
+              </div>
+              <div class="vis-field">
+                <span>Inclination (°)</span>
+                <div class="vis-range-pair">
+                  <input type="number" id="filterIncMin" class="cr-input vis-input-sm" placeholder="0" min="0" max="180" step="1" aria-label="Minimum inclination in degrees" />
+                  <input type="number" id="filterIncMax" class="cr-input vis-input-sm" placeholder="180" min="0" max="180" step="1" aria-label="Maximum inclination in degrees" />
+                </div>
+              </div>
+              <label class="vis-field">
+                <span class="vis-slider-head"><span>Max Eccentricity</span><strong id="filterEccVal">1.00</strong></span>
+                <input type="range" id="filterEccMax" class="cr-range" min="0.01" max="1" step="0.01" value="1" aria-label="Maximum eccentricity" />
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div class="cr-card vis-panel">
           <div class="vis-panel-head">
-            <h2>View Options</h2>
-            <button type="button" class="cr-btn cr-btn-sm" id="resetCameraBtn">Reset</button>
+            <h2>Markers &amp; Orbits</h2>
+            <button type="button" class="cr-btn cr-btn-sm" id="resetCameraBtn" title="Reset camera view (R)">Reset</button>
           </div>
+
+          <div class="vis-field" style="margin-bottom:8px">
+            <span>Trajectory Mode</span>
+            <div class="vis-seg-grid" id="orbitModeGroup" role="radiogroup" aria-label="Orbital trajectory display mode">
+              <button type="button" class="vis-seg-btn" data-orbit-mode="objects" role="radio" aria-checked="false" title="Mode A: Earth and catalogue objects only">None</button>
+              <button type="button" class="vis-seg-btn active" data-orbit-mode="selected" role="radio" aria-checked="true" title="Mode B: Selected object orbit only">Selected</button>
+              <button type="button" class="vis-seg-btn" data-orbit-mode="category" role="radio" aria-checked="false" title="Mode C: Sampled orbits for enabled categories">Category</button>
+              <button type="button" class="vis-seg-btn" data-orbit-mode="overview" role="radio" aria-checked="false" title="Mode D: Full orbital structure overview">Overview</button>
+            </div>
+          </div>
+
+          <div class="vis-field" id="orbitLimitWrap" hidden>
+            <span class="vis-slider-head"><span>Max Sampled Orbits</span><strong id="orbitLimitVal">45</strong></span>
+            <input type="range" id="orbitLimitSlider" class="cr-range" min="10" max="180" step="5" value="45" aria-label="Maximum sampled trajectory lines" />
+          </div>
+
+          <label class="vis-field vis-slider-field">
+            <span class="vis-slider-head"><span>Marker Size</span><strong id="markerSizeVal">0.85×</strong></span>
+            <input type="range" id="markerSizeSlider" class="cr-range" min="0.4" max="2.4" step="0.05" value="0.85" aria-label="Marker size scale" />
+          </label>
+          <label class="vis-field vis-slider-field">
+            <span class="vis-slider-head"><span>Marker Opacity</span><strong id="markerOpacityVal">78%</strong></span>
+            <input type="range" id="markerOpacitySlider" class="cr-range" min="0.15" max="1" step="0.01" value="0.78" aria-label="Marker opacity" />
+          </label>
+          <label class="vis-field vis-slider-field">
+            <span class="vis-slider-head"><span>Visual Density</span><strong id="markerDensityVal">100%</strong></span>
+            <input type="range" id="markerDensitySlider" class="cr-range" min="0.1" max="1" step="0.05" value="1" aria-label="Visual display density" />
+          </label>
+
           <label class="vis-toggle">
-            <span class="vis-toggle-label"><span class="vis-toggle-name">Orbital Paths</span></span>
-            <input type="checkbox" id="togglePaths" checked />
+            <span class="vis-toggle-label"><span class="vis-toggle-name">Visibility Boost</span></span>
+            <input type="checkbox" id="toggleBoost" />
+            <span class="vis-toggle-track" aria-hidden="true"></span>
+          </label>
+          <label class="vis-toggle">
+            <span class="vis-toggle-label"><span class="vis-toggle-name">Highlight Selected</span></span>
+            <input type="checkbox" id="toggleHighlight" />
             <span class="vis-toggle-track" aria-hidden="true"></span>
           </label>
           <label class="vis-toggle">
@@ -124,7 +227,7 @@
             <span class="vis-toggle-track" aria-hidden="true"></span>
           </label>
           <label class="vis-toggle">
-            <span class="vis-toggle-label"><span class="vis-toggle-name">Labels / Reticle</span></span>
+            <span class="vis-toggle-label"><span class="vis-toggle-name">Hover Labels</span></span>
             <input type="checkbox" id="toggleHover" checked />
             <span class="vis-toggle-track" aria-hidden="true"></span>
           </label>
@@ -136,43 +239,61 @@
             <span class="cr-card-sub" id="searchCount">0</span>
           </div>
           <div class="vis-search-box">
-            <input type="search" id="searchInput" class="cr-input" placeholder="Name or NORAD ID…" aria-label="Search satellites by name or NORAD ID" autocomplete="off" />
+            <input type="search" id="searchInput" class="cr-input" placeholder="Name, NORAD ID, constellation…" aria-label="Search satellites by name, NORAD ID, or constellation" autocomplete="off" />
           </div>
           <div class="vis-search-results" id="searchResults" role="listbox" aria-label="Matching orbital objects"></div>
         </div>
       </aside>
 
       <!-- Floating Right Rail: Object Info -->
-      <aside class="vis-right-rail" aria-label="Selected object telemetry">
+      <aside class="vis-right-rail" id="rightRail" aria-label="Selected object telemetry">
         <div class="cr-card vis-panel">
           <div class="vis-panel-head">
             <h2>Object Info</h2>
-            <span class="cr-card-sub" id="objRegimeTag">LEO</span>
+            <span class="cr-card-sub" id="objRegimeTag">—</span>
           </div>
           <div class="vis-obj-preview" id="objPreview">
             <div id="objSvgWrap" aria-hidden="true"></div>
-            <span class="vis-obj-preview-tag">Representative silhouette · markers enlarged for visibility</span>
+            <span class="vis-obj-preview-tag">Representative silhouette · not to physical scale</span>
           </div>
+
+          <div class="vis-obj-section-title">Identification</div>
           <dl class="vis-obj-dl">
             <div><dt>Name</dt><dd id="objName">Select an object</dd></div>
-            <div><dt>Catalogue ID</dt><dd id="objId">—</dd></div>
-            <div><dt>Type</dt><dd id="objType">—</dd></div>
-            <div><dt>Constellation</dt><dd id="objConst">—</dd></div>
-            <div><dt>Status</dt><dd id="objStatus">—</dd></div>
-            <div><dt>Country</dt><dd id="objCountry">—</dd></div>
-            <div><dt>Altitude</dt><dd id="objAlt">—</dd></div>
-            <div><dt>Perigee / Apogee</dt><dd id="objApsides">—</dd></div>
-            <div><dt>Semi-Major Axis</dt><dd id="objSma">—</dd></div>
-            <div><dt>Inclination</dt><dd id="objInc">—</dd></div>
-            <div><dt>Eccentricity</dt><dd id="objEcc">—</dd></div>
-            <div><dt>Mean Motion</dt><dd id="objMeanMotion">—</dd></div>
-            <div><dt>Period</dt><dd id="objPeriod">—</dd></div>
-            <div><dt>Element Epoch</dt><dd id="objEpoch">—</dd></div>
-            <div><dt>Element Age</dt><dd id="objAge">—</dd></div>
-            <div><dt>Source</dt><dd id="objSource">—</dd></div>
+            <div><dt>Catalogue ID</dt><dd id="objId">Unavailable</dd></div>
+            <div><dt>Category</dt><dd id="objCategory">Unavailable</dd></div>
+            <div><dt>Object Type</dt><dd id="objType">Unavailable</dd></div>
+            <div><dt>Constellation</dt><dd id="objConst">Unavailable</dd></div>
+            <div><dt>Country / Op.</dt><dd id="objCountry">Unavailable</dd></div>
+            <div><dt>Status</dt><dd id="objStatus">Unavailable</dd></div>
           </dl>
-          <div class="vis-obj-actions">
-            <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="focusObjBtn">Focus Camera</button>
+
+          <div class="vis-obj-section-title">Orbital Parameters <small>Estimated propagated position</small></div>
+          <dl class="vis-obj-dl">
+            <div><dt>Current Alt.</dt><dd id="objAlt">Unavailable</dd></div>
+            <div><dt>Perigee / Apogee</dt><dd id="objApsides">Unavailable</dd></div>
+            <div><dt>Semi-Major Axis</dt><dd id="objSma">Unavailable</dd></div>
+            <div><dt>Eccentricity</dt><dd id="objEcc">Unavailable</dd></div>
+            <div><dt>Inclination</dt><dd id="objInc">Unavailable</dd></div>
+            <div><dt>RAAN (Ω)</dt><dd id="objRaan">Unavailable</dd></div>
+            <div><dt>Arg. Perigee (ω)</dt><dd id="objArgp">Unavailable</dd></div>
+            <div><dt>Mean Anomaly (M)</dt><dd id="objMa">Unavailable</dd></div>
+            <div><dt>Mean Motion</dt><dd id="objMeanMotion">Unavailable</dd></div>
+            <div><dt>Period</dt><dd id="objPeriod">Unavailable</dd></div>
+          </dl>
+
+          <div class="vis-obj-section-title">Data Quality &amp; Freshness</div>
+          <dl class="vis-obj-dl">
+            <div><dt>Data Source</dt><dd id="objSource">Unavailable</dd></div>
+            <div><dt>Element Epoch</dt><dd id="objEpoch">Unavailable</dd></div>
+            <div><dt>Element Age</dt><dd id="objAge">Unavailable</dd></div>
+            <div><dt>Retrieved</dt><dd id="objRetrieved">Unavailable</dd></div>
+            <div><dt>Propagation</dt><dd id="objPropStatus">Unavailable</dd></div>
+          </dl>
+
+          <div class="vis-obj-actions vis-obj-actions-3">
+            <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="focusObjBtn" title="Focus camera on selected object (F)">Focus</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="clearSelectionBtn" title="Clear selected trajectory and plane">Clear</button>
             <a class="cr-btn cr-btn-sm" id="compareObjLink" href="/traffic-analysis">Compare ↗</a>
           </div>
         </div>
@@ -180,16 +301,16 @@
 
       <!-- Bottom Floating Clock Dock -->
       <div class="vis-clock-dock" role="group" aria-label="Simulation clock controls">
-        <button type="button" class="vis-play-btn" id="playPauseBtn" aria-label="Pause simulation" aria-pressed="true">
+        <button type="button" class="vis-play-btn" id="playPauseBtn" aria-label="Pause simulation" aria-pressed="true" title="Play / Pause (Space)">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" id="playIcon" aria-hidden="true">
             <rect x="3" y="2.5" width="3.5" height="11" rx="1"/>
             <rect x="9.5" y="2.5" width="3.5" height="11" rx="1"/>
           </svg>
         </button>
-        <button type="button" class="vis-step-btn" id="stepBackBtn" title="Step back 5 minutes" aria-label="Step back 5 minutes">
+        <button type="button" class="vis-step-btn" id="stepBackBtn" title="Step back 5 minutes (←)" aria-label="Step back 5 minutes">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.5 3.5v9L3 8l5.5-4.5zm5.5 0v9L8.5 8 14 3.5z"/></svg>
         </button>
-        <button type="button" class="vis-step-btn" id="stepFwdBtn" title="Step forward 5 minutes" aria-label="Step forward 5 minutes">
+        <button type="button" class="vis-step-btn" id="stepFwdBtn" title="Step forward 5 minutes (→)" aria-label="Step forward 5 minutes">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.5 3.5v9L13 8 7.5 3.5zM2 3.5v9L7.5 8 2 3.5z"/></svg>
         </button>
         <select id="speedSelect" class="vis-rate-select" aria-label="Simulation speed multiplier">
@@ -205,8 +326,8 @@
         <button type="button" class="cr-btn cr-btn-sm" id="nowBtn" title="Resynchronise to current real time">Now</button>
       </div>
 
-      <!-- Bottom-Right Live XYZ Axes Gizmo -->
-      <svg class="vis-axes-gizmo" id="axesGizmo" viewBox="-46 -46 92 92" aria-hidden="true"></svg>
+      <!-- Bottom-Right Live TEME Axes Gizmo -->
+      <svg class="vis-axes-gizmo" id="axesGizmo" viewBox="-52 -52 104 104" aria-hidden="true"></svg>
     </section>
 
     <section class="cr-below-wrap">
@@ -226,6 +347,8 @@
     </div>
     <p class="field-note" id="accSourceLine">Source: —</p>
     <div class="acc-grid" id="accGrid"></div>
+    <p class="field-note" style="margin-bottom:6px">Propagation failure breakdown (runtime SGP4/SDP4):</p>
+    <div class="acc-list" id="accPropFailList" style="margin-bottom:12px">None recorded.</div>
     <p class="field-note" style="margin-bottom:6px">Excluded record samples (malformed / missing elements):</p>
     <div class="acc-list" id="accExcludedList">None recorded.</div>
   </dialog>

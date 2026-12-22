@@ -3,7 +3,8 @@ import {
   EARTH_RADIUS_KM,
   greenwichMeanSiderealTime,
   sunDirectionEci,
-  propagatePositionFast,
+  propagatePositionAtSec,
+  propagateOrbitSamples,
   propagateObject,
   orbitalPeriodSeconds,
   stateToElements
@@ -95,11 +96,13 @@ function createSatPointTexture() {
   canvas.width = 64;
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
-  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  gradient.addColorStop(0, 'rgba(255,255,255,1)');
-  gradient.addColorStop(0.22, 'rgba(240,252,255,0.95)');
-  gradient.addColorStop(0.5, 'rgba(180,235,255,0.42)');
-  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  // Crisp scientific circular marker with subtle anti-aliased falloff (prevents muddy white haze)
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 30);
+  gradient.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  gradient.addColorStop(0.45, 'rgba(255,255,255,0.96)');
+  gradient.addColorStop(0.70, 'rgba(235,248,255,0.48)');
+  gradient.addColorStop(0.92, 'rgba(200,235,255,0.08)');
+  gradient.addColorStop(1.0, 'rgba(0,0,0,0.0)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 64, 64);
   const texture = new THREE.CanvasTexture(canvas);
@@ -232,23 +235,25 @@ export function createOrbitalScene(canvas) {
     alpha: true,
     powerPreference: 'high-performance'
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(width, height, false);
-  renderer.setClearColor(0x000000, 0);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
 
   const gl = renderer.getContext();
   const debugInfo = gl?.getExtension?.('WEBGL_debug_renderer_info');
   const gpuName = debugInfo ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '') : '';
-  const isSoftwareRenderer = /swiftshader|llvmpipe|software/i.test(gpuName);
+  const isSoftwareRenderer = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpuName);
   const maxTextureSize = Math.min(renderer.capabilities.maxTextureSize || 4096, isSoftwareRenderer ? 2048 : 4096);
   const maxAnisotropy = Math.min(renderer.capabilities.getMaxAnisotropy?.() || 1, 8);
+  const pixelRatio = isSoftwareRenderer ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+
+  renderer.setPixelRatio(pixelRatio);
+  renderer.setSize(width, height, false);
+  renderer.setClearColor(0x000000, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 260);
-  camera.position.set(0, 2.3, 8.6);
+  camera.position.set(0, 2.1, 8.2);
   camera.lookAt(0, 0, 0);
   const initialCameraPosition = camera.position.clone();
 
@@ -347,41 +352,48 @@ export function createOrbitalScene(canvas) {
         vec3 H = normalize(L + V);
 
         float ndl = dot(N, L);
-        float dayFactor = smoothstep(-0.18, 0.22, ndl);
+        float dayFactor = smoothstep(-0.14, 0.24, ndl);
         float diffuse = max(ndl, 0.0);
 
-        vec3 dayColor = texture2D(uDayMap, vUv).rgb;
-        vec3 nightLights = texture2D(uNightMap, vUv).rgb * uHasNightMap;
+        // Decode sRGB albedo/night maps into linear space for accurate contrast & lighting
+        vec3 dayColor = pow(max(texture2D(uDayMap, vUv).rgb, vec3(0.0)), vec3(2.15));
+        vec3 nightLights = pow(max(texture2D(uNightMap, vUv).rgb, vec3(0.0)), vec3(2.0)) * uHasNightMap;
         float specMask = texture2D(uSpecularMap, vUv).r;
 
-        // Subtle topographic micro-relief modulation from normal map without requiring derivative extensions
+        // Subtle topographic micro-relief modulation on continents
         vec3 nSample = texture2D(uNormalMap, vUv).rgb * 2.0 - 1.0;
-        float relief = mix(1.0, clamp(1.0 + nSample.r * 0.14 + nSample.g * 0.10, 0.82, 1.18), uHasNormalMap * (1.0 - specMask));
+        float relief = mix(1.0, clamp(1.0 + nSample.r * 0.20 + nSample.g * 0.14, 0.78, 1.24), uHasNormalMap * (1.0 - specMask));
 
-        vec3 litDay = dayColor * relief * (0.14 + 0.98 * diffuse);
+        // Lift oceans slightly so continents and water stay cleanly readable behind LEO markers
+        vec3 balancedDay = mix(dayColor * 1.18, dayColor * 1.32 + vec3(0.015, 0.055, 0.105), specMask * 0.55);
+        vec3 litDay = balancedDay * relief * (0.28 + 1.05 * diffuse);
 
-        // Specular ocean solar glint
-        float spec = pow(max(dot(N, H), 0.0), 42.0) * specMask * dayFactor * 0.48;
-        litDay += vec3(0.75, 0.90, 1.0) * spec;
+        // Crisp solar specular ocean glint
+        float spec = pow(max(dot(N, H), 0.0), 48.0) * specMask * dayFactor * 0.52;
+        litDay += vec3(0.72, 0.88, 1.0) * spec;
 
-        // Night hemisphere city lights + subtle earthshine
-        vec3 nightSide = dayColor * 0.10 + nightLights * vec3(1.18, 0.88, 0.54) * 1.55;
+        // Night hemisphere: readable earthshine silhouette + warm city lights
+        vec3 nightSide = balancedDay * 0.19 + vec3(0.012, 0.028, 0.052) + nightLights * vec3(1.25, 0.86, 0.44) * 1.75;
 
-        // Rayleigh/twilight terminator band
-        float twilight = exp(-pow(ndl * 6.2, 2.0));
-        vec3 twilightTint = vec3(0.48, 0.24, 0.14) * twilight * 0.26;
+        // Subtle Rayleigh twilight terminator band
+        float twilight = exp(-pow(ndl * 6.8, 2.0));
+        vec3 twilightTint = vec3(0.32, 0.14, 0.07) * twilight * 0.22;
 
-        // Atmospheric limb Fresnel scattering
-        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.1);
-        vec3 limbColor = mix(vec3(0.08, 0.26, 0.54), vec3(0.32, 0.72, 1.0), dayFactor);
-        vec3 color = mix(nightSide, litDay, dayFactor) + twilightTint + limbColor * fresnel * (0.28 + 0.58 * dayFactor);
+        // Atmospheric limb Fresnel scattering (kept crisp so Earth border reads clearly)
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
+        vec3 limbColor = mix(vec3(0.07, 0.24, 0.48), vec3(0.24, 0.68, 1.0), dayFactor);
+        vec3 colorLinear = mix(nightSide, litDay, dayFactor) + twilightTint + limbColor * fresnel * (0.24 + 0.46 * dayFactor);
 
+        // Gentle filmic shoulder + encode back to sRGB
+        colorLinear = colorLinear / (1.0 + colorLinear * 0.28);
+        vec3 color = pow(max(colorLinear, vec3(0.0)), vec3(1.0 / 2.2));
         gl_FragColor = vec4(color, 1.0);
       }
     `
   });
 
   const earth = new THREE.Mesh(new THREE.SphereGeometry(earthRadius, 96, 72), earthMaterial);
+  earth.renderOrder = 0;
   earthFrame.add(earth);
 
   const cloudDriftGroup = new THREE.Group();
@@ -405,17 +417,18 @@ export function createOrbitalScene(canvas) {
       void main() {
         vec3 N = normalize(vWorldNormal);
         vec3 L = normalize(length(uSunDirection) > 0.0001 ? uSunDirection : vec3(-0.6, 0.35, 0.72));
-        float sun = smoothstep(-0.22, 0.28, dot(N, L));
+        float sun = smoothstep(-0.18, 0.30, dot(N, L));
         float cover = texture2D(uCloudMap, vUv).r;
-        float alpha = cover * mix(0.08, 0.44, sun);
-        vec3 color = mix(vec3(0.20, 0.28, 0.38), vec3(0.95, 0.98, 1.0), sun);
+        float alpha = cover * mix(0.05, 0.34, sun);
+        vec3 color = mix(vec3(0.18, 0.26, 0.38), vec3(0.92, 0.96, 1.0), sun);
         gl_FragColor = vec4(color, alpha);
       }
     `,
     transparent: true,
     depthWrite: false
   });
-  const clouds = new THREE.Mesh(new THREE.SphereGeometry(earthRadius * 1.008, 72, 54), cloudMaterial);
+  const clouds = new THREE.Mesh(new THREE.SphereGeometry(earthRadius * 1.007, 72, 54), cloudMaterial);
+  clouds.renderOrder = 0;
   cloudDriftGroup.add(clouds);
 
   const atmosphereMaterial = new THREE.ShaderMaterial({
@@ -442,12 +455,12 @@ export function createOrbitalScene(canvas) {
         vec3 N = normalize(vWorldNormal);
         vec3 V = normalize(uCameraPosition - vWorldPosition);
         vec3 L = normalize(length(uSunDirection) > 0.0001 ? uSunDirection : vec3(-0.6, 0.35, 0.72));
-        float glow = pow(clamp(dot(-N, V) * 1.38, 0.0, 1.0), 3.3);
-        float sunlit = smoothstep(-0.25, 0.35, dot(N, L));
-        vec3 dayAtmo = vec3(0.28, 0.68, 1.0);
-        vec3 nightAtmo = vec3(0.10, 0.26, 0.48);
+        float glow = pow(clamp(dot(-N, V) * 1.32, 0.0, 1.0), 4.0);
+        float sunlit = smoothstep(-0.22, 0.36, dot(N, L));
+        vec3 dayAtmo = vec3(0.22, 0.62, 0.98);
+        vec3 nightAtmo = vec3(0.08, 0.22, 0.42);
         vec3 color = mix(nightAtmo, dayAtmo, sunlit);
-        gl_FragColor = vec4(color, glow * mix(0.25, 0.88, sunlit));
+        gl_FragColor = vec4(color, glow * mix(0.20, 0.64, sunlit));
       }
     `,
     transparent: true,
@@ -455,7 +468,8 @@ export function createOrbitalScene(canvas) {
     depthWrite: false,
     blending: THREE.AdditiveBlending
   });
-  const atmosphere = new THREE.Mesh(new THREE.SphereGeometry(earthRadius * 1.115, 72, 54), atmosphereMaterial);
+  const atmosphere = new THREE.Mesh(new THREE.SphereGeometry(earthRadius * 1.088, 72, 54), atmosphereMaterial);
+  atmosphere.renderOrder = -0.5;
   earthFrame.add(atmosphere);
 
   loadTexture('/assets/textures/earth-blue-marble.jpg', { colorSpace: THREE.NoColorSpace, wrap: true }, (texture) => {
@@ -531,8 +545,13 @@ export function createOrbitalScene(canvas) {
   // Reusable math scratchpads (zero-GC inside render/propagation loops)
   const _color = new THREE.Color();
   const _eci = { x: 0, y: 0, z: 0 };
+  const _localHitPoint = new THREE.Vector3();
+  const _earthCenterWorld = new THREE.Vector3();
+  const _earthSphere = new THREE.Sphere(_earthCenterWorld, earthRadius * 0.992);
+  const _earthHitPoint = new THREE.Vector3();
 
-  // Luminous sprite-point population manager (keeps ALL catalogue objects loaded; toggles visibility via alpha attribute)
+  // Scientific GPU point population manager (keeps ALL catalogue objects loaded on GPU;
+  // toggles category visibility via aAlpha and density thinning via deterministic aDensityRank)
   const populationGroup = new THREE.Group();
   root.add(populationGroup);
   let popObjects = [];
@@ -542,61 +561,157 @@ export function createOrbitalScene(canvas) {
   let popColors = null;
   let popSizes = null;
   let popAlphas = null;
+  let popDensityRanks = null;
   let popValidFlags = null; // 1 = propagated, 0 = failed
   let popVisibleFn = () => true;
   let popCursor = 0;
   let popTotal = 0;
   let popPropagatedCount = 0;
   let popFailedCount = 0;
-  let popVisibleCount = 0;
+  let popFilterVisibleCount = 0;
+  let popDisplayVisibleCount = 0;
+  let popFailureReasons = {};
   let popInitialPropMs = 0;
   let popLastTickMs = 0;
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+  const markerOptions = {
+    sizeScale: 0.85,
+    opacityScale: 0.78,
+    density: 1.0,
+    enhancedVisibility: false,
+    highlightSelected: false
+  };
 
   const popMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uPointMap: { value: satPointTexture },
-      uPixelRatio: { value: pixelRatio }
+      uPixelRatio: { value: pixelRatio },
+      uSizeScale: { value: markerOptions.sizeScale },
+      uOpacityScale: { value: markerOptions.opacityScale },
+      uDensity: { value: markerOptions.density },
+      uEnhanced: { value: 0.0 },
+      uDimFactor: { value: 1.0 },
+      uMaxPointSize: { value: 9.5 }
     },
     vertexShader: `
       attribute float aSize;
       attribute float aAlpha;
+      attribute float aDensityRank;
       varying vec3 vColor;
       varying float vAlpha;
       uniform float uPixelRatio;
+      uniform float uSizeScale;
+      uniform float uOpacityScale;
+      uniform float uDensity;
+      uniform float uEnhanced;
+      uniform float uDimFactor;
+      uniform float uMaxPointSize;
       void main() {
         vColor = color;
-        vAlpha = aAlpha;
+        if (aAlpha <= 0.01 || aDensityRank > uDensity) {
+          vAlpha = 0.0;
+          gl_Position = vec4(2.0, 2.0, 2.0, 0.0);
+          gl_PointSize = 0.0;
+          return;
+        }
+        vAlpha = clamp(aAlpha * uOpacityScale * uDimFactor * mix(1.0, 1.25, uEnhanced), 0.0, 1.0);
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         float dist = max(-mvPosition.z, 1.5);
-        gl_PointSize = clamp(aSize * uPixelRatio * (10.5 / dist), 1.6, 22.0);
+        float scaleFactor = uSizeScale * mix(1.0, 1.55, uEnhanced);
+        float minPx = mix(1.25, 2.1, uEnhanced) * uPixelRatio;
+        float maxPx = uMaxPointSize * uPixelRatio;
+        gl_PointSize = clamp(aSize * scaleFactor * uPixelRatio * (7.2 / dist), minPx, maxPx);
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
     fragmentShader: `
       uniform sampler2D uPointMap;
+      uniform float uEnhanced;
       varying vec3 vColor;
       varying float vAlpha;
       void main() {
         if (vAlpha <= 0.01) discard;
         vec4 tex = texture2D(uPointMap, gl_PointCoord);
-        if (tex.a < 0.06) discard;
-        gl_FragColor = vec4(vColor * (0.9 + tex.rgb * 0.4), tex.a * vAlpha);
+        if (tex.a < 0.08) discard;
+        // Subtle core boost without saturating overlapping LEO shells to pure white
+        vec3 rgb = mix(vColor * 0.94, vColor * 1.18 + vec3(0.08), uEnhanced * tex.a);
+        gl_FragColor = vec4(rgb, tex.a * vAlpha);
       }
     `,
     transparent: true,
+    depthTest: true,
     depthWrite: false,
     vertexColors: true,
-    blending: THREE.AdditiveBlending
+    blending: THREE.NormalBlending
   });
 
   function basePointSizeFor(obj) {
-    if (obj.constellation === 'Space Stations') return 11.5;
-    if (obj.constellation === 'Starlink') return 5.2;
-    if (obj.objectType === 'ROCKET BODY') return 5.8;
-    if (obj.objectType === 'DEBRIS') return 3.7;
-    if (obj.constellation === 'GPS' || obj.constellation === 'Galileo' || obj.constellation === 'GLONASS' || obj.constellation === 'BeiDou') return 6.2;
-    return 4.8;
+    if (obj.constellation === 'Space Stations') return 7.8;
+    if (obj.objectType === 'ROCKET BODY') return 3.6;
+    if (obj.objectType === 'DEBRIS') return 2.45;
+    if (obj.constellation === 'Starlink') return 2.85;
+    if (obj.constellation === 'GPS' || obj.constellation === 'Galileo' || obj.constellation === 'GLONASS' || obj.constellation === 'BeiDou') return 4.0;
+    return 3.1;
+  }
+
+  function baseAlphaFor(obj) {
+    if (obj.constellation === 'Space Stations') return 1.0;
+    if (obj.objectType === 'DEBRIS') return 0.54;
+    if (obj.objectType === 'ROCKET BODY') return 0.80;
+    if (obj.constellation === 'Starlink') return 0.72;
+    return 0.82;
+  }
+
+  function recountDisplayVisible() {
+    if (!popAlphas || !popDensityRanks || !popTotal) {
+      popDisplayVisibleCount = 0;
+      return;
+    }
+    const d = markerOptions.density;
+    let vis = 0;
+    for (let i = 0; i < popTotal; i += 1) {
+      if (popAlphas[i] > 0 && popDensityRanks[i] <= d) vis += 1;
+    }
+    popDisplayVisibleCount = vis;
+  }
+
+  function syncMarkerUniforms() {
+    popMaterial.uniforms.uSizeScale.value = markerOptions.sizeScale;
+    popMaterial.uniforms.uOpacityScale.value = markerOptions.opacityScale;
+    popMaterial.uniforms.uDensity.value = markerOptions.density;
+    popMaterial.uniforms.uEnhanced.value = markerOptions.enhancedVisibility ? 1.0 : 0.0;
+    popMaterial.uniforms.uMaxPointSize.value = markerOptions.enhancedVisibility ? 15.5 : 9.5;
+    popMaterial.uniforms.uDimFactor.value = (markerOptions.highlightSelected && focusedObject) ? 0.34 : 1.0;
+    const nextBlending = markerOptions.enhancedVisibility ? THREE.AdditiveBlending : THREE.NormalBlending;
+    if (popMaterial.blending !== nextBlending) {
+      popMaterial.blending = nextBlending;
+      popMaterial.needsUpdate = true;
+    }
+    recountDisplayVisible();
+  }
+
+  function setMarkerOptions(partial = {}) {
+    if (Number.isFinite(partial.sizeScale)) {
+      markerOptions.sizeScale = THREE.MathUtils.clamp(Number(partial.sizeScale), 0.35, 2.5);
+    }
+    if (Number.isFinite(partial.opacityScale)) {
+      markerOptions.opacityScale = THREE.MathUtils.clamp(Number(partial.opacityScale), 0.1, 1.0);
+    }
+    if (Number.isFinite(partial.density)) {
+      markerOptions.density = THREE.MathUtils.clamp(Number(partial.density), 0.05, 1.0);
+    }
+    if (typeof partial.enhancedVisibility === 'boolean') {
+      markerOptions.enhancedVisibility = partial.enhancedVisibility;
+    }
+    if (typeof partial.highlightSelected === 'boolean') {
+      markerOptions.highlightSelected = partial.highlightSelected;
+    }
+    syncMarkerUniforms();
+    return getMarkerOptions();
+  }
+
+  function getMarkerOptions() {
+    return { ...markerOptions };
   }
 
   function clearPopulation() {
@@ -613,12 +728,15 @@ export function createOrbitalScene(canvas) {
     popColors = null;
     popSizes = null;
     popAlphas = null;
+    popDensityRanks = null;
     popValidFlags = null;
     popCursor = 0;
     popTotal = 0;
     popPropagatedCount = 0;
     popFailedCount = 0;
-    popVisibleCount = 0;
+    popFilterVisibleCount = 0;
+    popDisplayVisibleCount = 0;
+    popFailureReasons = {};
   }
 
   function setPopulation(objects, date = new Date(), { colorFn = getObjectColorHex, visibilityFn = null } = {}) {
@@ -632,13 +750,17 @@ export function createOrbitalScene(canvas) {
     popColors = new Float32Array(popTotal * 3);
     popSizes = new Float32Array(popTotal);
     popAlphas = new Float32Array(popTotal);
+    popDensityRanks = new Float32Array(popTotal);
     popValidFlags = new Uint8Array(popTotal);
+    popFailureReasons = {};
 
     const tPropStart = performance.now();
-    const gmst = greenwichMeanSiderealTime(date);
+    const targetSec = date.getTime() / 1000;
     let okCount = 0;
     let failCount = 0;
-    let visCount = 0;
+    let filterVisCount = 0;
+    let displayVisCount = 0;
+    const dLimit = markerOptions.density;
 
     for (let i = 0; i < popTotal; i += 1) {
       const obj = popObjects[i];
@@ -647,16 +769,22 @@ export function createOrbitalScene(canvas) {
       popColors[i * 3 + 1] = _color.g;
       popColors[i * 3 + 2] = _color.b;
       popSizes[i] = basePointSizeFor(obj);
+      // Golden-ratio quasi-random rank gives uniform shell thinning at any density slider setting
+      const rank = obj.constellation === 'Space Stations' ? 0.0 : ((i * 0.6180339887498949) % 1);
+      popDensityRanks[i] = rank;
 
-      if (propagatePositionFast(obj, date, gmst, _eci)) {
+      if (propagatePositionAtSec(obj, targetSec, _eci)) {
         popPositions[i * 3] = _eci.x * WORLD_SCALE;
         popPositions[i * 3 + 1] = _eci.z * WORLD_SCALE;
         popPositions[i * 3 + 2] = -_eci.y * WORLD_SCALE;
         popValidFlags[i] = 1;
         okCount += 1;
-        const vis = popVisibleFn(obj) ? (obj.objectType === 'DEBRIS' ? 0.78 : 0.96) : 0;
+        const vis = popVisibleFn(obj) ? baseAlphaFor(obj) : 0;
         popAlphas[i] = vis;
-        if (vis > 0) visCount += 1;
+        if (vis > 0) {
+          filterVisCount += 1;
+          if (rank <= dLimit) displayVisCount += 1;
+        }
       } else {
         popPositions[i * 3] = 99999;
         popPositions[i * 3 + 1] = 99999;
@@ -664,11 +792,14 @@ export function createOrbitalScene(canvas) {
         popValidFlags[i] = 0;
         popAlphas[i] = 0;
         failCount += 1;
+        const reason = obj._sgp4Reason || 'Unknown propagation failure';
+        popFailureReasons[reason] = (popFailureReasons[reason] || 0) + 1;
       }
     }
     popPropagatedCount = okCount;
     popFailedCount = failCount;
-    popVisibleCount = visCount;
+    popFilterVisibleCount = filterVisCount;
+    popDisplayVisibleCount = displayVisCount;
     popInitialPropMs = performance.now() - tPropStart;
 
     popGeom = new THREE.BufferGeometry();
@@ -680,6 +811,7 @@ export function createOrbitalScene(canvas) {
     const alphaAttr = new THREE.BufferAttribute(popAlphas, 1);
     alphaAttr.setUsage(THREE.DynamicDrawUsage);
     popGeom.setAttribute('aAlpha', alphaAttr);
+    popGeom.setAttribute('aDensityRank', new THREE.BufferAttribute(popDensityRanks, 1));
 
     popPoints = new THREE.Points(popGeom, popMaterial);
     popPoints.frustumCulled = false;
@@ -690,8 +822,12 @@ export function createOrbitalScene(canvas) {
 
   function applyVisibilityFilter(visibilityFn) {
     popVisibleFn = typeof visibilityFn === 'function' ? visibilityFn : () => true;
-    if (!popGeom || !popAlphas || !popTotal) return { visible: 0, hidden: 0 };
-    let visCount = 0;
+    if (!popGeom || !popAlphas || !popTotal) {
+      return { visible: 0, displayVisible: 0, hidden: 0, thinnedOut: 0 };
+    }
+    let filterVis = 0;
+    let displayVis = 0;
+    const dLimit = markerOptions.density;
     for (let i = 0; i < popTotal; i += 1) {
       if (!popValidFlags[i]) {
         popAlphas[i] = 0;
@@ -699,12 +835,26 @@ export function createOrbitalScene(canvas) {
       }
       const obj = popObjects[i];
       const show = popVisibleFn(obj);
-      popAlphas[i] = show ? (obj.objectType === 'DEBRIS' ? 0.78 : 0.96) : 0;
-      if (show) visCount += 1;
+      const a = show ? baseAlphaFor(obj) : 0;
+      popAlphas[i] = a;
+      if (a > 0) {
+        filterVis += 1;
+        if (popDensityRanks[i] <= dLimit) displayVis += 1;
+      }
     }
-    popVisibleCount = visCount;
+    popFilterVisibleCount = filterVis;
+    popDisplayVisibleCount = displayVis;
     popGeom.attributes.aAlpha.needsUpdate = true;
-    return { visible: visCount, hidden: Math.max(0, popPropagatedCount - visCount) };
+    return {
+      visible: filterVis,
+      displayVisible: displayVis,
+      hidden: Math.max(0, popPropagatedCount - filterVis),
+      thinnedOut: Math.max(0, filterVis - displayVis)
+    };
+  }
+
+  function getFailureReasons() {
+    return { ...popFailureReasons };
   }
 
   function getPopulationStats() {
@@ -712,8 +862,10 @@ export function createOrbitalScene(canvas) {
       totalLoaded: popTotal,
       propagated: popPropagatedCount,
       failed: popFailedCount,
-      visible: popVisibleCount,
-      hiddenByFilter: Math.max(0, popPropagatedCount - popVisibleCount),
+      visible: popFilterVisibleCount,
+      displayVisible: popDisplayVisibleCount,
+      thinnedByDensity: Math.max(0, popFilterVisibleCount - popDisplayVisibleCount),
+      hiddenByFilter: Math.max(0, popPropagatedCount - popFilterVisibleCount),
       initialPropagationMs: Number(popInitialPropMs.toFixed(1)),
       lastTickMs: Number(popLastTickMs.toFixed(1)),
       isSoftwareRenderer
@@ -723,7 +875,7 @@ export function createOrbitalScene(canvas) {
   function updatePopulation(date = new Date(), maxPerTick = 6000) {
     if (!popTotal || !popGeom) return false;
     const tTickStart = performance.now();
-    const gmst = greenwichMeanSiderealTime(date);
+    const targetSec = date.getTime() / 1000;
     const budget = popTotal <= maxPerTick ? popTotal : (isSoftwareRenderer ? Math.min(2000, maxPerTick) : maxPerTick);
 
     let processed = 0;
@@ -733,7 +885,7 @@ export function createOrbitalScene(canvas) {
       const obj = popObjects[idx];
       const wasValid = popValidFlags[idx] === 1;
       const wasVisible = popAlphas[idx] > 0;
-      if (propagatePositionFast(obj, date, gmst, _eci)) {
+      if (propagatePositionAtSec(obj, targetSec, _eci)) {
         popPositions[idx * 3] = _eci.x * WORLD_SCALE;
         popPositions[idx * 3 + 1] = _eci.z * WORLD_SCALE;
         popPositions[idx * 3 + 2] = -_eci.y * WORLD_SCALE;
@@ -741,9 +893,12 @@ export function createOrbitalScene(canvas) {
           popValidFlags[idx] = 1;
           popPropagatedCount += 1;
           popFailedCount = Math.max(0, popFailedCount - 1);
-          const nextAlpha = popVisibleFn(obj) ? (obj.objectType === 'DEBRIS' ? 0.78 : 0.96) : 0;
+          const nextAlpha = popVisibleFn(obj) ? baseAlphaFor(obj) : 0;
           popAlphas[idx] = nextAlpha;
-          if (nextAlpha > 0) popVisibleCount += 1;
+          if (nextAlpha > 0) {
+            popFilterVisibleCount += 1;
+            if (popDensityRanks[idx] <= markerOptions.density) popDisplayVisibleCount += 1;
+          }
           validityChanged = true;
         }
       } else {
@@ -754,8 +909,15 @@ export function createOrbitalScene(canvas) {
           popValidFlags[idx] = 0;
           popPropagatedCount = Math.max(0, popPropagatedCount - 1);
           popFailedCount += 1;
-          if (wasVisible) popVisibleCount = Math.max(0, popVisibleCount - 1);
+          if (wasVisible) {
+            popFilterVisibleCount = Math.max(0, popFilterVisibleCount - 1);
+            if (popDensityRanks[idx] <= markerOptions.density) {
+              popDisplayVisibleCount = Math.max(0, popDisplayVisibleCount - 1);
+            }
+          }
           popAlphas[idx] = 0;
+          const reason = obj._sgp4Reason || 'Unknown propagation failure';
+          popFailureReasons[reason] = (popFailureReasons[reason] || 0) + 1;
           validityChanged = true;
         }
       }
@@ -769,9 +931,10 @@ export function createOrbitalScene(canvas) {
     return validityChanged;
   }
 
-  // Population orbital paths group (thin sweeping arcs around Earth matching control-room view)
+  // Population orbital paths group (used for Category Orbits & Full Overview modes)
   const sampleOrbitsGroup = new THREE.Group();
   root.add(sampleOrbitsGroup);
+  let lastSampleOrbitCount = 0;
 
   function clearSampleOrbits() {
     while (sampleOrbitsGroup.children.length) {
@@ -780,34 +943,27 @@ export function createOrbitalScene(canvas) {
       child.geometry?.dispose();
       child.material?.dispose();
     }
+    lastSampleOrbitCount = 0;
   }
 
-  function setSampleOrbits(objects, date = new Date(), { maxPaths = 110, opacity = 0.22, visible = true } = {}) {
+  function setSampleOrbits(objects, date = new Date(), { maxPaths = 60, opacity = 0.24, visible = true } = {}) {
     clearSampleOrbits();
-    sampleOrbitsGroup.visible = visible;
-    if (!Array.isArray(objects) || !objects.length || !visible) return;
+    sampleOrbitsGroup.visible = Boolean(visible);
+    if (!Array.isArray(objects) || !objects.length || !visible || maxPaths <= 0) return 0;
     const stride = Math.max(1, Math.floor(objects.length / maxPaths));
     let built = 0;
     for (let i = 0; i < objects.length && built < maxPaths; i += stride) {
       const obj = objects[i];
-      const state = propagateObject(obj, date);
-      if (!state?.position) continue;
-      const osc = stateToElements(state);
-      const period = orbitalPeriodSeconds(osc.a);
-      if (!Number.isFinite(period) || period <= 0) continue;
-      const capped = Math.min(period, 26 * 3600);
-      const steps = obj.regime === 'GEO' || obj.regime === 'MEO' ? 72 : 52;
-      const pts = [];
-      for (let s = 0; s <= steps; s += 1) {
-        const dt = new Date(date.getTime() + (capped * s) / steps * 1000);
-        const st = propagateObject(obj, dt);
-        if (st?.position) pts.push(st.position);
-      }
-      if (pts.length >= 4) {
-        addOrbitLine(pts, getObjectColorHex(obj), obj.constellation === 'Starlink' ? opacity * 1.15 : opacity, sampleOrbitsGroup, true);
+      if (obj._sgp4Invalid) continue;
+      const steps = obj.regime === 'GEO' || obj.regime === 'MEO' ? 68 : 48;
+      const pts = propagateOrbitSamples(obj, date, null, steps);
+      if (pts.length >= 6) {
+        addOrbitLine(pts, getObjectColorHex(obj), opacity, sampleOrbitsGroup, true);
         built += 1;
       }
     }
+    lastSampleOrbitCount = built;
+    return built;
   }
 
   function setSampleOrbitsVisible(visible) {
@@ -831,13 +987,16 @@ export function createOrbitalScene(canvas) {
   let hoveredObject = null;
   let lastHoverCheckMs = 0;
 
-  // Focused selected-object overlay (detailed hero model + full orbit + translucent orbital plane)
+  // Focused selected-object overlay (detailed hero model + orbit path + optional plane + nadir altitude line)
   const focusGroup = new THREE.Group();
   root.add(focusGroup);
   let focusedObject = null;
   let focusedMarker = null;
   let focusedOrbitLine = null;
   let focusedPlaneMesh = null;
+  let focusedNadirLine = null;
+  let focusedSubSatDot = null;
+  const _nadirPos = new Float32Array(6);
 
   function clearFocusVisuals() {
     while (focusGroup.children.length) {
@@ -855,6 +1014,9 @@ export function createOrbitalScene(canvas) {
     focusedMarker = null;
     focusedOrbitLine = null;
     focusedPlaneMesh = null;
+    focusedNadirLine = null;
+    focusedSubSatDot = null;
+    syncMarkerUniforms();
   }
 
   function addOrbitalPlane(points, color = 0x61d5e8, opacity = 0.09, parent = root) {
@@ -881,45 +1043,107 @@ export function createOrbitalScene(canvas) {
     return mesh;
   }
 
-  function setFocusedObject(object, date = new Date(), { showPlane = true, color = null } = {}) {
+  function updateNadirLine(satPosVec) {
+    if (!focusedNadirLine || !focusedSubSatDot) return;
+    const len = satPosVec.length();
+    if (!Number.isFinite(len) || len <= earthRadius * 0.5) {
+      focusedNadirLine.visible = false;
+      focusedSubSatDot.visible = false;
+      return;
+    }
+    const ratio = (earthRadius * 1.003) / len;
+    const sx = satPosVec.x * ratio;
+    const sy = satPosVec.y * ratio;
+    const sz = satPosVec.z * ratio;
+    _nadirPos[0] = sx; _nadirPos[1] = sy; _nadirPos[2] = sz;
+    _nadirPos[3] = satPosVec.x; _nadirPos[4] = satPosVec.y; _nadirPos[5] = satPosVec.z;
+    focusedNadirLine.geometry.attributes.position.needsUpdate = true;
+    focusedNadirLine.computeLineDistances();
+    focusedNadirLine.visible = true;
+    focusedSubSatDot.position.set(sx, sy, sz);
+    focusedSubSatDot.visible = true;
+  }
+
+  function setFocusedObject(object, date = new Date(), { showPlane = true, showOrbit = true, color = null } = {}) {
     clearFocusVisuals();
     if (!object) return null;
     focusedObject = object;
     const accent = color ?? getObjectColorHex(object);
 
     const state = propagateObject(object, date);
-    if (!state) return null;
+    if (!state) {
+      syncMarkerUniforms();
+      return null;
+    }
     const osc = stateToElements(state);
     const period = orbitalPeriodSeconds(osc.a);
-    const points = [];
-    if (Number.isFinite(period) && period > 0) {
-      const steps = 128;
-      const cappedPeriod = Math.min(period, 48 * 3600);
-      for (let i = 0; i <= steps; i += 1) {
-        const sampleDate = new Date(date.getTime() + (cappedPeriod * i) / steps * 1000);
-        const s = propagateObject(object, sampleDate);
-        if (s?.position) points.push(s.position);
-      }
-    }
+    const points = propagateOrbitSamples(object, date, Number.isFinite(period) ? period : null, 128);
 
     if (points.length >= 2) {
-      focusedOrbitLine = addOrbitLine(points, accent, 0.92, focusGroup, true);
-      if (showPlane) {
-        focusedPlaneMesh = addOrbitalPlane(points, accent, 0.11, focusGroup);
+      focusedOrbitLine = addOrbitLine(points, accent, 0.90, focusGroup, true);
+      if (focusedOrbitLine) {
+        focusedOrbitLine.visible = Boolean(showOrbit);
+        focusedOrbitLine.renderOrder = 4;
+      }
+      focusedPlaneMesh = addOrbitalPlane(points, accent, 0.09, focusGroup);
+      if (focusedPlaneMesh) {
+        focusedPlaneMesh.visible = Boolean(showOrbit && showPlane);
       }
     }
 
+    const posVec = toSceneVector(state.position);
     focusedMarker = buildDetailedModel(object, accent);
-    focusedMarker.position.copy(toSceneVector(state.position));
+    focusedMarker.position.copy(posVec);
+    focusedMarker.renderOrder = 5;
     focusGroup.add(focusedMarker);
+
+    // Subtle nadir altitude drop line from current propagated position down to Earth surface
+    const nadirGeom = new THREE.BufferGeometry();
+    nadirGeom.setAttribute('position', new THREE.BufferAttribute(_nadirPos, 3));
+    const nadirMat = new THREE.LineDashedMaterial({
+      color: accent,
+      transparent: true,
+      opacity: 0.52,
+      dashSize: 0.08,
+      gapSize: 0.06,
+      depthWrite: false
+    });
+    focusedNadirLine = new THREE.Line(nadirGeom, nadirMat);
+    focusedNadirLine.renderOrder = 4;
+    focusGroup.add(focusedNadirLine);
+
+    focusedSubSatDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.032, 12, 10),
+      new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.85, depthWrite: false })
+    );
+    focusedSubSatDot.renderOrder = 5;
+    focusGroup.add(focusedSubSatDot);
+    updateNadirLine(posVec);
+
+    syncMarkerUniforms();
     return state;
+  }
+
+  function setSelectedOrbitVisible(showOrbit, showPlane = null) {
+    if (focusedOrbitLine) focusedOrbitLine.visible = Boolean(showOrbit);
+    if (focusedPlaneMesh) {
+      focusedPlaneMesh.visible = showPlane === null ? Boolean(showOrbit && focusedPlaneMesh.visible) : Boolean(showOrbit && showPlane);
+    }
+  }
+
+  function setSelectedPlaneVisible(showPlane) {
+    if (focusedPlaneMesh) {
+      focusedPlaneMesh.visible = Boolean(showPlane && (!focusedOrbitLine || focusedOrbitLine.visible));
+    }
   }
 
   function updateFocusedObject(date = new Date()) {
     if (!focusedObject || !focusedMarker) return null;
     const state = propagateObject(focusedObject, date);
     if (state?.position) {
-      focusedMarker.position.copy(toSceneVector(state.position));
+      const posVec = toSceneVector(state.position);
+      focusedMarker.position.copy(posVec);
+      updateNadirLine(posVec);
       const reticle = focusedMarker.getObjectByName('reticle');
       if (reticle) reticle.lookAt(camera.position);
     }
@@ -997,7 +1221,7 @@ export function createOrbitalScene(canvas) {
         color,
         wireframe: true,
         transparent: true,
-        opacity: 0.085,
+        opacity: 0.052,
         side: THREE.DoubleSide,
         depthWrite: false
       })
@@ -1029,7 +1253,7 @@ export function createOrbitalScene(canvas) {
 
   const raycaster = new THREE.Raycaster();
   raycaster.params.Line.threshold = 0.05;
-  raycaster.params.Points.threshold = 0.09;
+  raycaster.params.Points.threshold = 0.08;
   const pointer = new THREE.Vector2();
 
   function pickAtClientPos(clientX, clientY) {
@@ -1039,18 +1263,37 @@ export function createOrbitalScene(canvas) {
     pointer.y = -((clientY - bounds.top) / bounds.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
 
+    // Compute distance to Earth surface so far-side occluded satellites are never picked
+    const earthHitDist = raycaster.ray.intersectSphere(_earthSphere, _earthHitPoint)
+      ? raycaster.ray.origin.distanceTo(_earthHitPoint)
+      : Infinity;
+
     if (pickables.length) {
       const hit = raycaster.intersectObjects(pickables, false)[0];
-      if (hit?.object?.userData?.object) {
+      if (hit?.object?.userData?.object && hit.distance <= earthHitDist + 0.05) {
         return { object: hit.object.userData.object, point: hit.point };
       }
     }
 
-    if (popPoints && popAlphas) {
+    if (popPoints && popAlphas && popDensityRanks) {
+      const camDist = camera.position.length();
+      raycaster.params.Points.threshold = THREE.MathUtils.clamp(
+        camDist * 0.011 * markerOptions.sizeScale * (markerOptions.enhancedVisibility ? 1.35 : 1.0),
+        0.032,
+        0.22
+      );
       const hits = raycaster.intersectObject(popPoints, false);
+      const dLimit = markerOptions.density;
       for (const hit of hits) {
+        if (hit.distance > earthHitDist + 0.02) break;
         const idx = hit.index;
-        if (idx !== undefined && popAlphas[idx] > 0.05 && popValidFlags[idx] && popObjects[idx]) {
+        if (
+          idx !== undefined &&
+          popAlphas[idx] > 0.05 &&
+          popValidFlags[idx] &&
+          popDensityRanks[idx] <= dLimit &&
+          popObjects[idx]
+        ) {
           return { object: popObjects[idx], index: idx, point: hit.point };
         }
       }
@@ -1058,13 +1301,14 @@ export function createOrbitalScene(canvas) {
     return null;
   }
 
-  canvas.addEventListener('pointerdown', (event) => {
+  function handlePointerDown(event) {
     pointerDown = { x: event.clientX, y: event.clientY };
     dragged = false;
     cameraTarget = null;
     try { canvas.setPointerCapture(event.pointerId); } catch {}
-  });
-  canvas.addEventListener('pointermove', (event) => {
+  }
+
+  function handlePointerMove(event) {
     if (pointerDown) {
       const dx = event.clientX - pointerDown.x;
       const dy = event.clientY - pointerDown.y;
@@ -1079,13 +1323,16 @@ export function createOrbitalScene(canvas) {
 
     if (onHover) {
       const now = performance.now();
-      if (now - lastHoverCheckMs < 42) return;
+      if (now - lastHoverCheckMs < 48) return;
       lastHoverCheckMs = now;
       const picked = pickAtClientPos(event.clientX, event.clientY);
       const bounds = canvas.getBoundingClientRect();
       if (picked) {
         hoveredObject = picked.object;
-        hoverRing.position.copy(root.worldToLocal(picked.point.clone()));
+        _localHitPoint.copy(picked.point);
+        root.worldToLocal(_localHitPoint);
+        hoverRing.position.copy(_localHitPoint);
+        hoverRing.material.color.setHex(getObjectColorHex(picked.object));
         hoverRing.visible = true;
         hoverRing.lookAt(camera.position);
         canvas.style.cursor = 'pointer';
@@ -1101,25 +1348,39 @@ export function createOrbitalScene(canvas) {
         onHover(null);
       }
     }
-  });
-  canvas.addEventListener('pointerleave', () => {
+  }
+
+  function handlePointerLeave() {
     hoveredObject = null;
     hoverRing.visible = false;
     if (onHover) onHover(null);
-  });
-  canvas.addEventListener('pointerup', (event) => {
+  }
+
+  function handlePointerUp(event) {
     pointerDown = null;
     if (!dragged) {
       const picked = pickAtClientPos(event.clientX, event.clientY);
       if (picked?.object) onSelect(picked.object);
     }
-  });
-  canvas.addEventListener('pointercancel', () => { pointerDown = null; });
-  canvas.addEventListener('wheel', (event) => {
+  }
+
+  function handlePointerCancel() {
+    pointerDown = null;
+  }
+
+  function handleWheel(event) {
     event.preventDefault();
     cameraTarget = null;
     camera.position.z = THREE.MathUtils.clamp(camera.position.z + event.deltaY * 0.005, earthRadius * 1.4, 34);
-  }, { passive: false });
+  }
+
+  canvas.style.cursor = 'grab';
+  canvas.addEventListener('pointerdown', handlePointerDown);
+  canvas.addEventListener('pointermove', handlePointerMove);
+  canvas.addEventListener('pointerleave', handlePointerLeave);
+  canvas.addEventListener('pointerup', handlePointerUp);
+  canvas.addEventListener('pointercancel', handlePointerCancel);
+  canvas.addEventListener('wheel', handleWheel, { passive: false });
 
   function syncSize() {
     const nextWidth = Math.max(parentElement.clientWidth, 0);
@@ -1148,15 +1409,23 @@ export function createOrbitalScene(canvas) {
   const sunLocalVector = new THREE.Vector3();
   const sunWorldVector = new THREE.Vector3();
   const cameraWorldVector = new THREE.Vector3();
+  let lastRenderPerfMs = performance.now();
+  let smoothFrameMs = 16.7;
 
   function render(date = new Date()) {
     syncSize();
+    const nowPerf = performance.now();
+    const dt = THREE.MathUtils.clamp((nowPerf - lastRenderPerfMs) / 1000, 0.001, 0.1);
+    const rawFrameMs = nowPerf - lastRenderPerfMs;
+    lastRenderPerfMs = nowPerf;
+    smoothFrameMs = smoothFrameMs * 0.9 + Math.min(rawFrameMs, 250) * 0.1;
+
     const simulationDate = date instanceof Date && Number.isFinite(date.getTime()) ? date : new Date();
 
     if (cameraTarget) {
-      const k = 0.09;
+      // Frame-rate independent exponential damping
+      const k = 1 - Math.exp(-6.5 * dt);
       const diffX = cameraTarget.rotationX - rotationX;
-      // Shortest angular path for Y
       let diffY = cameraTarget.rotationY - rotationY;
       while (diffY > Math.PI) diffY -= Math.PI * 2;
       while (diffY < -Math.PI) diffY += Math.PI * 2;
@@ -1207,6 +1476,20 @@ export function createOrbitalScene(canvas) {
     renderer.render(scene, camera);
   }
 
+  function getRenderStats() {
+    return {
+      fps: smoothFrameMs > 0 ? Math.round(1000 / smoothFrameMs) : 0,
+      frameMs: Number(smoothFrameMs.toFixed(1)),
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      pointsRendered: renderer.info.render.points,
+      geometries: renderer.info.memory.geometries,
+      sampleOrbitCount: lastSampleOrbitCount,
+      isSoftwareRenderer,
+      pixelRatio
+    };
+  }
+
   render(new Date());
 
   return {
@@ -1225,11 +1508,17 @@ export function createOrbitalScene(canvas) {
     updatePopulation,
     applyVisibilityFilter,
     getPopulationStats,
+    getFailureReasons,
+    getRenderStats,
+    setMarkerOptions,
+    getMarkerOptions,
     clearPopulation,
     setSampleOrbits,
     setSampleOrbitsVisible,
     clearSampleOrbits,
     setFocusedObject,
+    setSelectedOrbitVisible,
+    setSelectedPlaneVisible,
     updateFocusedObject,
     clearFocusVisuals,
     focusCameraOnObject,
@@ -1239,6 +1528,12 @@ export function createOrbitalScene(canvas) {
     resetCamera,
     render,
     dispose() {
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointermove', handlePointerMove);
+      canvas.removeEventListener('pointerleave', handlePointerLeave);
+      canvas.removeEventListener('pointerup', handlePointerUp);
+      canvas.removeEventListener('pointercancel', handlePointerCancel);
+      canvas.removeEventListener('wheel', handleWheel);
       clearPopulation();
       clearSampleOrbits();
       clearFocusVisuals();

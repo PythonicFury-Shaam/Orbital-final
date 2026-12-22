@@ -39,6 +39,16 @@ export const REFERENCE_FRAME_INFO = Object.freeze({
   elementType: 'SGP4/SDP4 General-Perturbation Mean Elements (not osculating Keplerian)'
 });
 
+export const SGP4_ERROR_LABELS = Object.freeze({
+  0: 'OK',
+  1: 'Mean eccentricity or motion out of range',
+  2: 'Mean motion negative',
+  3: 'Perturbed eccentricity out of range',
+  4: 'Semi-latus rectum below zero',
+  5: 'Epoch elements sub-orbital',
+  6: 'Satellite decayed below Earth surface'
+});
+
 const TIME_MODE_STORAGE_KEY = 'orbital_time_display_mode';
 
 export function getLocalTimeZone() {
@@ -235,6 +245,28 @@ export function parseTleMeanElements(line2) {
   };
 }
 
+function cacheSatrecMeta(satrec, object) {
+  const frac = Number.isFinite(satrec.jdsatepochF) ? satrec.jdsatepochF : 0;
+  satrec._epochUnixSec = (satrec.jdsatepoch + frac - JULIAN_UNIX_EPOCH) * DAY_SECONDS;
+  if (!object.meanElements) {
+    const nRevDay = (satrec.no * 1440) / TWO_PI;
+    const nRadSec = nRevDay > 0 ? (nRevDay * TWO_PI) / DAY_SECONDS : NaN;
+    const semiMajorAxisKm = Number.isFinite(nRadSec) ? Math.cbrt(EARTH_MU_KM3_S2 / (nRadSec * nRadSec)) : NaN;
+    object.meanElements = {
+      meanMotionRevPerDay: nRevDay,
+      eccentricity: satrec.ecco,
+      inclinationDeg: satrec.inclo / DEG,
+      raanDeg: satrec.nodeo / DEG,
+      argPericenterDeg: satrec.argpo / DEG,
+      meanAnomalyDeg: satrec.mo / DEG,
+      semiMajorAxisKm,
+      perigeeAltKm: semiMajorAxisKm * (1 - satrec.ecco) - EARTH_RADIUS_KM,
+      apogeeAltKm: semiMajorAxisKm * (1 + satrec.ecco) - EARTH_RADIUS_KM,
+      meanAltKm: semiMajorAxisKm - EARTH_RADIUS_KM
+    };
+  }
+}
+
 export function getSatrec(object) {
   if (!object || object.kind === 'kepler') return null;
   if (object.satrec) return object.satrec;
@@ -247,13 +279,18 @@ export function getSatrec(object) {
         EPOCH: new Date(omm.EPOCH).toISOString()
       });
       if (satrec && satrec.error === 0) {
+        cacheSatrecMeta(satrec, object);
         object.satrec = satrec;
+        object._sgp4ErrorCode = 0;
         return satrec;
       }
+      const code = satrec?.error ?? -1;
       object._sgp4Invalid = true;
-      object._sgp4Reason = `OMM satrec error ${satrec?.error ?? 'unknown'}`;
+      object._sgp4ErrorCode = code;
+      object._sgp4Reason = SGP4_ERROR_LABELS[code] || `OMM satrec error ${code}`;
     } catch (err) {
       object._sgp4Invalid = true;
+      object._sgp4ErrorCode = -1;
       object._sgp4Reason = err?.message || 'OMM parse failed';
     }
     return null;
@@ -262,21 +299,18 @@ export function getSatrec(object) {
     try {
       const satrec = satellite.twoline2satrec(object.line1, object.line2);
       if (satrec && satrec.error === 0) {
+        cacheSatrecMeta(satrec, object);
         object.satrec = satrec;
-        object.meanElements = object.meanElements || {
-          meanMotionRevPerDay: (satrec.no * 1440) / TWO_PI,
-          eccentricity: satrec.ecco,
-          inclinationDeg: satrec.inclo / DEG,
-          raanDeg: satrec.nodeo / DEG,
-          argPericenterDeg: satrec.argpo / DEG,
-          meanAnomalyDeg: satrec.mo / DEG
-        };
+        object._sgp4ErrorCode = 0;
         return satrec;
       }
+      const code = satrec?.error ?? -1;
       object._sgp4Invalid = true;
-      object._sgp4Reason = `TLE satrec error ${satrec?.error ?? 'unknown'}`;
+      object._sgp4ErrorCode = code;
+      object._sgp4Reason = SGP4_ERROR_LABELS[code] || `TLE satrec error ${code}`;
     } catch (err) {
       object._sgp4Invalid = true;
+      object._sgp4ErrorCode = -1;
       object._sgp4Reason = err?.message || 'TLE parse failed';
     }
   }
@@ -704,27 +738,97 @@ export function propagateObject(object, date) {
   return { position: state.position, velocity: state.velocity };
 }
 
-export function propagatePositionFast(object, date, gmst, out) {
+export function propagatePositionAtSec(object, targetUnixSec, out) {
   if (!object) return false;
   if (object.kind === 'kepler') {
-    const state = propagateKepler(object.elements, date, object.epoch);
+    const state = propagateKepler(object.elements, new Date(targetUnixSec * 1000), object.epoch);
     if (!state) return false;
     out.x = state.position.x;
     out.y = state.position.y;
     out.z = state.position.z;
-    return true;
+    return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
   }
   if (object._sgp4Invalid) return false;
   const satrec = getSatrec(object);
   if (!satrec) return false;
-  const m = (date.getTime() / 1000 - (satrec.jdsatepoch - JULIAN_UNIX_EPOCH) * DAY_SECONDS) / 60;
-  // Use satellite.sgp4 directly to skip redundant Date->jday allocation inside loops
+  const epochSec = Number.isFinite(satrec._epochUnixSec)
+    ? satrec._epochUnixSec
+    : (satrec.jdsatepoch - JULIAN_UNIX_EPOCH) * DAY_SECONDS;
+  const m = (targetUnixSec - epochSec) / 60;
   const state = satellite.sgp4(satrec, m);
-  if (!state?.position) return false;
+  if (!state?.position) {
+    const code = satrec.error || 0;
+    object._sgp4ErrorCode = code;
+    object._sgp4Reason = SGP4_ERROR_LABELS[code] || 'SGP4 propagation returned empty state';
+    return false;
+  }
   out.x = state.position.x;
   out.y = state.position.y;
   out.z = state.position.z;
-  return Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
+  const ok = Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z);
+  if (ok) {
+    object._sgp4ErrorCode = 0;
+    object._sgp4Reason = null;
+  } else {
+    object._sgp4ErrorCode = -2;
+    object._sgp4Reason = 'Non-finite propagated coordinates';
+  }
+  return ok;
+}
+
+export function propagatePositionFast(object, date, _gmst, out) {
+  if (!date) return false;
+  return propagatePositionAtSec(object, date.getTime() / 1000, out);
+}
+
+/**
+ * Sample an object's orbital path in TEME km using direct SGP4 minutes-since-epoch
+ * (avoids per-step Date allocations and stateToElements overhead).
+ */
+export function propagateOrbitSamples(object, startDate, durationSeconds = null, steps = 64) {
+  if (!object) return [];
+  const startSec = (startDate instanceof Date ? startDate.getTime() : Date.now()) / 1000;
+  let periodSec = Number(durationSeconds);
+  if (!Number.isFinite(periodSec) || periodSec <= 0) {
+    const n = object.meanElements?.meanMotionRevPerDay;
+    if (Number.isFinite(n) && n > 0) {
+      periodSec = DAY_SECONDS / n;
+    } else if (Number.isFinite(object.elements?.a)) {
+      periodSec = orbitalPeriodSeconds(object.elements.a);
+    } else if (Number.isFinite(object.meanElements?.semiMajorAxisKm)) {
+      periodSec = orbitalPeriodSeconds(object.meanElements.semiMajorAxisKm);
+    }
+  }
+  if (!Number.isFinite(periodSec) || periodSec <= 0) return [];
+  const cappedSec = Math.min(periodSec, 48 * 3600);
+  const safeSteps = Math.max(12, Math.min(256, Math.floor(steps)));
+  const points = [];
+
+  if (object.kind === 'kepler') {
+    for (let s = 0; s <= safeSteps; s += 1) {
+      const dt = new Date((startSec + (cappedSec * s) / safeSteps) * 1000);
+      const st = propagateKepler(object.elements, dt, object.epoch);
+      if (st?.position && Number.isFinite(st.position.x)) points.push(st.position);
+    }
+    return points;
+  }
+
+  if (object._sgp4Invalid) return [];
+  const satrec = getSatrec(object);
+  if (!satrec) return [];
+  const epochSec = Number.isFinite(satrec._epochUnixSec)
+    ? satrec._epochUnixSec
+    : (satrec.jdsatepoch - JULIAN_UNIX_EPOCH) * DAY_SECONDS;
+  const baseMin = (startSec - epochSec) / 60;
+  const stepMin = (cappedSec / safeSteps) / 60;
+  for (let s = 0; s <= safeSteps; s += 1) {
+    const st = satellite.sgp4(satrec, baseMin + s * stepMin);
+    const p = st?.position;
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)) {
+      points.push(p);
+    }
+  }
+  return points;
 }
 
 export function eciToGeodetic(positionKm, date) {
