@@ -174,8 +174,10 @@ function computeSummary(records, meta) {
   const altitudes = [];
   const inclinations = [];
   let staleCount = 0;
+  let legacyCount = 0;
   let epochSum = 0;
   let epochCount = 0;
+  const epochAgesHours = [];
   const nowMs = Date.now();
   const fourteenDaysMs = 14 * DAY_SECONDS * 1000;
 
@@ -195,11 +197,18 @@ function computeSummary(records, meta) {
       inclinations.push(rec.elements.incDeg);
     }
     if (rec.epochMs) {
+      const ageHours = (nowMs - rec.epochMs) / 3600000;
       if (nowMs - rec.epochMs > fourteenDaysMs) staleCount += 1;
-      epochSum += (nowMs - rec.epochMs) / 3600000;
+      if (nowMs - rec.epochMs > 365 * DAY_SECONDS * 1000) legacyCount += 1;
+      epochSum += ageHours;
+      epochAgesHours.push(ageHours);
       epochCount += 1;
     }
   }
+  epochAgesHours.sort((a, b) => a - b);
+  const medianTleAgeHours = epochAgesHours.length
+    ? Number(epochAgesHours[Math.floor(epochAgesHours.length / 2)].toFixed(1))
+    : null;
 
   const sortCounts = (obj, limit = 15) => Object.entries(obj)
     .sort((a, b) => b[1] - a[1])
@@ -260,7 +269,9 @@ function computeSummary(records, meta) {
     leoShellDistribution: leoShells,
     inclinationDistribution: inclinationBins,
     meanTleAgeHours: epochCount ? Number((epochSum / epochCount).toFixed(1)) : null,
+    medianTleAgeHours,
     staleTleCount: staleCount,
+    legacyTleCount: legacyCount,
     ...meta
   };
 }

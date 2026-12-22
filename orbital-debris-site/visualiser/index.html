@@ -61,6 +61,10 @@
           <div class="vis-hover-name" id="hoverName">—</div>
           <div class="vis-hover-meta" id="hoverMeta">—</div>
         </div>
+        <div class="vis-loading-chip" id="loadingChip" role="status" aria-live="polite">
+          <span class="cr-status-dot"></span>
+          <span id="loadingChipText">Loading orbital catalogue…</span>
+        </div>
       </div>
 
       <div class="vis-banner-note" id="feedBanner" hidden role="status"></div>
@@ -80,6 +84,23 @@
             <span id="visibleCountLabel">Visible: —</span>
             <span id="loadedCountLabel">Loaded: —</span>
           </div>
+          <details class="vis-transparency" id="transparencyPanel">
+            <summary>Catalogue pipeline details</summary>
+            <dl class="vis-transparency-dl">
+              <div><dt>Raw received</dt><dd id="tpRaw">—</dd></div>
+              <div><dt>Parsed / loaded</dt><dd id="tpParsed">—</dd></div>
+              <div><dt>Valid elements</dt><dd id="tpValid">—</dd></div>
+              <div><dt>Propagated OK</dt><dd id="tpPropOk">—</dd></div>
+              <div><dt>Prop. failed</dt><dd id="tpPropFail">—</dd></div>
+              <div><dt>Rendered</dt><dd id="tpRendered">—</dd></div>
+              <div><dt>Filtered out</dt><dd id="tpFiltered">—</dd></div>
+              <div><dt>Excluded (ID/el.)</dt><dd id="tpExcluded">—</dd></div>
+              <div><dt>Source</dt><dd id="tpSource">—</dd></div>
+              <div><dt>Cache</dt><dd id="tpCache">—</dd></div>
+              <div><dt>Retrieved</dt><dd id="tpFetched">—</dd></div>
+              <div><dt>Median age</dt><dd id="tpFreshness">—</dd></div>
+            </dl>
+          </details>
         </div>
 
         <div class="cr-card vis-panel">
@@ -191,7 +212,7 @@
     <section class="cr-below-wrap">
       <div class="ai-analyst-wrap" id="aiAnalyst"></div>
       <footer class="cr-footer-attr">
-        <span id="footerSourceInfo">Propagation: SGP4/SDP4 in TEME frame · GMST Earth rotation · UTC</span>
+        <span id="footerSourceInfo">Estimated propagated positions · SGP4/SDP4 mean elements (TEME / GMST / UTC) — not live physical telemetry</span>
         <span>Orbital catalogue via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0, non-commercial use) &amp; <a href="https://celestrak.org/" target="_blank" rel="noopener noreferrer">CelesTrak</a>.</span>
       </footer>
     </section>

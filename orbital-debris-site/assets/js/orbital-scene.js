@@ -549,6 +549,8 @@ export function createOrbitalScene(canvas) {
   let popPropagatedCount = 0;
   let popFailedCount = 0;
   let popVisibleCount = 0;
+  let popInitialPropMs = 0;
+  let popLastTickMs = 0;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 
   const popMaterial = new THREE.ShaderMaterial({
@@ -632,6 +634,7 @@ export function createOrbitalScene(canvas) {
     popAlphas = new Float32Array(popTotal);
     popValidFlags = new Uint8Array(popTotal);
 
+    const tPropStart = performance.now();
     const gmst = greenwichMeanSiderealTime(date);
     let okCount = 0;
     let failCount = 0;
@@ -666,6 +669,7 @@ export function createOrbitalScene(canvas) {
     popPropagatedCount = okCount;
     popFailedCount = failCount;
     popVisibleCount = visCount;
+    popInitialPropMs = performance.now() - tPropStart;
 
     popGeom = new THREE.BufferGeometry();
     const posAttr = new THREE.BufferAttribute(popPositions, 3);
@@ -709,36 +713,60 @@ export function createOrbitalScene(canvas) {
       propagated: popPropagatedCount,
       failed: popFailedCount,
       visible: popVisibleCount,
-      hiddenByFilter: Math.max(0, popPropagatedCount - popVisibleCount)
+      hiddenByFilter: Math.max(0, popPropagatedCount - popVisibleCount),
+      initialPropagationMs: Number(popInitialPropMs.toFixed(1)),
+      lastTickMs: Number(popLastTickMs.toFixed(1)),
+      isSoftwareRenderer
     };
   }
 
   function updatePopulation(date = new Date(), maxPerTick = 6000) {
-    if (!popTotal || !popGeom) return;
+    if (!popTotal || !popGeom) return false;
+    const tTickStart = performance.now();
     const gmst = greenwichMeanSiderealTime(date);
     const budget = popTotal <= maxPerTick ? popTotal : (isSoftwareRenderer ? Math.min(2000, maxPerTick) : maxPerTick);
 
     let processed = 0;
     let idx = popCursor;
+    let validityChanged = false;
     while (processed < budget) {
       const obj = popObjects[idx];
+      const wasValid = popValidFlags[idx] === 1;
+      const wasVisible = popAlphas[idx] > 0;
       if (propagatePositionFast(obj, date, gmst, _eci)) {
         popPositions[idx * 3] = _eci.x * WORLD_SCALE;
         popPositions[idx * 3 + 1] = _eci.z * WORLD_SCALE;
         popPositions[idx * 3 + 2] = -_eci.y * WORLD_SCALE;
-        popValidFlags[idx] = 1;
+        if (!wasValid) {
+          popValidFlags[idx] = 1;
+          popPropagatedCount += 1;
+          popFailedCount = Math.max(0, popFailedCount - 1);
+          const nextAlpha = popVisibleFn(obj) ? (obj.objectType === 'DEBRIS' ? 0.78 : 0.96) : 0;
+          popAlphas[idx] = nextAlpha;
+          if (nextAlpha > 0) popVisibleCount += 1;
+          validityChanged = true;
+        }
       } else {
         popPositions[idx * 3] = 99999;
         popPositions[idx * 3 + 1] = 99999;
         popPositions[idx * 3 + 2] = 99999;
-        popValidFlags[idx] = 0;
-        popAlphas[idx] = 0;
+        if (wasValid) {
+          popValidFlags[idx] = 0;
+          popPropagatedCount = Math.max(0, popPropagatedCount - 1);
+          popFailedCount += 1;
+          if (wasVisible) popVisibleCount = Math.max(0, popVisibleCount - 1);
+          popAlphas[idx] = 0;
+          validityChanged = true;
+        }
       }
       processed += 1;
       idx = (idx + 1) % popTotal;
     }
     popCursor = idx;
     popGeom.attributes.position.needsUpdate = true;
+    if (validityChanged) popGeom.attributes.aAlpha.needsUpdate = true;
+    popLastTickMs = performance.now() - tTickStart;
+    return validityChanged;
   }
 
   // Population orbital paths group (thin sweeping arcs around Earth matching control-room view)

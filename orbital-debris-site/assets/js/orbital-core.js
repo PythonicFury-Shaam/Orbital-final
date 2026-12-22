@@ -3,12 +3,29 @@ import * as satellite from 'satellite.js';
 export const EARTH_RADIUS_KM = 6378.137;
 export const EARTH_MU_KM3_S2 = 398600.4418;
 export const DEG = Math.PI / 180;
-const OMM_URL = '/api/omm';
-const TLE_URL = '/api/tle';
-const CATALOGUE_URL = '/api/catalogue';
-const CATALOGUE_SUMMARY_URL = '/api/catalogue/summary';
-const SOCRATES_URL = '/api/socrates';
-const AI_ANALYZE_URL = '/api/ai/analyze';
+function resolveApiBaseUrl() {
+  try {
+    const raw = (typeof window !== 'undefined' && window.__ORBITAL_CONFIG__?.apiBaseUrl)
+      || (typeof document !== 'undefined' && document.querySelector('meta[name="orbital-api-base"]')?.getAttribute('content'))
+      || '';
+    const trimmed = String(raw).trim().replace(/\/+$/, '');
+    if (!trimmed) return '';
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+const API_BASE = resolveApiBaseUrl();
+const OMM_URL = `${API_BASE}/api/omm`;
+const TLE_URL = `${API_BASE}/api/tle`;
+const CATALOGUE_URL = `${API_BASE}/api/catalogue`;
+const CATALOGUE_SUMMARY_URL = `${API_BASE}/api/catalogue/summary`;
+const CATALOGUE_STATUS_URL = `${API_BASE}/api/catalogue/status`;
+const SOCRATES_URL = `${API_BASE}/api/socrates`;
+const AI_ANALYZE_URL = `${API_BASE}/api/ai/analyze`;
 const JULIAN_UNIX_EPOCH = 2440587.5;
 const DAY_SECONDS = 86400;
 const TWO_PI = Math.PI * 2;
@@ -522,14 +539,32 @@ export async function loadFullCatalogue({ refresh = false } = {}) {
       warning: payload.summary?.warning || ''
     };
   } catch (error) {
-    console.warn('Full catalogue unavailable, falling back to CelesTrak OMM/TLE:', error);
-    return loadCatalog();
+    const reason = error instanceof Error ? error.message : 'Unknown error';
+    console.warn('Full catalogue unavailable, falling back to limited CelesTrak OMM/TLE stations feed:', reason);
+    const fallback = await loadCatalog();
+    const fallbackMsg = fallback.source === 'demo'
+      ? `Full catalogue endpoint unavailable (${reason}), and CelesTrak fallback failed. Showing ${fallback.objects.length} synthetic demonstration orbits — NOT live data.`
+      : `Full catalogue endpoint unavailable (${reason}). Showing limited CelesTrak GP stations fallback (${fallback.objects.length} objects) — NOT the full tracked catalogue.`;
+    return {
+      ...fallback,
+      format: fallback.source === 'demo' ? 'Synthetic Demo (Offline)' : `CelesTrak GP Stations (Limited Fallback — ${fallback.objects.length} objects)`,
+      cacheHit: false,
+      refreshCooldownSeconds: 0,
+      fallbackReason: reason,
+      warning: [fallbackMsg, fallback.warning].filter(Boolean).join(' ')
+    };
   }
 }
 
 export async function loadCatalogueSummary() {
   const response = await fetch(CATALOGUE_SUMMARY_URL, { signal: AbortSignal.timeout(25000) });
   if (!response.ok) throw new Error(`Summary endpoint returned HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function loadCatalogueStatus() {
+  const response = await fetch(CATALOGUE_STATUS_URL, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error(`Status endpoint returned HTTP ${response.status}`);
   return response.json();
 }
 
@@ -593,11 +628,23 @@ export async function loadCatalog() {
     if (staleCount) warnings.push(`${staleCount} GP records are more than 14 days past epoch; treat their propagated positions cautiously.`);
     return {
       objects,
-      source: 'live',
+      source: 'celestrak-fallback',
       format,
-      attribution: 'Orbital elements via CelesTrak public GP feed.',
+      attribution: 'Orbital elements via CelesTrak public GP feed (limited stations subset).',
       fetchedAt,
       sourceUpdatedAt: fetchedAt,
+      accounting: {
+        rawReturned: objects.length,
+        duplicatesRemoved: 0,
+        missingOrInvalidElements: 0,
+        missingIdCount: 0,
+        missingElementsCount: 0,
+        invalidElementsCount: 0,
+        usableElements: objects.length,
+        tleRecords: format === 'TLE fallback' ? objects.length : 0,
+        ommRecords: format === 'OMM JSON' ? objects.length : 0,
+        excludedSamples: []
+      },
       warning: warnings.filter(Boolean).join(' ')
     };
   } catch (error) {

@@ -346,11 +346,50 @@ function syncCategoryUI() {
   });
 }
 
+function updateTransparencyPanel() {
+  if (!el('tpRaw')) return;
+  const stats = sceneApi.getPopulationStats();
+  const acc = catalogData?.accounting || {};
+  const loaded = allObjects.length;
+  const validEl = acc.usableElements ?? loaded;
+  const excludedTotal = acc.missingOrInvalidElements ?? ((acc.missingIdCount ?? 0) + (acc.missingElementsCount ?? 0) + (acc.invalidElementsCount ?? 0));
+  const summary = catalogData?.summary || {};
+
+  el('tpRaw').textContent = (acc.rawReturned ?? loaded).toLocaleString();
+  el('tpParsed').textContent = loaded.toLocaleString();
+  el('tpValid').textContent = validEl.toLocaleString();
+  el('tpPropOk').textContent = stats.propagated.toLocaleString();
+  el('tpPropFail').textContent = stats.failed.toLocaleString();
+  el('tpRendered').textContent = stats.visible.toLocaleString();
+  el('tpFiltered').textContent = stats.hiddenByFilter.toLocaleString();
+  el('tpExcluded').textContent = excludedTotal.toLocaleString();
+  el('tpSource').textContent = catalogData?.source === 'keeptrack'
+    ? 'KeepTrack V4'
+    : catalogData?.source === 'demo'
+      ? 'Synthetic demo'
+      : 'CelesTrak fallback';
+  el('tpCache').textContent = catalogData?.source === 'demo'
+    ? 'OFFLINE'
+    : (catalogData?.cacheHit ? 'CACHED' : 'FRESH');
+  el('tpFetched').textContent = catalogData?.fetchedAt
+    ? formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode, includeZone: true, includeSeconds: false })
+    : '—';
+  if (Number.isFinite(summary.medianTleAgeHours)) {
+    const medText = summary.medianTleAgeHours < 48
+      ? `${summary.medianTleAgeHours.toFixed(1)}h`
+      : `${(summary.medianTleAgeHours / 24).toFixed(1)}d`;
+    el('tpFreshness').textContent = `${medText} (${(summary.staleTleCount ?? 0).toLocaleString()} stale)`;
+  } else {
+    el('tpFreshness').textContent = '—';
+  }
+}
+
 function applyFilters() {
   const { visible } = sceneApi.applyVisibilityFilter(isObjVisible);
   const stats = sceneApi.getPopulationStats();
   el('visibleCountLabel').textContent = `Visible: ${visible.toLocaleString()}`;
   el('loadedCountLabel').textContent = `Loaded: ${stats.totalLoaded.toLocaleString()}`;
+  updateTransparencyPanel();
   if (el('togglePaths').checked) {
     const visSubset = allObjects.filter(isObjVisible);
     sceneApi.setSampleOrbits(visSubset, simDate, { maxPaths: 110, opacity: 0.2, visible: true });
@@ -579,6 +618,7 @@ el('tzToggleBtn').addEventListener('click', () => {
   if (selectedObject?.epoch) {
     el('objEpoch').textContent = formatDisplayDateTime(selectedObject.epoch, { mode: timeMode, includeZone: true, includeSeconds: false });
   }
+  updateTransparencyPanel();
 });
 
 el('nowBtn').addEventListener('click', resyncToRealTime);
@@ -599,7 +639,9 @@ el('accountingBtn').addEventListener('click', () => {
     ['TLE / OMM Records', `${acc.tleRecords ?? 0} / ${acc.ommRecords ?? 0}`],
     ['Propagated OK', stats.propagated],
     ['Propagation Failed', stats.failed],
-    ['Visible / Hidden', `${stats.visible} / ${stats.hiddenByFilter}`]
+    ['Visible / Hidden', `${stats.visible} / ${stats.hiddenByFilter}`],
+    ['Median / Stale >14d', `${Number.isFinite(catalogData?.summary?.medianTleAgeHours) ? `${catalogData.summary.medianTleAgeHours.toFixed(1)}h` : '—'} / ${(catalogData?.summary?.staleTleCount ?? 0).toLocaleString()}`],
+    ['Initial / Tick Prop.', `${stats.initialPropagationMs ?? 0} ms / ${stats.lastTickMs ?? 0} ms`]
   ];
   const grid = el('accGrid');
   grid.replaceChildren();
@@ -624,7 +666,12 @@ function tick(nowMs) {
   simDate = getAuthoritativeSimDate(nowMs);
   if (nowMs - lastPopUpdateMs > 180) {
     lastPopUpdateMs = nowMs;
-    sceneApi.updatePopulation(simDate, 5500);
+    const changed = sceneApi.updatePopulation(simDate, 5500);
+    if (changed) {
+      const stats = sceneApi.getPopulationStats();
+      el('visibleCountLabel').textContent = `Visible: ${stats.visible.toLocaleString()}`;
+      updateTransparencyPanel();
+    }
     sceneApi.updateFocusedObject(simDate);
   }
   if (nowMs - lastClockDrawMs > 350) {
@@ -691,9 +738,15 @@ function updateStatusBadge(data) {
 
 async function loadCatalogueAndMount({ refresh = false } = {}) {
   const refreshBtn = el('refreshBtn');
+  const loadingChip = el('loadingChip');
+  const loadingChipText = el('loadingChipText');
   if (refreshBtn) {
     refreshBtn.disabled = true;
     refreshBtn.textContent = 'Refreshing…';
+  }
+  if (loadingChip) {
+    loadingChip.hidden = false;
+    loadingChipText.textContent = refresh ? 'Refreshing orbital catalogue…' : 'Loading orbital catalogue…';
   }
   try {
     catalogData = await loadFullCatalogue({ refresh });
@@ -712,7 +765,13 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
       el('feedBanner').hidden = true;
     }
 
-    el('footerSourceInfo').textContent = `Source: ${catalogData.format} · Retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · SGP4/SDP4 (TEME / GMST / UTC internal)`;
+    el('footerSourceInfo').textContent = `Source: ${catalogData.format} · Retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Estimated SGP4/SDP4 positions (not live telemetry)`;
+
+    if (loadingChipText) {
+      loadingChipText.textContent = `Propagating ${allObjects.length.toLocaleString()} orbital objects…`;
+    }
+    // Yield one frame so the loading state renders before initial SGP4 compile
+    await new Promise((resolve) => requestAnimationFrame(resolve));
 
     renderCategoryToggles();
     sceneApi.setPopulation(allObjects, simDate, { colorFn: getObjectColorHex, visibilityFn: isObjVisible });
@@ -727,11 +786,13 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
       allObjects.find(isObjVisible) ||
       allObjects[0];
     if (defaultPick) selectObject(defaultPick, false);
+    if (loadingChip) loadingChip.hidden = true;
   } catch (err) {
     el('statusPill').classList.add('warn');
     el('statusText').textContent = 'Error';
     el('feedBanner').hidden = false;
     el('feedBanner').textContent = `Catalogue load failed: ${err?.message || 'Unknown error'}`;
+    if (loadingChipText) loadingChipText.textContent = 'Catalogue load failed';
   } finally {
     if (refreshBtn) {
       refreshBtn.disabled = false;

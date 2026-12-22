@@ -7,8 +7,8 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --check server/classify.js && node --check server/keeptrack.js && node --check server/ai.js && node --check orbital-debris-site/api/omm.js && node --check orbital-debris-site/api/tle.js",
-    "lint": "node --check server.js && node --check server/classify.js && node --check server/keeptrack.js && node --check server/ai.js && node --check orbital-debris-site/api/omm.js && node --check orbital-debris-site/api/tle.js"
+    "build": "node --check server.js && node --check api/index.js && node --check server/classify.js && node --check server/keeptrack.js && node --check server/ai.js && node --check orbital-debris-site/api/omm.js && node --check orbital-debris-site/api/tle.js",
+    "lint": "node --check server.js && node --check api/index.js && node --check server/classify.js && node --check server/keeptrack.js && node --check server/ai.js && node --check orbital-debris-site/api/omm.js && node --check orbital-debris-site/api/tle.js"
   },
   "engines": {
     "node": ">=20"

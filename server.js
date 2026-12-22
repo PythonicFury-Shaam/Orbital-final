@@ -23,6 +23,47 @@ app.use((req, res, next) => {
   next();
 });
 
+// Configurable CORS allowlist (only emits ACAO for explicitly allowed cross-origins; never wildcard on POST)
+function getAllowedOrigins() {
+  const raw = process.env.ALLOWED_ORIGINS || '';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+}
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin ? String(req.headers.origin).replace(/\/+$/, '') : '';
+  if (origin) {
+    const allowed = getAllowedOrigins();
+    const isSameOrigin = (() => {
+      try {
+        const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+        return Boolean(host && new URL(origin).host === String(host).split(',')[0].trim());
+      } catch {
+        return false;
+      }
+    })();
+    if (isSameOrigin || allowed.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, If-None-Match');
+      res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Orbital-Source, X-Orbital-Cache, X-Orbital-Refresh-Cooldown');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    } else if (req.method === 'OPTIONS') {
+      res.status(403).end();
+      return;
+    }
+  }
+  next();
+});
+
 // Block access to server internals, config, and dotfiles
 app.use((req, res, next) => {
   const lower = req.path.toLowerCase();
@@ -46,6 +87,23 @@ app.use((req, res, next) => {
 // Throttle forced catalogue refreshes to respect KeepTrack API limits
 let lastForcedRefreshMs = 0;
 const FORCED_REFRESH_COOLDOWN_MS = 60 * 1000;
+
+app.get('/api/health', (_req, res) => {
+  const st = getStatus();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    uptimeSeconds: Math.round(process.uptime()),
+    nodeVersion: process.version,
+    keepTrackConfigured: st.keepTrackConfigured,
+    geminiConfigured: st.geminiConfigured,
+    source: st.source,
+    totalObjects: st.totalObjects,
+    cacheAgeSeconds: st.cacheAgeSeconds,
+    payloadBytesRaw: st.payloadBytesRaw,
+    payloadBytesGzip: st.payloadBytesGzip
+  });
+});
 
 app.get('/api/catalogue/status', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -95,6 +153,15 @@ app.get('/api/catalogue', async (req, res) => {
     }
 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Vary', 'Accept-Encoding');
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (cache.catalogueGzip && /\bgzip\b/i.test(acceptEncoding)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(cache.catalogueGzip.length));
+      // Bypass compression middleware double-encoding
+      res.end(cache.catalogueGzip);
+      return;
+    }
     res.send(payload);
   } catch (error) {
     console.error('Catalogue fetch error:', error);
@@ -171,6 +238,10 @@ for (const assetPrefix of ['/assets/frames', '/assets/textures', '/assets/vendor
 
 app.use(express.static(STATIC_DIR, { dotfiles: 'deny', index: ['index.html'] }));
 
-app.listen(PORT, HOST, () => {
-  console.log(`ORBITAL server listening on http://${HOST}:${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, HOST, () => {
+    console.log(`ORBITAL server listening on http://${HOST}:${PORT}`);
+  });
+}
+
+module.exports = app;

@@ -87,7 +87,7 @@ async function handleAnalyze(req, res) {
   const ai = getClient();
   if (!ai) {
     res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Settings > Secrets to enable the AI Orbital Analyst.',
+      error: 'GEMINI_API_KEY is not configured on the server. Set GEMINI_API_KEY in your host environment variables (AI Studio Settings > Secrets, Vercel Project Settings > Environment Variables, or your Node host) and redeploy to enable the AI Orbital Analyst.',
       mode
     });
     return;
@@ -109,7 +109,9 @@ async function handleAnalyze(req, res) {
         topCategories: summary.categories?.slice(0, 10),
         topCountries: summary.countries?.slice(0, 8),
         meanTleAgeHours: summary.meanTleAgeHours,
+        medianTleAgeHours: summary.medianTleAgeHours,
         staleTleCount: summary.staleTleCount,
+        legacyTleCount: summary.legacyTleCount,
         accounting: summary.accounting
           ? {
               rawReturned: summary.accounting.rawReturned,
@@ -131,13 +133,25 @@ async function handleAnalyze(req, res) {
   ].join('\n\n');
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: userPrompt,
-      system_instruction: SYSTEM_INSTRUCTION,
-      generation_config: { thinking_level: 'low' },
-      store: false
+    let timeoutId;
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Upstream AI request timeout')), 30000);
     });
+    let interaction;
+    try {
+      interaction = await Promise.race([
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: userPrompt,
+          system_instruction: SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: 'low' },
+          store: false
+        }),
+        timeoutPromise
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
     const text = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
     if (!text) {
       res.status(502).json({ error: 'The AI model returned an empty response. Please try again.' });

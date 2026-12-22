@@ -1,3 +1,4 @@
+const zlib = require('node:zlib');
 const {
   parseTleEpochIso,
   parseTleMeanElements,
@@ -18,6 +19,7 @@ const SOCRATES_TTL_MS = 60 * 60 * 1000;
 
 const cache = {
   cataloguePayload: null,
+  catalogueGzip: null,
   summary: null,
   etag: null,
   fetchedAt: null,
@@ -262,6 +264,9 @@ function parseCelesTrakTleFallback(text) {
     rawReturned: 0,
     duplicatesRemoved: 0,
     missingOrInvalidElements: 0,
+    missingIdCount: 0,
+    missingElementsCount: 0,
+    invalidElementsCount: 0,
     usableElements: 0,
     tleRecords: 0,
     ommRecords: 0,
@@ -280,6 +285,7 @@ function parseCelesTrakTleFallback(text) {
     const id = extractNoradId(tle1);
     if (!id) {
       accounting.missingOrInvalidElements += 1;
+      accounting.missingIdCount += 1;
       i += 3;
       continue;
     }
@@ -291,6 +297,7 @@ function parseCelesTrakTleFallback(text) {
     const elements = parseTleMeanElements(tle2);
     if (!elements) {
       accounting.missingOrInvalidElements += 1;
+      accounting.invalidElementsCount += 1;
       i += 3;
       continue;
     }
@@ -427,7 +434,7 @@ async function fetchKeepTrackCatalogue() {
     warning: null
   });
 
-  cache.cataloguePayload = JSON.stringify({
+  const payloadStr = JSON.stringify({
     version: 3,
     source: 'keeptrack',
     attribution: summary.attribution,
@@ -443,6 +450,8 @@ async function fetchKeepTrackCatalogue() {
     summary,
     objects: tuples
   });
+  cache.cataloguePayload = payloadStr;
+  cache.catalogueGzip = zlib.gzipSync(Buffer.from(payloadStr, 'utf8'), { level: 6 });
   cache.summary = summary;
   cache.accounting = accounting;
   cache.etag = newEtag;
@@ -476,7 +485,7 @@ async function fetchFallbackCatalogue(reason) {
     warning: reason
   });
 
-  cache.cataloguePayload = JSON.stringify({
+  const fallbackStr = JSON.stringify({
     version: 3,
     source: 'celestrak-fallback',
     attribution: summary.attribution,
@@ -492,6 +501,8 @@ async function fetchFallbackCatalogue(reason) {
     summary,
     objects: tuples
   });
+  cache.cataloguePayload = fallbackStr;
+  cache.catalogueGzip = zlib.gzipSync(Buffer.from(fallbackStr, 'utf8'), { level: 6 });
   cache.summary = summary;
   cache.accounting = accounting;
   cache.etag = null;
@@ -612,7 +623,11 @@ function getStatus() {
     sourceUpdatedAt: cache.sourceUpdatedAt,
     totalObjects: cache.summary?.totalObjects ?? null,
     meanTleAgeHours: cache.summary?.meanTleAgeHours ?? null,
+    medianTleAgeHours: cache.summary?.medianTleAgeHours ?? null,
     staleTleCount: cache.summary?.staleTleCount ?? null,
+    legacyTleCount: cache.summary?.legacyTleCount ?? null,
+    payloadBytesRaw: cache.cataloguePayload ? Buffer.byteLength(cache.cataloguePayload, 'utf8') : null,
+    payloadBytesGzip: cache.catalogueGzip ? cache.catalogueGzip.length : null,
     reportedDebrisCount: cache.debrisCount,
     accounting: cache.accounting,
     etag: cache.etag,
