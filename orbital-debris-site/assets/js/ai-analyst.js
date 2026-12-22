@@ -107,6 +107,7 @@ export function mountAiAnalyst(container, {
   const statusLine = document.createElement('p');
   statusLine.className = 'field-note ai-status';
   statusLine.setAttribute('role', 'status');
+  statusLine.setAttribute('aria-live', 'polite');
 
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
@@ -118,6 +119,7 @@ export function mountAiAnalyst(container, {
 
   const output = document.createElement('div');
   output.className = 'ai-output';
+  output.setAttribute('aria-live', 'polite');
   output.hidden = true;
 
   let busy = false;
@@ -127,6 +129,8 @@ export function mountAiAnalyst(container, {
   function setBusyState(isBusy) {
     busy = isBusy;
     submitBtn.disabled = isBusy;
+    form.setAttribute('aria-busy', String(isBusy));
+    output.setAttribute('aria-busy', String(isBusy));
     cancelBtn.hidden = !isBusy;
     presetRow.querySelectorAll('button').forEach((b) => { b.disabled = isBusy; });
   }
@@ -142,6 +146,7 @@ export function mountAiAnalyst(container, {
     lastRequest = { question: q, mode: overrideMode };
     retryBtn.hidden = true;
     setBusyState(true);
+    statusLine.setAttribute('role', 'status');
     statusLine.classList.remove('error');
     statusLine.textContent = 'Preparing context & connecting to analyst…';
     output.hidden = true;
@@ -187,6 +192,7 @@ export function mountAiAnalyst(container, {
       const sourceLabel = result.source || streamMeta?.source || 'platform';
       const parts = [
         `Grounded in ${sourceLabel} data`,
+        result.streamed === false ? 'Standard response' : null,
         ...timings,
         result.model || streamMeta?.model || null,
         stamp || null
@@ -194,6 +200,7 @@ export function mountAiAnalyst(container, {
       statusLine.textContent = parts.join(' · ');
     } catch (error) {
       if (error?.name === 'AbortError' || activeController?.signal?.aborted) {
+        statusLine.setAttribute('role', 'status');
         statusLine.classList.remove('error');
         statusLine.textContent = receivedAny
           ? 'Generation cancelled — partial response retained above.'
@@ -201,6 +208,7 @@ export function mountAiAnalyst(container, {
         retryBtn.hidden = false;
       } else {
         if (!receivedAny) output.hidden = true;
+        statusLine.setAttribute('role', 'alert');
         statusLine.classList.add('error');
         statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
         if (error?.retryable !== false) {

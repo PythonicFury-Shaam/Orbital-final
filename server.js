@@ -19,7 +19,8 @@ app.use(compression({
   filter: (req, res) => {
     const accept = String(req.headers.accept || '');
     const ct = String(res.getHeader('Content-Type') || '');
-    if (req.path === '/api/ai/stream' || /text\/event-stream/i.test(accept) || /text\/event-stream/i.test(ct)) {
+    const urlPath = String(req.originalUrl || req.path || '');
+    if (req.path === '/api/ai/stream' || /\/api\/ai\/stream\b/.test(urlPath) || /text\/event-stream/i.test(accept) || /text\/event-stream/i.test(ct)) {
       return false;
     }
     return compression.filter(req, res);
@@ -264,23 +265,44 @@ function checkAiRateLimit(req, res, next) {
   }
   entry.count += 1;
   if (entry.count > AI_MAX_PER_WINDOW) {
-    res.status(429).json({ error: 'AI analyst rate limit reached. Please wait a few minutes and try again.' });
+    const retryAfterSec = Math.max(1, Math.ceil((entry.start + AI_WINDOW_MS - now) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(429).json({
+      error: 'AI analyst rate limit reached. Please wait a few minutes and try again.',
+      code: 'RATE_LIMIT',
+      retryable: true,
+      retryAfterSeconds: retryAfterSec
+    });
     return;
   }
   next();
 }
 
 app.use('/api/ai', express.json({ limit: '64kb' }));
+app.use('/api/ai', (err, _req, res, next) => {
+  if (!err) { next(); return; }
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    res.status(413).json({ error: 'Request payload is too large (max 64 KB).', code: 'PAYLOAD_TOO_LARGE', retryable: false });
+    return;
+  }
+  if (err.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+    res.status(400).json({ error: 'Malformed JSON request body.', code: 'INVALID_JSON', retryable: false });
+    return;
+  }
+  res.status(400).json({ error: 'Invalid request body.', code: 'INVALID_BODY', retryable: false });
+});
 app.post('/api/ai/analyze', checkAiRateLimit, (req, res) => {
   handleAnalyze(req, res);
 });
 app.post('/api/ai/stream', checkAiRateLimit, (req, res) => {
-  req.body = { ...(req.body && typeof req.body === 'object' ? req.body : {}), stream: true };
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    req.body = { ...req.body, stream: true };
+  }
   handleAnalyze(req, res);
 });
 app.all(['/api/ai/analyze', '/api/ai/stream'], (_req, res) => {
   res.setHeader('Allow', 'POST');
-  res.status(405).json({ error: 'Method not allowed' });
+  res.status(405).json({ error: 'Method not allowed', code: 'METHOD_NOT_ALLOWED', retryable: false });
 });
 
 app.all('/api/omm', (req, res) => ommHandler(req, res));

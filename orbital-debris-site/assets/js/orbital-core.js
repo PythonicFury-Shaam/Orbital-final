@@ -807,6 +807,7 @@ export async function askOrbitalAnalyst({ mode = 'general', question, context = 
 /**
  * Real SSE streaming client for the AI Orbital Analyst.
  * Emits incremental tokens via onDelta(chunkText, accumulatedText).
+ * Gracefully falls back to non-streaming /api/ai/analyze if SSE transport is unavailable or interrupted before emitting text.
  */
 export async function askOrbitalAnalystStream({
   mode = 'general',
@@ -819,9 +820,57 @@ export async function askOrbitalAnalystStream({
   const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const timeoutCtrl = new AbortController();
   const timer = setTimeout(() => timeoutCtrl.abort(new Error('AI request timed out.')), 52000);
-  const combinedSignal = signal && typeof AbortSignal.any === 'function'
-    ? AbortSignal.any([signal, timeoutCtrl.signal])
-    : (signal || timeoutCtrl.signal);
+  const cleanupFns = [];
+  let combinedSignal = timeoutCtrl.signal;
+  if (signal) {
+    if (typeof AbortSignal.any === 'function') {
+      combinedSignal = AbortSignal.any([signal, timeoutCtrl.signal]);
+    } else {
+      const merged = new AbortController();
+      const onExternalAbort = () => merged.abort(signal.reason);
+      const onTimeoutAbort = () => merged.abort(timeoutCtrl.signal.reason);
+      if (signal.aborted) merged.abort(signal.reason);
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+      timeoutCtrl.signal.addEventListener('abort', onTimeoutAbort, { once: true });
+      cleanupFns.push(() => {
+        signal.removeEventListener('abort', onExternalAbort);
+        timeoutCtrl.signal.removeEventListener('abort', onTimeoutAbort);
+      });
+      combinedSignal = merged.signal;
+    }
+  }
+
+  const NON_FALLBACK_CODES = new Set([
+    'KEY_MISSING',
+    'AUTH_ERROR',
+    'RATE_LIMIT',
+    'INVALID_MODE',
+    'INVALID_BODY',
+    'INVALID_JSON',
+    'EMPTY_QUESTION',
+    'INVALID_REQUEST',
+    'MODEL_UNAVAILABLE',
+    'PAYLOAD_TOO_LARGE'
+  ]);
+
+  const tryNonStreamingFallback = async (reasonErr) => {
+    if (signal?.aborted || reasonErr?.name === 'AbortError') throw reasonErr;
+    if (reasonErr?.code && NON_FALLBACK_CODES.has(reasonErr.code)) throw reasonErr;
+    const json = await askOrbitalAnalyst({ mode, question, context, signal: combinedSignal });
+    const answer = typeof json.answer === 'string' ? json.answer.trim() : '';
+    if (!answer) throw reasonErr || new Error('AI service returned an empty response.');
+    if (onMeta) onMeta(json);
+    if (onDelta) onDelta(answer, answer);
+    return {
+      ...json,
+      answer,
+      streamed: false,
+      firstTokenMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart),
+      totalMs: json.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
+    };
+  };
+
+  let receivedAnyDelta = false;
 
   try {
     const response = await fetch(AI_STREAM_URL, {
@@ -848,10 +897,14 @@ export async function askOrbitalAnalystStream({
         const err = new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
         err.code = json.code || `HTTP_${response.status}`;
         err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
+        // If streaming route is specifically unsupported/misrouted (404/502/504), try non-streaming once
+        if (response.status === 404 || response.status === 502 || response.status === 504) {
+          return await tryNonStreamingFallback(err);
+        }
         throw err;
       }
       const answer = typeof json.answer === 'string' ? json.answer : '';
-      if (!answer) throw new Error('AI service returned an empty response.');
+      if (!answer) return await tryNonStreamingFallback(new Error('AI service returned an empty response.'));
       if (onMeta) onMeta(json);
       if (onDelta) onDelta(answer, answer);
       return {
@@ -864,7 +917,7 @@ export async function askOrbitalAnalystStream({
     }
 
     if (!response.body || typeof response.body.getReader !== 'function') {
-      throw new Error('Browser streaming body is unavailable.');
+      return await tryNonStreamingFallback(new Error('Browser streaming body is unavailable.'));
     }
 
     const reader = response.body.getReader();
@@ -894,6 +947,7 @@ export async function askOrbitalAnalystStream({
         metaInfo = parsed || {};
         if (onMeta) onMeta(metaInfo);
       } else if (eventType === 'delta' && parsed?.text) {
+        receivedAnyDelta = true;
         if (firstTokenMs === null) {
           firstTokenMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart);
         }
@@ -925,7 +979,7 @@ export async function askOrbitalAnalystStream({
       const err = new Error('The AI model returned an empty stream. Please retry.');
       err.code = 'EMPTY_RESPONSE';
       err.retryable = true;
-      throw err;
+      return await tryNonStreamingFallback(err);
     }
 
     return {
@@ -936,8 +990,20 @@ export async function askOrbitalAnalystStream({
       firstTokenMs: doneInfo.firstTokenMs ?? firstTokenMs,
       totalMs: doneInfo.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
     };
+  } catch (err) {
+    if (!receivedAnyDelta && !signal?.aborted && err?.name !== 'AbortError' && !NON_FALLBACK_CODES.has(err?.code)) {
+      if (err?.code === 'EMPTY_RESPONSE' || err?.code === 'STREAM_ERROR') {
+        try {
+          return await tryNonStreamingFallback(err);
+        } catch {
+          throw err;
+        }
+      }
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
+    cleanupFns.forEach((fn) => fn());
   }
 }
 

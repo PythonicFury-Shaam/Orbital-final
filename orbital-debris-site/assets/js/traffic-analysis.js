@@ -102,6 +102,10 @@ function syncTaTimeUI() {
   if (lbl) {
     lbl.textContent = timeMode === 'utc' ? 'Start (UTC)' : `Start (${getLocalTimeZone()})`;
   }
+  const socHdr = el('socTcaHeader');
+  if (socHdr) {
+    socHdr.textContent = timeMode === 'utc' ? 'TCA (UTC)' : `TCA (${getLocalTimeZone()})`;
+  }
 }
 
 // Canvas DPI helper
@@ -426,8 +430,9 @@ function drawSepChart(hoverIdx = -1) {
   ctx.strokeStyle = '#38d9f5';
   ctx.lineWidth = 2;
   ctx.beginPath();
+  const denom = Math.max(1, lastSepSeries.length - 1);
   lastSepSeries.forEach((s, i) => {
-    const x = padL + (i / (lastSepSeries.length - 1)) * plotW;
+    const x = padL + (i / denom) * plotW;
     const y = padT + plotH - (s.separationKm / maxD) * plotH;
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
@@ -435,7 +440,7 @@ function drawSepChart(hoverIdx = -1) {
 
   if (hoverIdx >= 0 && lastSepSeries[hoverIdx]) {
     const s = lastSepSeries[hoverIdx];
-    const x = padL + (hoverIdx / (lastSepSeries.length - 1)) * plotW;
+    const x = padL + (hoverIdx / denom) * plotW;
     const y = padT + plotH - (s.separationKm / maxD) * plotH;
     ctx.fillStyle = '#fb7185';
     ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill();
@@ -445,8 +450,9 @@ function drawSepChart(hoverIdx = -1) {
 el('sepChart').addEventListener('pointermove', (e) => {
   if (!lastSepSeries.length) return;
   const rect = e.target.getBoundingClientRect();
+  const plotW = Math.max(1, rect.width - 68);
   const x = e.clientX - rect.left;
-  const idx = Math.min(lastSepSeries.length - 1, Math.max(0, Math.round(((x - 52) / (rect.width - 68)) * (lastSepSeries.length - 1))));
+  const idx = Math.min(lastSepSeries.length - 1, Math.max(0, Math.round(((x - 52) / plotW) * Math.max(0, lastSepSeries.length - 1))));
   drawSepChart(idx);
   const s = lastSepSeries[idx];
   const tip = el('sepTooltip');
@@ -658,7 +664,11 @@ mountAiAnalyst(el('aiAnalyst'), {
   ],
   getContext: () => ({
     source: catalogData?.format || 'unknown',
-    dataState: catalogData?.source === 'demo' ? 'synthetic' : (catalogData?.cacheHit ? 'cached' : 'live'),
+    dataState: catalogData?.source === 'demo'
+      ? 'synthetic'
+      : catalogData?.source === 'celestrak-fallback'
+        ? 'fallback'
+        : (catalogData?.cacheHit ? 'cached' : 'live'),
     fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
     totalObjects: allObjects.length,
     starlinkCount: allObjects.filter((o) => o.constellation === 'Starlink').length,

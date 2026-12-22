@@ -1,16 +1,19 @@
-# ORBITAL — Orbital Debris Experience
+# ORBITAL — Orbital Debris Experience (Frontend Directory)
+
+> **Documentation note**: For full architecture, KeepTrack API V4 integration, Gemini AI Orbital Analyst setup, deployment, and automated testing instructions, see the repository root [`../README.md`](../README.md) and [`../DEPLOYMENT.md`](../DEPLOYMENT.md).
 
 A responsive cinematic orbital story with three interactive tools: an orbital visualiser, traffic analysis, and a trajectory and collision lab.
 
 ## Run locally
 
-The static pages can be served by any local web server. To also run the CelesTrak feed endpoints, use the Vercel CLI from this directory:
+Run the unified Express backend and static site from the **repository root** (Node.js `>=20`):
 
-```powershell
-npx vercel dev
+```bash
+npm install
+npm run dev
 ```
 
-Then open the local URL printed by Vercel. The visualiser prefers CelesTrak GP OMM JSON from `/api/omm` and falls back to the existing `/api/tle` TLE endpoint; without either function, the tools clearly switch to synthetic demonstration data.
+For legacy standalone static/CelesTrak GP station testing from this directory, `npx vercel dev` serves the older `/api/omm` and `/api/tle` handlers (limited to CelesTrak GP stations). Without live feeds, the tools clearly switch to synthetic demonstration data.
 
 Three.js and satellite.js are served locally from `assets/vendor` so the simulator does not depend on a third-party JavaScript CDN at startup; their MIT license notices are included beside the files. GSAP and Google Fonts are optional asynchronous enhancements, and the homepage retains a native scrolling fallback. The homepage sequence uses 172 optimized JPEG frames extracted from the supplied 1280×720 scroll-animation video, ending on the final supplied frame.
 

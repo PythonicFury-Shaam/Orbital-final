@@ -1513,5 +1513,19 @@
   .vis-rail-toggle{display:none}
   .vis-left-rail.is-collapsed,.vis-right-rail.is-collapsed{transform:none;opacity:1;pointer-events:auto}
   .vis-perf-chip{position:static;transform:none;margin:0 14px;justify-content:space-between;border-radius:12px}
+  .vis-camera-chip{max-width:calc(100% - 28px);flex-wrap:wrap;justify-content:center;text-align:center}
 }
 
+/* Accessibility & Overflow Guards */
+.ta-canvas-box,.ta-donut-card,.ta-socrates-card,.ta-ca-card,.ta-chart-card,.ta-sep-card{min-width:0}
+.cr-select:focus-visible,.cr-input:focus-visible,.cr-range:focus-visible,.cr-menu-btn:focus-visible,
+.cr-home-link:focus-visible,.vis-step-btn:focus-visible,.vis-rate-select:focus-visible,
+.ta-seg-toggle button:focus-visible,.ta-legend-btn:focus-visible,.ta-view-all-btn:focus-visible,
+.lab-help-btn:focus-visible,.ai-preset-btn:focus-visible,.primary-button:focus-visible,
+.vis-details-summary:focus-visible,.vis-transparency summary:focus-visible,
+.vis-search-item:focus-visible,.vis-chip-dismiss:focus-visible,.cr-footer-attr a:focus-visible{
+  outline:2px solid var(--cr-cyan);
+  outline-offset:2px;
+}
+.vis-loading-chip{flex-wrap:wrap;justify-content:center;text-align:center}
+.ta-card-head{flex-wrap:wrap}

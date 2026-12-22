@@ -38,7 +38,8 @@ const cache = {
   socratesInFlight: null,
   debrisCount: null,
   accounting: null,
-  lastCacheHit: false
+  lastCacheHit: false,
+  objectIndex: new Map()
 };
 
 const PREVIEW_MAX_OBJECTS = 3000;
@@ -516,6 +517,28 @@ async function fetchKeepTrackCatalogue() {
     objects: previewTuples
   });
 
+  const nextIndex = new Map();
+  for (const rec of classified) {
+    nextIndex.set(String(rec.id), {
+      id: rec.id,
+      name: rec.name,
+      objectType: rec.objectType,
+      status: rec.status,
+      constellation: rec.constellation,
+      category: rec.category,
+      regime: rec.regime,
+      country: rec.country,
+      source: rec.source,
+      epochIso: rec.epochMs ? new Date(rec.epochMs).toISOString() : null,
+      meanAltKm: Number.isFinite(rec.elements?.meanAltKm) ? Math.round(rec.elements.meanAltKm) : null,
+      perigeeAltKm: Number.isFinite(rec.elements?.perigeeAltKm) ? Math.round(rec.elements.perigeeAltKm) : null,
+      apogeeAltKm: Number.isFinite(rec.elements?.apogeeAltKm) ? Math.round(rec.elements.apogeeAltKm) : null,
+      inclinationDeg: Number.isFinite(rec.elements?.incDeg) ? Number(rec.elements.incDeg.toFixed(2)) : null,
+      eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null,
+      meanMotionRevDay: Number.isFinite(rec.elements?.meanMotionRevDay) ? Number(rec.elements.meanMotionRevDay.toFixed(4)) : null
+    });
+  }
+
   cache.cataloguePayload = payloadStr;
   cache.catalogueGzip = zlib.gzipSync(Buffer.from(payloadStr, 'utf8'), { level: 6 });
   cache.previewPayload = previewStr;
@@ -523,6 +546,7 @@ async function fetchKeepTrackCatalogue() {
   cache.previewCount = previewTuples.length;
   cache.summary = summary;
   cache.accounting = accounting;
+  cache.objectIndex = nextIndex;
   cache.etag = newEtag;
   cache.fetchedAt = nowIso;
   cache.sourceUpdatedAt = summary.sourceUpdatedAt;
@@ -546,7 +570,7 @@ async function fetchFallbackCatalogue(reason) {
   const summary = computeSummary(classified, {
     source: 'celestrak-fallback',
     sourceLabel: 'CelesTrak GP Stations (Fallback)',
-    attribution: 'CelesTrak public GP feed. Configure KEEPTRACK_API_KEY on the server for the full 51,000+ KeepTrack V4 catalogue.',
+    attribution: 'CelesTrak public GP feed. Configure KEEPTRACK_API_KEY on the server for the full KeepTrack V4 orbital catalogue.',
     fetchedAt: nowIso,
     sourceUpdatedAt: nowIso,
     etag: null,
@@ -571,6 +595,24 @@ async function fetchFallbackCatalogue(reason) {
     summary,
     objects: tuples
   });
+  const nextIndex = new Map();
+  for (const rec of classified) {
+    nextIndex.set(String(rec.id), {
+      id: rec.id,
+      name: rec.name,
+      objectType: rec.objectType,
+      status: rec.status,
+      constellation: rec.constellation,
+      category: rec.category,
+      regime: rec.regime,
+      country: rec.country,
+      source: rec.source,
+      epochIso: rec.epochMs ? new Date(rec.epochMs).toISOString() : null,
+      meanAltKm: Number.isFinite(rec.elements?.meanAltKm) ? Math.round(rec.elements.meanAltKm) : null,
+      inclinationDeg: Number.isFinite(rec.elements?.incDeg) ? Number(rec.elements.incDeg.toFixed(2)) : null,
+      eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null
+    });
+  }
   cache.cataloguePayload = fallbackStr;
   cache.catalogueGzip = zlib.gzipSync(Buffer.from(fallbackStr, 'utf8'), { level: 6 });
   cache.previewPayload = fallbackStr;
@@ -578,6 +620,7 @@ async function fetchFallbackCatalogue(reason) {
   cache.previewCount = tuples.length;
   cache.summary = summary;
   cache.accounting = accounting;
+  cache.objectIndex = nextIndex;
   cache.etag = null;
   cache.fetchedAt = nowIso;
   cache.sourceUpdatedAt = nowIso;
@@ -624,7 +667,7 @@ async function ensureCatalogue(forceRefresh = false) {
       }
     }
 
-    await fetchFallbackCatalogue('KEEPTRACK_API_KEY is not configured on the server. Showing live CelesTrak GP stations fallback; add KEEPTRACK_API_KEY in server secrets for the full 51,000+ KeepTrack V4 catalogue.');
+    await fetchFallbackCatalogue('KEEPTRACK_API_KEY is not configured on the server. Showing live CelesTrak GP stations fallback; add KEEPTRACK_API_KEY in server secrets for the full KeepTrack V4 orbital catalogue.');
   })().finally(() => {
     cache.inFlight = null;
   });
@@ -718,9 +761,15 @@ function getCachedSummary() {
   return cache.summary;
 }
 
+function getObjectById(id) {
+  if (!id || !cache.objectIndex) return null;
+  return cache.objectIndex.get(String(id).trim()) || null;
+}
+
 module.exports = {
   ensureCatalogue,
   ensureSocrates,
   getStatus,
-  getCachedSummary
+  getCachedSummary,
+  getObjectById
 };

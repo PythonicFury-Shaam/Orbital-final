@@ -55,7 +55,7 @@
   </header>
 
   <main class="ta-main">
-    <p class="field-note" id="feedWarning" hidden style="margin:0 0 12px;color:#fcd38d"></p>
+    <p class="field-note" id="feedWarning" role="alert" hidden style="margin:0 0 12px;color:#fcd38d"></p>
 
     <!-- Top Bento Row -->
     <section class="ta-bento-top" aria-label="Catalogue overview metrics and distributions">
@@ -253,11 +253,11 @@
       <h3 id="socModalTitle">SOCRATES Reported Conjunctions</h3>
       <button type="button" class="cr-btn cr-btn-sm" id="closeSocModalBtn">Close</button>
     </div>
-    <p class="field-note">Provider-reported screening metrics from KeepTrack API V4 (`/v4/socrates/latest`). Distinct from local browser SGP4 calculations.</p>
+    <p class="field-note">Provider-reported screening metrics from KeepTrack API V4 (<code>/v4/socrates/latest</code>). Distinct from local browser SGP4 calculations.</p>
     <div class="socrates-table-wrap">
       <table class="socrates-table">
         <thead>
-          <tr><th>TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob</th><th>Action</th></tr>
+          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob</th><th>Action</th></tr>
         </thead>
         <tbody id="socModalBody"></tbody>
       </table>
