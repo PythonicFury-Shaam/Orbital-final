@@ -16,13 +16,10 @@ const video = $('introVideo');
 const earthLayer = $('heroEarthLayer');
 const portalCanvas = $('portalCanvas');
 const portalCtx = portalCanvas ? portalCanvas.getContext('2d') : null;
-const heroContent = $('heroContent');
-const heroScrim = $('heroScrim');
 const portalPhaseLabel = $('portalPhaseLabel');
 const portalProgressBar = $('portalProgressBar');
 const heroScrollCue = $('heroScrollCue');
 const playIntroBtn = $('playIntroBtn');
-const stage1Desc = $('stage1Desc');
 const stageEls = [1, 2, 3].map((n) => $(`stage${n}`));
 const tickEls = Array.from(document.querySelectorAll('#stageTicks span'));
 
@@ -36,11 +33,19 @@ let lastProgress = 0;
 let loadWatchdog = 0;
 let deferredAssetsLoaded = false;
 
-// Independent one-shot timer queue for the three-stage narrative sequence
-// (completely decoupled from video loop events so looping never restarts text)
-let introTimers = [];
-let introSequenceCompleted = false;
-let introSequenceStarted = false;
+// Independent, indefinitely looping foreground text timeline
+// Completely decoupled from both scroll position and background video loops.
+// Durations scaled by copy length: entrance (~1.0s) + comfortable reading (6.5–8.5s) + smooth crossfade (~0.9s).
+const TEXT_STATES = [
+  { stage: 1, holdMs: 6800 }, // ORBITAL intro (concise)
+  { stage: 2, holdMs: 9200 }, // A Changing Orbital Environment (longer statement)
+  { stage: 3, holdMs: 8200 }  // Understanding Orbital Activity (lead + 4 capabilities)
+];
+const CROSSFADE_LEAD_MS = 260;
+
+let textTimer = 0;
+let currentStateIdx = 0;
+let textLoopRunning = false;
 
 // Precomputed 3D depth stars & foreground passing satellites for the scroll portal
 const portalStars = Array.from({ length: 165 }, (_, i) => {
@@ -100,16 +105,14 @@ function clearWatchdog() {
   }
 }
 
-function clearIntroTimers() {
-  introTimers.forEach((id) => clearTimeout(id));
-  introTimers = [];
+function clearTextTimer() {
+  if (textTimer) {
+    clearTimeout(textTimer);
+    textTimer = 0;
+  }
 }
 
-function queueIntroStep(delayMs, fn) {
-  introTimers.push(setTimeout(fn, delayMs));
-}
-
-function setActiveStage(stageNumber, exitPrevious = true) {
+function applyTextStage(stageNumber, exitingStageNumber = 0) {
   if (hero) hero.dataset.introStage = String(stageNumber);
   stageEls.forEach((el, idx) => {
     if (!el) return;
@@ -118,7 +121,7 @@ function setActiveStage(stageNumber, exitPrevious = true) {
       el.classList.remove('is-exiting');
       el.classList.add('is-active');
       el.setAttribute('aria-hidden', 'false');
-    } else if (exitPrevious && el.classList.contains('is-active')) {
+    } else if (num === exitingStageNumber) {
       el.classList.remove('is-active');
       el.classList.add('is-exiting');
       el.setAttribute('aria-hidden', 'true');
@@ -128,71 +131,66 @@ function setActiveStage(stageNumber, exitPrevious = true) {
     }
   });
   tickEls.forEach((tick, idx) => {
-    const num = idx + 1;
-    tick.classList.toggle('is-active', num === stageNumber);
-    tick.classList.toggle('is-done', num < stageNumber);
+    tick.classList.toggle('is-active', idx + 1 === stageNumber);
   });
 }
 
-function showFinalSettledState() {
-  clearIntroTimers();
-  introSequenceStarted = true;
-  introSequenceCompleted = true;
-  if (stage1Desc) stage1Desc.classList.add('is-revealed');
-  setActiveStage(3, false);
-  if (hero) hero.dataset.cue = 'visible';
+function scheduleNextTextStep() {
+  if (!textLoopRunning || document.hidden) return;
+  clearTextTimer();
+  const state = TEXT_STATES[currentStateIdx];
+  textTimer = setTimeout(() => {
+    if (!textLoopRunning || document.hidden) return;
+    const outgoingNum = state.stage;
+    const nextIdx = (currentStateIdx + 1) % TEXT_STATES.length;
+    const incomingNum = TEXT_STATES[nextIdx].stage;
+
+    // Begin smooth exit on outgoing state first; overlap entrance slightly for zero blank gap
+    const outEl = stageEls[outgoingNum - 1];
+    if (outEl) {
+      outEl.classList.remove('is-active');
+      outEl.classList.add('is-exiting');
+      outEl.setAttribute('aria-hidden', 'true');
+    }
+
+    textTimer = setTimeout(() => {
+      if (!textLoopRunning || document.hidden) return;
+      currentStateIdx = nextIdx;
+      applyTextStage(incomingNum, outgoingNum);
+      scheduleNextTextStep();
+    }, shouldUseReducedMotion() ? 180 : CROSSFADE_LEAD_MS);
+  }, state.holdMs);
 }
 
-function startIntroSequence() {
-  if (introSequenceStarted || introSequenceCompleted) return;
-  introSequenceStarted = true;
-
-  if (shouldUseReducedMotion()) {
-    showFinalSettledState();
-    return;
+function startTextLoop(resetToFirst = false) {
+  if (resetToFirst) {
+    clearTextTimer();
+    textLoopRunning = false;
+    currentStateIdx = 0;
+    applyTextStage(TEXT_STATES[0].stage, 0);
   }
+  if (textLoopRunning) return;
+  textLoopRunning = true;
+  if (!resetToFirst) {
+    applyTextStage(TEXT_STATES[currentStateIdx].stage, 0);
+  }
+  scheduleNextTextStep();
+}
 
-  // Stage 1: ORBITAL title & tagline appear immediately; brief description follows smoothly
-  setActiveStage(1, false);
-  if (hero) hero.dataset.cue = 'hidden';
+function pauseTextLoop() {
+  clearTextTimer();
+}
 
-  queueIntroStep(750, () => {
-    if (stage1Desc) stage1Desc.classList.add('is-revealed');
-  });
+function resumeTextLoop() {
+  if (!textLoopRunning || textTimer || document.hidden) return;
+  // Ensure the active state stays crisp and continues its independent loop without jumping or duplicating timers
+  applyTextStage(TEXT_STATES[currentStateIdx].stage, 0);
+  scheduleNextTextStep();
+}
 
-  // Transition Stage 1 -> Stage 2 (The Problem)
-  queueIntroStep(4200, () => {
-    const s1 = stageEls[0];
-    if (s1) {
-      s1.classList.remove('is-active');
-      s1.classList.add('is-exiting');
-      s1.setAttribute('aria-hidden', 'true');
-    }
-  });
-
-  queueIntroStep(4750, () => {
-    setActiveStage(2, false);
-  });
-
-  // Transition Stage 2 -> Stage 3 (How ORBITAL Helps)
-  queueIntroStep(9100, () => {
-    const s2 = stageEls[1];
-    if (s2) {
-      s2.classList.remove('is-active');
-      s2.classList.add('is-exiting');
-      s2.setAttribute('aria-hidden', 'true');
-    }
-  });
-
-  queueIntroStep(9650, () => {
-    setActiveStage(3, false);
-  });
-
-  // Reveal SCROLL TO ENTER VISUALISER and keep it settled indefinitely
-  queueIntroStep(10650, () => {
-    introSequenceCompleted = true;
-    if (hero) hero.dataset.cue = 'visible';
-  });
+function stopTextLoop() {
+  clearTextTimer();
+  textLoopRunning = false;
 }
 
 function setHeroState(state) {
@@ -305,12 +303,12 @@ function renderPortalFrame(progress) {
   const cy = h * 0.5;
   const maxR = Math.hypot(w, h) * 0.58;
 
-  // Deepening space veil smoothly merging Earth poster into Visualiser space
-  const veilAlpha = Math.min(0.86, Math.pow(p, 1.35) * 0.84);
+  // Deepening space veil smoothly eclipsing the intro scene as user dives into Visualiser space
+  const veilAlpha = Math.min(0.98, Math.pow(p, 0.85) * 0.98);
   const veil = portalCtx.createRadialGradient(cx, cy, maxR * (0.14 + ease * 0.12), cx, cy, maxR * 0.95);
-  veil.addColorStop(0, `rgba(6, 20, 38, ${veilAlpha * 0.25})`);
-  veil.addColorStop(0.55, `rgba(3, 10, 22, ${veilAlpha * 0.88})`);
-  veil.addColorStop(1, `rgba(2, 6, 14, ${Math.min(1, veilAlpha + 0.12)})`);
+  veil.addColorStop(0, `rgba(6, 20, 38, ${Math.min(0.94, veilAlpha * 0.82)})`);
+  veil.addColorStop(0.55, `rgba(3, 10, 22, ${Math.min(0.98, veilAlpha * 0.96)})`);
+  veil.addColorStop(1, `rgba(2, 6, 14, ${Math.min(1, veilAlpha + 0.08)})`);
   portalCtx.fillStyle = veil;
   portalCtx.fillRect(0, 0, w, h);
 
@@ -404,23 +402,12 @@ function updateScrollPortal() {
   const inPortal = progress > 0.02;
   hero.dataset.phase = inPortal ? 'portal' : 'loop';
 
-  // If visitor scrolls before the timed intro finishes, cleanly settle it so it won't hijack scroll
-  if (inPortal && !introSequenceCompleted) {
-    showFinalSettledState();
-  }
+  // NOTE: Scrolling NEVER advances, skips, pauses, resets, or alters opacity/state of the foreground text timeline.
+  // The portal canvas layer naturally veils over the entire intro scene when the visitor chooses to dive in.
   if (inPortal) loadEarthFallbackNow();
 
-  // Phase 1 (0.0 -> 0.22): seamless video-to-Earth handover & narrative text fade
+  // Seamless background video-to-Earth layer scale/crossfade during portal dive
   const handover = Math.min(1, Math.max(0, progress / 0.22));
-  const textFade = Math.min(1, Math.max(0, progress / 0.16));
-
-  if (heroContent) {
-    heroContent.style.opacity = String(1 - textFade);
-    heroContent.style.transform = `translate3d(0, ${(-textFade * 28).toFixed(1)}px, 0) scale(${(1 - textFade * 0.035).toFixed(3)})`;
-  }
-  if (heroScrim) {
-    heroScrim.style.opacity = String(1 - handover * 0.72);
-  }
   if (video) {
     const vOpacity = Math.max(0, 1 - handover);
     const vScale = 1 + handover * 0.08;
@@ -485,11 +472,16 @@ if (video) {
 }
 
 const onVisibilityChange = () => {
-  if (!video || shouldUseReducedMotion() || hero?.dataset.state === 'fallback') return;
   if (document.hidden) {
-    if (!video.paused) video.pause();
-  } else if (lastProgress < 0.2 && hero?.dataset.state === 'playing') {
-    video.play().catch(() => {});
+    pauseTextLoop();
+    if (video && !shouldUseReducedMotion() && hero?.dataset.state !== 'fallback' && !video.paused) {
+      video.pause();
+    }
+  } else {
+    resumeTextLoop();
+    if (video && !shouldUseReducedMotion() && hero?.dataset.state === 'playing' && lastProgress < 0.2) {
+      video.play().catch(() => {});
+    }
   }
 };
 document.addEventListener('visibilitychange', onVisibilityChange);
@@ -527,10 +519,11 @@ const onReducedMotionChange = (event) => {
     if (video) video.pause();
     setHeroState('reduced');
     if (portalCanvas) portalCanvas.style.opacity = '0';
-    showFinalSettledState();
   } else {
     void startLoopingVideo();
   }
+  // Keep independent foreground text cycling smoothly under both motion settings
+  resumeTextLoop();
 };
 if (reducedMotionQuery.addEventListener) reducedMotionQuery.addEventListener('change', onReducedMotionChange);
 else if (reducedMotionQuery.addListener) reducedMotionQuery.addListener(onReducedMotionChange);
@@ -544,18 +537,18 @@ window.addEventListener('resize', () => {
 initOrbitalTransitions({
   page: 'home',
   onRestore: () => {
-    // Coming back from /visualiser via Browser Back (bfcache): land calmly on settled final state
+    // Coming back from /visualiser via Browser Back (bfcache): reset scroll & restart independent text loop cleanly
     portalHandoverDone = false;
     window.scrollTo(0, 0);
-    showFinalSettledState();
     updateScrollPortal();
+    startTextLoop(true);
     if (!shouldUseReducedMotion() && video && hero?.dataset.state !== 'fallback') {
       video.play().catch(() => {});
     }
   }
 });
 
-// Handle browser Back/Forward return (even without bfcache) so visitors don't bounce back or rewatch the intro
+// Handle browser Back/Forward return (even without bfcache) so we reset scroll cleanly to the homepage
 const navEntry = performance.getEntriesByType?.('navigation')?.[0];
 const returningHome = consumeReturningHomeFlag() || navEntry?.type === 'back_forward';
 if (returningHome) {
@@ -564,21 +557,19 @@ if (returningHome) {
   window.scrollTo(0, 0);
 }
 
-// Start immediately on page entry
+// Start all three independent systems cleanly on page entry
 if (shouldUseReducedMotion()) {
   setHeroState('reduced');
-  showFinalSettledState();
 } else {
   setHeroState('initializing');
   void startLoopingVideo();
-  if (returningHome) showFinalSettledState();
-  else startIntroSequence();
 }
+startTextLoop(true);
 updateScrollPortal();
 
 window.addEventListener('pagehide', () => {
   clearWatchdog();
-  clearIntroTimers();
+  stopTextLoop();
   if (scrollRaf) cancelAnimationFrame(scrollRaf);
   window.removeEventListener('scroll', requestScrollUpdate);
   document.removeEventListener('visibilitychange', onVisibilityChange);
