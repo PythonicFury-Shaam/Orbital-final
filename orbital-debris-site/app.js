@@ -1,690 +1,315 @@
 const $ = (id) => document.getElementById(id);
-const frameCount = 107;
-const initialFrameIndex = 0;
-const COLLISION_END_INDEX = 76; // frame-077.webp: last pure explosive debris frame
-const EARTH_START_INDEX = 77;   // frame-078.webp: first pure wide Earth reveal frame
-const BRIDGE_START = 0.61;
-const BRIDGE_END = 0.79;
-const frames = new Array(frameCount);
-const framePromises = new Array(frameCount);
-const failedFrames = new Set();
-let loaded = 0;
 
-const sequenceCanvas = $('sequence');
-const sequenceCtx = sequenceCanvas.getContext('2d', { alpha: false, desynchronized: true });
-const sweepLayerCanvas = document.createElement('canvas');
-const sweepLayerCtx = sweepLayerCanvas.getContext('2d');
+const DESKTOP_VIDEO_SRC = '/assets/video/orbital-intro.mp4';
+const MOBILE_VIDEO_SRC = '/assets/video/orbital-intro-mobile.mp4';
+
+const hero = $('home');
+const video = $('introVideo');
+const topbar = $('topbar');
+const heroIntroMark = $('heroIntroMark');
+const heroContent = $('heroContent');
+const heroScrollCue = $('heroScrollCue');
+const playIntroBtn = $('playIntroBtn');
+const soundToggleBtn = $('soundToggleBtn');
+const soundIcon = $('soundIcon');
+const soundLabel = $('soundLabel');
+const skipIntroBtn = $('skipIntroBtn');
+const replayIntroBtn = $('replayIntroBtn');
+
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-let prefersReducedMotion = reducedMotionQuery.matches;
+const mobileQuery = window.matchMedia('(max-width: 720px)');
 
-let currentFrame = initialFrameIndex;
-let currentProgress = 0;
-let scrollDirection = 1;
-let lastRenderKey = '';
-const supportsImageBitmap = typeof createImageBitmap === 'function';
+let currentVideoSrc = '';
+let introFinished = false;
+let hasEndedGuardTriggered = false;
+let loadWatchdog = 0;
 
-const captions = [
-  [0, '01 / ORBITAL ENTRY'],
-  [0.14, '02 / SATELLITE ACTIVITY'],
-  [0.30, '03 / CONVERGENCE'],
-  [0.49, '04 / IMPACT & BREAKUP'],
-  [0.61, '05 / THROUGH THE DEBRIS FIELD'],
-  [0.79, '06 / EARTH FROM ORBIT'],
-  [0.92, '07 / ORBITAL, OPEN']
-];
-
-const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
-const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-
-const isFrameReady = (img) => Boolean(img && ((img.width > 0 && img.height > 0) || (img.complete && img.naturalWidth > 0)));
-const getFrameWidth = (img) => img.naturalWidth || img.width;
-const getFrameHeight = (img) => img.naturalHeight || img.height;
-
-// Deterministic pseudo-random streak field so forward and backward scrubbing stay physically identical
-const sweepParticles = (() => {
-  let seed = 419273;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  return Array.from({ length: 120 }, () => ({
-    x: rand() * 1.4 - 0.2,
-    y: rand() * 1.2 - 0.1,
-    angle: (rand() - 0.5) * 0.42 - 0.12,
-    depth: 0.3 + rand() * 1.35,
-    length: 0.05 + rand() * 0.22,
-    width: 0.8 + rand() * 2.1,
-    warmth: rand(),
-    phase: rand()
-  }));
-})();
-
-function getCoverRect(img, cw, ch, focalX = 0.5, focalY = 0.5) {
-  const iw = getFrameWidth(img);
-  const ih = getFrameHeight(img);
-  const scale = Math.max(cw / iw, ch / ih);
-  const w = iw * scale;
-  const h = ih * scale;
-  return {
-    x: (cw - w) * focalX,
-    y: (ch - h) * focalY,
-    w,
-    h
-  };
-}
-
-function drawImageTransformed(ctx, img, cw, ch, scale, tx, ty, rot, alpha = 1, focalX = 0.5, focalY = 0.5) {
-  if (!isFrameReady(img) || alpha <= 0.004) return;
-  const rect = getCoverRect(img, cw, ch, focalX, focalY);
-  ctx.save();
-  ctx.globalAlpha = clamp(alpha, 0, 1);
-  ctx.translate(cw * 0.5 + tx, ch * 0.5 + ty);
-  if (rot) ctx.rotate(rot);
-  ctx.scale(scale, scale);
-  ctx.drawImage(img, rect.x - cw * 0.5, rect.y - ch * 0.5, rect.w, rect.h);
-  ctx.restore();
-}
-
-function ensureSweepLayerSize(cw, ch) {
-  if (sweepLayerCanvas.width !== cw || sweepLayerCanvas.height !== ch) {
-    sweepLayerCanvas.width = cw;
-    sweepLayerCanvas.height = ch;
-    sweepLayerCtx.imageSmoothingEnabled = true;
-    sweepLayerCtx.imageSmoothingQuality = 'high';
+function clearWatchdog() {
+  if (loadWatchdog) {
+    clearTimeout(loadWatchdog);
+    loadWatchdog = 0;
   }
 }
 
-function drawFeatheredLayer(img, cw, ch, scale, tx, ty, rot, alpha, edgeProgress, reverseEdge) {
-  if (!isFrameReady(img) || alpha <= 0.004) return;
-  ensureSweepLayerSize(cw, ch);
-  sweepLayerCtx.clearRect(0, 0, cw, ch);
-  sweepLayerCtx.globalCompositeOperation = 'source-over';
-  drawImageTransformed(sweepLayerCtx, img, cw, ch, scale, tx, ty, rot, 1);
-
-  if (edgeProgress < 0.995) {
-    const feather = cw * 0.34;
-    const sweepCenter = reverseEdge
-      ? cw * (1.18 - edgeProgress * 1.48)
-      : cw * (0.95 - edgeProgress * 1.3);
-    sweepLayerCtx.globalCompositeOperation = 'destination-in';
-    const mask = reverseEdge
-      ? sweepLayerCtx.createLinearGradient(sweepCenter - feather * 0.5, 0, sweepCenter + feather * 0.65, ch * 0.14)
-      : sweepLayerCtx.createLinearGradient(sweepCenter - feather * 0.65, 0, sweepCenter + feather * 0.5, ch * 0.14);
-    if (reverseEdge) {
-      mask.addColorStop(0, 'rgba(255,255,255,0)');
-      mask.addColorStop(0.55, 'rgba(255,255,255,0.65)');
-      mask.addColorStop(1, 'rgba(255,255,255,1)');
-    } else {
-      mask.addColorStop(0, 'rgba(255,255,255,1)');
-      mask.addColorStop(0.45, 'rgba(255,255,255,0.65)');
-      mask.addColorStop(1, 'rgba(255,255,255,0)');
-    }
-    sweepLayerCtx.fillStyle = mask;
-    sweepLayerCtx.fillRect(0, 0, cw, ch);
-    sweepLayerCtx.globalCompositeOperation = 'source-over';
-  }
-
-  sequenceCtx.save();
-  sequenceCtx.globalAlpha = clamp(alpha, 0, 1);
-  sequenceCtx.drawImage(sweepLayerCanvas, 0, 0);
-  sequenceCtx.restore();
+function syncSoundButton() {
+  if (!video || !soundToggleBtn) return;
+  const muted = Boolean(video.muted);
+  soundToggleBtn.setAttribute('aria-pressed', String(!muted));
+  soundToggleBtn.setAttribute('aria-label', muted ? 'Unmute introduction audio' : 'Mute introduction audio');
+  soundIcon.textContent = muted ? '✕' : '♪';
+  soundLabel.textContent = muted ? 'SOUND OFF' : 'SOUND ON';
 }
 
-function drawDirectionalEchoes(ctx, img, cw, ch, scale, tx, ty, rot, blurX, blurY, baseAlpha, steps = 4) {
-  if (!isFrameReady(img) || baseAlpha <= 0.004) return;
-  for (let i = steps; i >= 1; i--) {
-    const f = i / steps;
-    drawImageTransformed(
-      ctx,
-      img,
-      cw,
-      ch,
-      scale + f * 0.045,
-      tx + blurX * f,
-      ty + blurY * f,
-      rot,
-      baseAlpha * (1 - f * 0.72) * 0.34
-    );
+function setHeroState(state) {
+  if (!hero) return;
+  hero.dataset.state = state;
+
+  const isPlaying = state === 'playing';
+  const isBlocked = state === 'blocked';
+  const isDone = state === 'complete' || state === 'fallback' || state === 'reduced';
+
+  if (heroIntroMark) heroIntroMark.setAttribute('aria-hidden', String(!(isPlaying || isBlocked)));
+  if (heroContent) {
+    heroContent.setAttribute('aria-hidden', String(!isDone));
+    heroContent.inert = !isDone;
   }
-}
-
-function drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch) {
-  const intensity = Math.sin(Math.PI * b);
-  if (intensity <= 0.005) return;
-
-  const sweepX = cw * (1.15 - easeInOutCubic(b) * 1.32);
-  const sweepY = ch * (0.46 + (b - 0.5) * 0.08);
-
-  sequenceCtx.save();
-  sequenceCtx.globalCompositeOperation = 'screen';
-
-  const bandWidth = cw * (0.28 + intensity * 0.24);
-  const ribbon = sequenceCtx.createLinearGradient(sweepX - bandWidth, sweepY - ch * 0.25, sweepX + bandWidth, sweepY + ch * 0.22);
-  const warmAlpha = Math.max(0, 1 - b * 1.25) * intensity * 0.30;
-  const coolAlpha = Math.max(0, b * 1.15 - 0.15) * intensity * 0.38;
-  ribbon.addColorStop(0, 'rgba(0,0,0,0)');
-  ribbon.addColorStop(0.32, `rgba(233,164,94,${warmAlpha.toFixed(3)})`);
-  ribbon.addColorStop(0.55, `rgba(119,216,232,${(coolAlpha + intensity * 0.16).toFixed(3)})`);
-  ribbon.addColorStop(1, 'rgba(0,0,0,0)');
-  sequenceCtx.fillStyle = ribbon;
-  sequenceCtx.fillRect(0, 0, cw, ch);
-
-  const flareX = cw * (0.72 - b * 0.58);
-  const flareY = ch * (0.49 - Math.sin(b * Math.PI) * 0.03);
-  const flareRadius = Math.max(cw, ch) * (0.26 + intensity * 0.18);
-  const flare = sequenceCtx.createRadialGradient(flareX, flareY, 0, flareX, flareY, flareRadius);
-  flare.addColorStop(0, `rgba(220,242,255,${(intensity * 0.26).toFixed(3)})`);
-  flare.addColorStop(0.36, `rgba(92,188,232,${(intensity * 0.14).toFixed(3)})`);
-  flare.addColorStop(1, 'rgba(0,0,0,0)');
-  sequenceCtx.fillStyle = flare;
-  sequenceCtx.fillRect(0, 0, cw, ch);
-
-  const travel = (b - 0.5) * 1.95;
-  const speedScale = 1 + clamp(velocityBoost * 2.2, 0, 0.85);
-  const cx = cw * 0.5;
-  const cy = ch * 0.5;
-  sequenceCtx.lineCap = 'round';
-
-  for (let i = 0; i < sweepParticles.length; i++) {
-    const p = sweepParticles[i];
-    const radial = 0.28 + Math.pow(Math.abs(travel), 0.92) * p.depth * 0.85;
-    const basePx = ((p.x - travel * p.depth * 1.15 + 2.4) % 1.4 - 0.2) * cw;
-    const basePy = cy + ((p.y - 0.5) * ch) * (0.72 + radial * 0.55);
-    const len = cw * p.length * intensity * p.depth * speedScale * 0.85;
-    if (len < 3) continue;
-    const dirX = Math.cos(p.angle);
-    const dirY = Math.sin(p.angle) + ((basePy - cy) / Math.max(1, ch)) * 0.22;
-    const x1 = basePx - dirX * len * 0.65;
-    const y1 = basePy - dirY * len * 0.65;
-    const x2 = basePx + dirX * len * 0.35;
-    const y2 = basePy + dirY * len * 0.35;
-
-    const fadeEdge = clamp(1 - Math.abs(basePx - cx) / (cw * 0.72), 0, 1);
-    const alpha = intensity * (0.20 + 0.58 * fadeEdge) * (0.45 + 0.55 * (1 - Math.abs(p.phase - 0.5)));
-    if (alpha <= 0.015) continue;
-
-    const useWarm = p.warmth > b * 1.15;
-    sequenceCtx.strokeStyle = useWarm
-      ? `rgba(240,185,120,${alpha.toFixed(3)})`
-      : `rgba(148,224,244,${alpha.toFixed(3)})`;
-    sequenceCtx.lineWidth = Math.max(0.75, p.width * (cw / 1280) * (0.65 + intensity * 0.55));
-    sequenceCtx.beginPath();
-    sequenceCtx.moveTo(x1, y1);
-    sequenceCtx.lineTo(x2, y2);
-    sequenceCtx.stroke();
+  if (heroScrollCue) {
+    heroScrollCue.setAttribute('aria-hidden', String(!isDone));
+    heroScrollCue.tabIndex = isDone ? 0 : -1;
   }
 
-  sequenceCtx.restore();
+  if (playIntroBtn) playIntroBtn.hidden = !isBlocked;
+  if (soundToggleBtn) soundToggleBtn.hidden = !isPlaying;
+  if (skipIntroBtn) skipIntroBtn.hidden = !(isPlaying || isBlocked);
+  if (replayIntroBtn) replayIntroBtn.hidden = state !== 'complete';
+
+  syncSoundButton();
 }
 
-function drawSweepBridge(b, velocity, cw, ch) {
-  const exitIdx = findNearestLoadedFrame(COLLISION_END_INDEX);
-  const enterIdx = findNearestLoadedFrame(EARTH_START_INDEX);
-  const exitImg = exitIdx >= 0 ? frames[exitIdx] : null;
-  const enterImg = enterIdx >= 0 ? frames[enterIdx] : null;
-  if (!exitImg && !enterImg) return;
+function finishIntro(mode = 'complete') {
+  introFinished = true;
+  clearWatchdog();
+  if (video) {
+    video.pause();
+    video.muted = true;
+  }
+  setHeroState(mode);
+}
 
-  const bg = sequenceCtx.createRadialGradient(cw * 0.52, ch * 0.5, 0, cw * 0.52, ch * 0.5, Math.max(cw, ch) * 0.75);
-  bg.addColorStop(0, '#0c2035');
-  bg.addColorStop(0.55, '#050d1a');
-  bg.addColorStop(1, '#02060e');
-  sequenceCtx.fillStyle = bg;
-  sequenceCtx.fillRect(0, 0, cw, ch);
+function ensureVideoSource() {
+  if (!video) return '';
+  const desired = mobileQuery.matches ? MOBILE_VIDEO_SRC : DESKTOP_VIDEO_SRC;
+  if (currentVideoSrc !== desired) {
+    currentVideoSrc = desired;
+    video.src = desired;
+    video.load();
+  }
+  return desired;
+}
 
-  if (prefersReducedMotion) {
-    const alpha = easeInOutCubic(b);
-    if (exitImg) drawImageTransformed(sequenceCtx, exitImg, cw, ch, 1, 0, 0, 0, 1 - alpha);
-    if (enterImg) drawImageTransformed(sequenceCtx, enterImg, cw, ch, 1, 0, 0, 0, alpha);
+async function attemptAutoplay() {
+  if (!video) {
+    finishIntro('fallback');
+    return;
+  }
+  if (reducedMotionQuery.matches) {
+    finishIntro('reduced');
     return;
   }
 
-  const velocityBoost = Math.abs(velocity);
-  const sweepPeak = Math.sin(Math.PI * b);
+  introFinished = false;
+  hasEndedGuardTriggered = false;
+  video.loop = false;
+  video.muted = true;
+  video.defaultMuted = true;
+  video.playsInline = true;
+  ensureVideoSource();
 
-  if (exitImg && b < 0.68) {
-    const tExit = clamp(b / 0.68, 0, 1);
-    const exitAccel = Math.pow(tExit, 1.65);
-    const exitScale = 1.04 + Math.pow(tExit, 1.3) * 1.12;
-    const exitTx = -cw * Math.pow(tExit, 1.8) * 1.08;
-    const exitTy = -ch * Math.sin(tExit * Math.PI * 0.65) * 0.055;
-    const exitRot = -0.092 * Math.pow(tExit, 1.25);
-    const exitAlpha = tExit < 0.58 ? 1 : clamp(1 - (tExit - 0.58) / 0.42, 0, 1);
-    const trailX = cw * (0.04 + 0.14 * exitAccel);
-    const trailY = ch * 0.018 * exitAccel;
-
-    drawDirectionalEchoes(sequenceCtx, exitImg, cw, ch, exitScale, exitTx, exitTy, exitRot, trailX, trailY, exitAlpha * sweepPeak, 5);
-    drawFeatheredLayer(exitImg, cw, ch, exitScale, exitTx, exitTy, exitRot, exitAlpha, clamp((tExit - 0.15) / 0.85, 0, 1), false);
-  }
-
-  if (enterImg && b > 0.30) {
-    const tEnter = clamp((b - 0.30) / 0.70, 0, 1);
-    const settle = 1 - Math.pow(1 - tEnter, 2.55);
-    const enterScale = 1.48 - settle * 0.43; // lands precisely at 1.05 to match Act 5 pull-back settle
-    const enterTx = cw * (1 - settle) * 1.04;
-    const enterTy = ch * Math.sin((1 - settle) * Math.PI * 0.5) * 0.048;
-    const enterRot = (1 - settle) * 0.070;
-    const enterAlpha = tEnter < 0.16 ? easeOutCubic(tEnter / 0.16) : 1;
-    const trailX = -cw * (1 - settle) * 0.18;
-    const trailY = -ch * (1 - settle) * 0.022;
-
-    if (tEnter < 0.86) {
-      drawDirectionalEchoes(sequenceCtx, enterImg, cw, ch, enterScale, enterTx, enterTy, enterRot, trailX, trailY, enterAlpha * (1 - tEnter) * 0.95, 4);
+  // Never trap visitors on a stalled network request
+  clearWatchdog();
+  loadWatchdog = setTimeout(() => {
+    if (!introFinished && video.readyState < 2 && video.paused) {
+      finishIntro('fallback');
     }
-    if (tEnter < 0.46) {
-      drawFeatheredLayer(enterImg, cw, ch, enterScale, enterTx, enterTy, enterRot, enterAlpha, clamp(tEnter / 0.46, 0, 1), true);
+  }, 6000);
+
+  try {
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      await playPromise;
+    }
+    clearWatchdog();
+    if (!introFinished) setHeroState('playing');
+  } catch (err) {
+    clearWatchdog();
+    if (introFinished) return;
+    // Distinguish codec/load failures from autoplay policy rejections
+    if (video.error) {
+      finishIntro('fallback');
     } else {
-      drawImageTransformed(sequenceCtx, enterImg, cw, ch, enterScale, enterTx, enterTy, enterRot, enterAlpha);
+      setHeroState('blocked');
     }
   }
-
-  drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch);
 }
 
-function progressToTimeline(progress) {
-  const p = clamp(progress, 0, 1);
-  if (p <= BRIDGE_START) {
-    const t = p / BRIDGE_START;
-    return {
-      mode: 'collision',
-      localProgress: t,
-      frameIndex: Math.round(t * COLLISION_END_INDEX)
-    };
+function replayIntro() {
+  if (!video) return;
+  introFinished = false;
+  hasEndedGuardTriggered = false;
+  ensureVideoSource();
+  try {
+    video.currentTime = 0;
+  } catch (_err) {
+    // Ignore seek errors before metadata is ready
   }
-  if (p < BRIDGE_END) {
-    const b = (p - BRIDGE_START) / (BRIDGE_END - BRIDGE_START);
-    return {
-      mode: 'bridge',
-      bridgeProgress: b,
-      frameIndex: b < 0.5 ? COLLISION_END_INDEX : EARTH_START_INDEX
-    };
+  video.muted = true;
+  setHeroState('playing');
+  const playPromise = video.play();
+  if (playPromise && typeof playPromise.catch === 'function') {
+    playPromise.catch(() => {
+      if (video.error) finishIntro('fallback');
+      else setHeroState('blocked');
+    });
   }
-  const t = (p - BRIDGE_END) / (1 - BRIDGE_END);
-  return {
-    mode: 'earth',
-    localProgress: t,
-    frameIndex: EARTH_START_INDEX + Math.round(t * (frameCount - 1 - EARTH_START_INDEX))
-  };
 }
 
-function fitSequence() {
-  const parent = sequenceCanvas.parentElement;
-  const w = parent.clientWidth || innerWidth;
-  const h = parent.clientHeight || innerHeight;
-  // High-clarity Retina DPR budget (up to 2x within ~5.2M pixels)
-  const dpr = Math.min(devicePixelRatio || 1, 2, Math.sqrt(5200000 / Math.max(1, w * h)));
-  sequenceCanvas.width = Math.max(1, Math.round(w * dpr));
-  sequenceCanvas.height = Math.max(1, Math.round(h * dpr));
-  sequenceCtx.imageSmoothingEnabled = true;
-  sequenceCtx.imageSmoothingQuality = 'high';
-  renderSequence(currentProgress, 0, true);
-}
+if (video) {
+  video.addEventListener('playing', () => {
+    clearWatchdog();
+    if (!introFinished) setHeroState('playing');
+  });
 
-function updateFrameLoadProgress() {
-  $('loadbar').style.width = Math.min(100, (loaded / frameCount) * 100) + '%';
-}
+  // Hand off to the exact final-frame Earth image just before decoder flush to avoid black flashes
+  video.addEventListener('timeupdate', () => {
+    if (introFinished || hasEndedGuardTriggered) return;
+    if (Number.isFinite(video.duration) && video.duration > 0 && video.duration - video.currentTime <= 0.14) {
+      hasEndedGuardTriggered = true;
+      finishIntro('complete');
+    }
+  });
 
-function findNearestLoadedFrame(targetIndex) {
-  if (isFrameReady(frames[targetIndex])) return targetIndex;
-  const inEarth = targetIndex >= EARTH_START_INDEX;
-  const minBound = inEarth ? EARTH_START_INDEX : 0;
-  const maxBound = inEarth ? frameCount - 1 : COLLISION_END_INDEX;
-  for (let offset = 1; offset <= maxBound - minBound; offset++) {
-    const prev = targetIndex - offset;
-    if (prev >= minBound && isFrameReady(frames[prev])) return prev;
-    const next = targetIndex + offset;
-    if (next <= maxBound && isFrameReady(frames[next])) return next;
-  }
-  for (let offset = 1; offset < frameCount; offset++) {
-    const prev = targetIndex - offset;
-    if (prev >= 0 && isFrameReady(frames[prev])) return prev;
-    const next = targetIndex + offset;
-    if (next < frameCount && isFrameReady(frames[next])) return next;
-  }
-  return -1;
-}
+  video.addEventListener('ended', () => {
+    if (!introFinished) finishIntro('complete');
+  });
 
-const frameUrl = (index) => `/assets/frames/v3/frame-${String(index + 1).padStart(3, '0')}.webp`;
-
-async function decodeFrameViaImage(url) {
-  const image = new Image();
-  image.decoding = 'async';
-  image.src = url;
-  if (typeof image.decode === 'function') {
-    await image.decode();
-    return image;
-  }
-  return new Promise((resolve, reject) => {
-    image.onload = () => resolve(image);
-    image.onerror = reject;
+  video.addEventListener('error', () => {
+    finishIntro('fallback');
   });
 }
 
-function loadFrame(index, priority = 'low') {
-  if (index < 0 || index >= frameCount) return Promise.resolve(null);
-  if (isFrameReady(frames[index])) return Promise.resolve(frames[index]);
-  if (framePromises[index]) return framePromises[index];
-  if (failedFrames.has(index)) return Promise.resolve(null);
-
-  const url = frameUrl(index);
-  const promise = (async () => {
-    try {
-      let decoded;
-      if (supportsImageBitmap) {
-        const res = await fetch(url, priority === 'high' ? { priority: 'high' } : undefined);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
-        decoded = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
-      } else {
-        decoded = await decodeFrameViaImage(url);
-      }
-      frames[index] = decoded;
-      framePromises[index] = null;
-      loaded++;
-      updateFrameLoadProgress();
-      if (index === initialFrameIndex && $('sequenceStatus').textContent === 'CINEMATIC FRAME IS STILL LOADING') {
-        $('sequenceStatus').textContent = '';
-      }
-      if (currentFrame === index || lastRenderKey === '' || index === COLLISION_END_INDEX || index === EARTH_START_INDEX) {
-        renderSequence(currentProgress, 0, true);
-      }
-      return decoded;
-    } catch (error) {
-      failedFrames.add(index);
-      framePromises[index] = null;
-      loaded++;
-      updateFrameLoadProgress();
-      const failedNumber = String(index + 1).padStart(3, '0');
-      $('sequenceStatus').textContent = `SEQUENCE FRAME ${failedNumber} FAILED TO LOAD`;
-      console.error(`Unable to load homepage animation frame ${failedNumber}.`, error);
-      return null;
+if (playIntroBtn) {
+  playIntroBtn.addEventListener('click', () => {
+    if (!video) return;
+    video.muted = true;
+    ensureVideoSource();
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          introFinished = false;
+          hasEndedGuardTriggered = false;
+          setHeroState('playing');
+        })
+        .catch(() => finishIntro('fallback'));
+    } else {
+      setHeroState('playing');
     }
-  })();
-
-  framePromises[index] = promise;
-  return promise;
+  });
 }
 
-function renderSequence(progress, velocity = 0, force = false) {
-  currentProgress = clamp(progress, 0, 1);
-  const state = progressToTimeline(currentProgress);
-  currentFrame = state.frameIndex;
-
-  const cw = sequenceCanvas.width;
-  const ch = sequenceCanvas.height;
-
-  if (state.mode === 'bridge') {
-    if (!isFrameReady(frames[COLLISION_END_INDEX]) && !failedFrames.has(COLLISION_END_INDEX)) loadFrame(COLLISION_END_INDEX, 'high');
-    if (!isFrameReady(frames[EARTH_START_INDEX]) && !failedFrames.has(EARTH_START_INDEX)) loadFrame(EARTH_START_INDEX, 'high');
-    const key = `bridge:${Math.round(state.bridgeProgress * 1000)}:${cw}x${ch}`;
-    if (force || key !== lastRenderKey) {
-      drawSweepBridge(state.bridgeProgress, velocity, cw, ch);
-      lastRenderKey = key;
-    }
-  } else {
-    const readyIndex = findNearestLoadedFrame(currentFrame);
-    if (readyIndex < 0) {
-      if (!failedFrames.has(currentFrame)) loadFrame(currentFrame, 'high');
-      return;
-    }
-    if (readyIndex !== currentFrame && !failedFrames.has(currentFrame)) loadFrame(currentFrame, 'high');
-
-    // Subtle continuous camera breathing/scale-drift matching both ends of the sweep bridge seamlessly
-    let scale = 1;
-    let rot = 0;
-    let tx = 0;
-    let ty = 0;
-    if (!prefersReducedMotion) {
-      if (state.mode === 'collision') {
-        const push = Math.pow(state.localProgress, 1.35);
-        scale = 1 + push * 0.04; // lands at 1.04 matching bridge b=0
-        rot = Math.sin(state.localProgress * Math.PI) * -0.0045;
-        ty = -ch * Math.sin(state.localProgress * Math.PI) * 0.006;
-      } else {
-        const settle = easeOutCubic(state.localProgress);
-        scale = 1.05 - settle * 0.05; // starts at 1.05 matching bridge b=1
-        rot = (1 - settle) * 0.003;
-      }
-    }
-
-    const key = `${state.mode}:${readyIndex}:${scale.toFixed(4)}:${cw}x${ch}`;
-    if (force || key !== lastRenderKey) {
-      const img = frames[readyIndex];
-      sequenceCtx.fillStyle = '#02060e';
-      sequenceCtx.fillRect(0, 0, cw, ch);
-      drawImageTransformed(sequenceCtx, img, cw, ch, scale, tx, ty, rot, 1, 0.5, 0.5);
-      lastRenderKey = key;
-    }
-  }
-
-  $('frameNo').textContent = String(currentFrame + 1).padStart(3, '0');
-  $('storyCaption').textContent = [...captions].reverse().find((x) => currentProgress >= x[0])?.[1] || captions[0][1];
+if (soundToggleBtn) {
+  soundToggleBtn.addEventListener('click', () => {
+    if (!video) return;
+    video.muted = !video.muted;
+    syncSoundButton();
+  });
 }
 
-const storyBeats = [...document.querySelectorAll('.story-beat')];
-const journeyLinks = [...document.querySelectorAll('.journey-link')];
-const journeyNav = document.querySelector('.journey-nav');
-const storyShade = $('storyShade');
-const frameCounter = $('frameCounter');
-const storyCaption = $('storyCaption');
-
-function updateJourney(progress) {
-  let activeBeat = -1;
-  storyBeats.forEach((beat, index) => {
-    const start = Number(beat.dataset.beat);
-    const end = Number(beat.dataset.beatEnd ?? 1.01);
-    if (progress >= start && progress < end) activeBeat = index;
-  });
-  storyBeats.forEach((beat, index) => {
-    const active = index === activeBeat;
-    beat.classList.toggle('is-active', active);
-    beat.setAttribute('aria-hidden', String(!active));
-    beat.inert = !active;
-  });
-
-  const inQuietCinema = progress >= 0.49 && progress < 0.84;
-  const inEarthReveal = progress >= BRIDGE_END;
-  if (storyShade) {
-    storyShade.classList.toggle('is-cinema', progress >= 0.46 && progress < BRIDGE_END);
-    storyShade.classList.toggle('is-earth', inEarthReveal);
-  }
-  if (journeyNav) journeyNav.classList.toggle('is-quiet', progress >= 0.50 && progress < 0.84);
-  if (frameCounter) frameCounter.classList.toggle('is-quiet', progress >= BRIDGE_START - 0.02 && progress < BRIDGE_END + 0.02);
-  if (storyCaption) storyCaption.classList.toggle('is-quiet', progress >= BRIDGE_START - 0.02 && progress < BRIDGE_END + 0.02);
-
-  journeyLinks.forEach((link, index) => {
-    const visible = !inQuietCinema && progress >= Number(link.dataset.reveal);
-    const active =
-      (activeBeat === 0 && index === 0) ||
-      (activeBeat === 1 && index === 1) ||
-      (activeBeat === 2 && index === 2) ||
-      (activeBeat === 3 && index === 6);
-    link.classList.toggle('is-visible', visible);
-    link.classList.toggle('is-active', active && visible);
-    link.setAttribute('aria-hidden', String(!visible));
-    link.tabIndex = visible ? 0 : -1;
-    link.inert = !visible;
-    if (active && visible) link.setAttribute('aria-current', 'step');
-    else link.removeAttribute('aria-current');
-  });
-
-  const showScrollCue = progress < 0.01;
-  const scrollCue = $('scrollCue');
-  scrollCue.classList.toggle('is-hidden', !showScrollCue);
-  scrollCue.setAttribute('aria-hidden', String(!showScrollCue));
-  scrollCue.tabIndex = showScrollCue ? 0 : -1;
-  scrollCue.inert = !showScrollCue;
-  $('scrollProgress').style.width = (progress * 100) + '%';
+if (skipIntroBtn) {
+  skipIntroBtn.addEventListener('click', () => finishIntro('complete'));
 }
 
-const getScrollDistancePx = () => {
-  const vhFactor = prefersReducedMotion ? 1.8 : innerWidth <= 620 ? 2.4 : 3.2;
-  return Math.max(1, Math.round(innerHeight * vhFactor));
-};
+if (replayIntroBtn) {
+  replayIntroBtn.addEventListener('click', replayIntro);
+}
 
-const hideLoading = () => $('loading').classList.add('done');
-setTimeout(hideLoading, 1800);
-
-const waitAtMost = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
-
-const storyParent = sequenceCanvas.parentElement;
-const resizeObserver = new ResizeObserver(fitSequence);
-resizeObserver.observe(storyParent);
-addEventListener('resize', fitSequence, { passive: true });
 const onReducedMotionChange = (event) => {
-  prefersReducedMotion = event.matches;
-  renderSequence(currentProgress, 0, true);
+  if (event.matches) {
+    finishIntro('reduced');
+  } else if (hero && hero.dataset.state === 'reduced') {
+    finishIntro('complete');
+  }
 };
 if (reducedMotionQuery.addEventListener) reducedMotionQuery.addEventListener('change', onReducedMotionChange);
 else if (reducedMotionQuery.addListener) reducedMotionQuery.addListener(onReducedMotionChange);
 
-// Paint Frame 1 immediately and pre-decode opening runway so scrolling never stalls at load
-fitSequence();
-const startupFrame = await waitAtMost(loadFrame(initialFrameIndex, 'high'), 1600);
-if (!startupFrame && !failedFrames.has(initialFrameIndex)) {
-  $('sequenceStatus').textContent = 'CINEMATIC FRAME IS STILL LOADING';
+// Subtle solid header transition once scrolled past the top of the hero
+function updateTopbarState() {
+  if (!topbar) return;
+  topbar.classList.toggle('is-scrolled', window.scrollY > 40);
 }
-window.scrollTo(0, 0);
-renderSequence(0, 0, true);
-updateJourney(0);
+window.addEventListener('scroll', updateTopbarState, { passive: true });
+updateTopbarState();
 
-// Pre-decode first contiguous scrolling frames (1..12) before lifting the loader (max ~900ms)
-const openingRunway = [];
-for (let i = 1; i < Math.min(13, frameCount); i++) openingRunway.push(i);
-await waitAtMost(Promise.all(openingRunway.map((i) => loadFrame(i, 'high'))), 900);
-hideLoading();
-
-// Scroll-ahead priority streamer: always decodes frames immediately ahead of the user's current position
-function pickNextBatch(count) {
-  const batch = [];
-  const added = new Set();
-  const tryAdd = (idx) => {
-    if (idx < 0 || idx >= frameCount || added.has(idx) || isFrameReady(frames[idx]) || framePromises[idx] || failedFrames.has(idx)) return false;
-    added.add(idx);
-    batch.push(idx);
-    return batch.length >= count;
-  };
-
-  // Prioritize immediate scroll runway ahead of current position
-  for (let offset = 1; offset <= frameCount; offset++) {
-    if (tryAdd(currentFrame + offset * scrollDirection)) return batch;
-  }
-  // Ensure sweep bridge endpoints & final Earth frame are warm early
-  if (tryAdd(COLLISION_END_INDEX)) return batch;
-  if (tryAdd(EARTH_START_INDEX)) return batch;
-  if (tryAdd(frameCount - 1)) return batch;
-  // Backfill remaining frames cleanly
-  for (let idx = 0; idx < frameCount; idx++) {
-    if (tryAdd(idx)) return batch;
-  }
-  return batch;
+// Start immediately on page entry
+if (reducedMotionQuery.matches) {
+  finishIntro('reduced');
+} else {
+  setHeroState('initializing');
+  void attemptAutoplay();
 }
 
-async function streamRemainingFrames() {
-  const yieldFrame = () => new Promise((resolve) => {
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 60 });
-    else setTimeout(resolve, 16);
-  });
-
-  // Warm bridge endpoints right away in parallel with opening runway finish
-  await Promise.all([
-    loadFrame(COLLISION_END_INDEX, 'low'),
-    loadFrame(EARTH_START_INDEX, 'low'),
-    loadFrame(frameCount - 1, 'low')
-  ]);
-
-  while (loaded < frameCount) {
-    const batch = pickNextBatch(3);
-    if (!batch.length) break;
-    await Promise.all(batch.map((i) => loadFrame(i, 'low')));
-    await yieldFrame();
-  }
-}
-
-void streamRemainingFrames();
-
-// Zero-dependency damped rAF sticky-scroll engine (active immediately from first paint)
-const scrollTail = document.querySelector('.story-scroll-tail');
-let targetProgress = 0;
-let smoothedProgress = 0;
-let prevSmoothedProgress = 0;
-let scrollRaf = 0;
-
-function applyFallbackHeight() {
-  const pct = Math.round((getScrollDistancePx() / Math.max(1, innerHeight)) * 100);
-  if (scrollTail.style.height !== `${pct}vh`) scrollTail.style.height = `${pct}vh`;
-}
-
-function stepSmoothScroll() {
-  scrollRaf = 0;
-  const delta = targetProgress - smoothedProgress;
-  const lerpFactor = prefersReducedMotion ? 0.55 : 0.22;
-  if (Math.abs(delta) < 0.0003) {
-    smoothedProgress = targetProgress;
-  } else {
-    smoothedProgress += delta * lerpFactor;
-    scrollRaf = requestAnimationFrame(stepSmoothScroll);
-  }
-  const velocity = (smoothedProgress - prevSmoothedProgress) * 60;
-  if (Math.abs(velocity) > 0.01) scrollDirection = velocity >= 0 ? 1 : -1;
-  prevSmoothedProgress = smoothedProgress;
-  renderSequence(smoothedProgress, velocity);
-  updateJourney(smoothedProgress);
-}
-
-function updateScroll() {
-  const next = clamp(scrollY / getScrollDistancePx(), 0, 1);
-  if (Math.abs(next - targetProgress) > 0.0001) {
-    scrollDirection = next >= targetProgress ? 1 : -1;
-    targetProgress = next;
-    if (!scrollRaf) scrollRaf = requestAnimationFrame(stepSmoothScroll);
-  }
-}
-
-const onResizeScroll = () => {
-  applyFallbackHeight();
-  updateScroll();
-};
-applyFallbackHeight();
-addEventListener('scroll', updateScroll, { passive: true });
-addEventListener('resize', onResizeScroll, { passive: true });
-updateScroll();
-
-addEventListener('pagehide', () => {
-  if (scrollRaf) cancelAnimationFrame(scrollRaf);
-  resizeObserver.disconnect();
-  removeEventListener('resize', fitSequence);
-  removeEventListener('resize', onResizeScroll);
-  removeEventListener('scroll', updateScroll);
+window.addEventListener('pagehide', () => {
+  clearWatchdog();
+  window.removeEventListener('scroll', updateTopbarState);
   if (reducedMotionQuery.removeEventListener) reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
   else if (reducedMotionQuery.removeListener) reducedMotionQuery.removeListener(onReducedMotionChange);
-  for (let i = 0; i < frames.length; i++) {
-    if (frames[i] && typeof frames[i].close === 'function') {
-      frames[i].close();
-      frames[i] = null;
-    }
-  }
 });
-const simulationDialog=$('simulation');
-let simulationControllerPromise=null;
-async function openIllustrativeSimulation(){
-  try{
-    if(!simulationControllerPromise)simulationControllerPromise=createIllustrativeSimulation();
-    const controller=await simulationControllerPromise;
-    if(simulationDialog.open){controller.resize();controller.start()}
-  }catch(error){
-    simulationControllerPromise=null;
-    $('simStatus').textContent='ILLUSTRATIVE 3D VIEW UNAVAILABLE — WEBGL COULD NOT BE INITIALISED.';
-    console.error('Unable to initialize the illustrative 3D simulation:',error);
+
+// Preserved chapter dialogs, mobile menu, smooth anchor scroll, and illustrative 3D simulation
+const simulationDialog = $('simulation');
+let simulationControllerPromise = null;
+async function openIllustrativeSimulation() {
+  try {
+    if (!simulationControllerPromise) simulationControllerPromise = createIllustrativeSimulation();
+    const controller = await simulationControllerPromise;
+    if (simulationDialog.open) {
+      controller.resize();
+      controller.start();
+    }
+  } catch (error) {
+    simulationControllerPromise = null;
+    $('simStatus').textContent = 'ILLUSTRATIVE 3D VIEW UNAVAILABLE — WEBGL COULD NOT BE INITIALISED.';
+    console.error('Unable to initialize the illustrative 3D simulation:', error);
   }
 }
-document.querySelectorAll('[data-chapter-target]').forEach(link=>link.addEventListener('click',event=>{event.preventDefault();const dialog=$(link.dataset.chapterTarget);if(!dialog)return;const openDialog=link.closest('dialog');if(openDialog)openDialog.close();dialog.showModal();document.querySelector('.topbar nav').classList.remove('open');$('menuBtn').setAttribute('aria-expanded','false');requestAnimationFrame(()=>{if(dialog===simulationDialog)void openIllustrativeSimulation()})}));
-document.querySelectorAll('.dialog-close').forEach(button=>button.addEventListener('click',()=>button.closest('dialog').close()));
-document.querySelectorAll('.chapter-dialog').forEach(dialog=>dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close()}));
-document.querySelectorAll('a[href="#home"]').forEach(link=>link.addEventListener('click',event=>{event.preventDefault();const openDialog=link.closest('dialog');if(openDialog)openDialog.close();history.replaceState(null,'','#home');requestAnimationFrame(()=>window.scrollTo({top:0,behavior:'smooth'}))}));
-$('menuBtn').addEventListener('click',()=>{const nav=document.querySelector('.topbar nav');const open=nav.classList.toggle('open');$('menuBtn').setAttribute('aria-expanded',String(open))});
-document.querySelectorAll('.topbar nav a').forEach(a=>a.addEventListener('click',()=>{document.querySelector('.topbar nav').classList.remove('open');$('menuBtn').setAttribute('aria-expanded','false')}));
-document.querySelector('[data-scroll-start]').addEventListener('click',event=>{event.preventDefault();window.scrollBy({top:innerHeight*.18,behavior:'smooth'})});
+
+document.querySelectorAll('[data-chapter-target]').forEach((link) => {
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    const dialog = $(link.dataset.chapterTarget);
+    if (!dialog) return;
+    const openDialog = link.closest('dialog');
+    if (openDialog) openDialog.close();
+    dialog.showModal();
+    document.querySelector('.topbar nav').classList.remove('open');
+    $('menuBtn').setAttribute('aria-expanded', 'false');
+    requestAnimationFrame(() => {
+      if (dialog === simulationDialog) void openIllustrativeSimulation();
+    });
+  });
+});
+
+document.querySelectorAll('.dialog-close').forEach((button) => {
+  button.addEventListener('click', () => button.closest('dialog').close());
+});
+document.querySelectorAll('.chapter-dialog').forEach((dialog) => {
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+});
+document.querySelectorAll('a[href="#home"]').forEach((link) => {
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    const openDialog = link.closest('dialog');
+    if (openDialog) openDialog.close();
+    history.replaceState(null, '', '#home');
+    window.scrollTo({ top: 0, behavior: reducedMotionQuery.matches ? 'auto' : 'smooth' });
+  });
+});
+
+$('menuBtn').addEventListener('click', () => {
+  const nav = document.querySelector('.topbar nav');
+  const open = nav.classList.toggle('open');
+  $('menuBtn').setAttribute('aria-expanded', String(open));
+});
+document.querySelectorAll('.topbar nav a').forEach((a) => {
+  a.addEventListener('click', () => {
+    document.querySelector('.topbar nav').classList.remove('open');
+    $('menuBtn').setAttribute('aria-expanded', 'false');
+  });
+});
+
 
 async function createIllustrativeSimulation(){
 const THREE=await import('three');
@@ -748,4 +373,3 @@ function moveOrbiter(g,dt){const d=g.userData;d.phase+=dt*d.speed;g.position.set
 updateDebris();setVisible();
 return {resize:resizeSim,start:startAnimation};
 }
-setTimeout(hideLoading, 120);

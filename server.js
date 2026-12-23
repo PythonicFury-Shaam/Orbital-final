@@ -317,7 +317,7 @@ for (const route of ['visualiser', 'traffic-analysis', 'trajectory-lab']) {
   });
 }
 
-for (const assetPrefix of ['/assets/frames', '/assets/textures', '/assets/vendor']) {
+for (const assetPrefix of ['/assets/video', '/assets/textures', '/assets/vendor']) {
   app.use(assetPrefix, express.static(path.join(STATIC_DIR, assetPrefix), {
     dotfiles: 'deny',
     maxAge: '1d',

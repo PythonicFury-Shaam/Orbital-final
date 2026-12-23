@@ -15,11 +15,11 @@ npm run dev
 
 For legacy standalone static/CelesTrak GP station testing from this directory, `npx vercel dev` serves the older `/api/omm` and `/api/tle` handlers (limited to CelesTrak GP stations). Without live feeds, the tools clearly switch to synthetic demonstration data.
 
-Three.js and satellite.js are served locally from `assets/vendor` so the simulator does not depend on a third-party JavaScript CDN at startup; their MIT license notices are included beside the files. Google Fonts loads asynchronously, and the homepage uses a zero-wait native sticky-scroll engine with off-main-thread `createImageBitmap` decoding. The homepage sequence uses 107 high-clarity full-bleed 1280×720 WebP frames in `assets/frames/v3` starting from a clear hero satellite shot (with blurry opening frames, duplicate pulldown frames, and the crossfade region removed) and bridged by a continuous canvas camera-sweep transition into the clean wide Earth reveal.
+Three.js and satellite.js are served locally from `assets/vendor` so the simulator does not depend on a third-party JavaScript CDN at startup; their MIT license notices are included beside the files. Google Fonts loads asynchronously, and the homepage uses a full-screen muted autoplay MP4 introduction served from `assets/video/` (`orbital-intro.mp4` for desktop, `orbital-intro-mobile.mp4` for mobile, plus `orbital-poster-start.jpg` and `orbital-poster-end.jpg`). The video plays once without looping, settles onto the final Earth frame with full hero copy and module navigation, offers unobtrusive sound/skip/replay controls, and falls back to the static Earth poster when autoplay is blocked, loading fails, or `prefers-reduced-motion` is enabled.
 
 ## Features
 
-- Scroll-scrubbed cinematic sequence using the supplied video frames, with progressive links to each feature.
+- Full-screen muted autoplay cinematic introduction settling onto the final Earth view, with skip/replay/sound controls, platform overview, and direct links to all four modules.
 - Interactive 3D orbital visualiser with a NASA Blue Marble Earth surface, rotating cloud layer, approximate solar illumination, selectable objects, and simulation-time controls.
 - Orbital traffic analysis with propagated positions, relative velocity, separation, and closest-approach visualization.
 - Trajectory lab with adjustable semi-major axis, inclination, RAAN, initial mean anomaly, and eccentricity, plus a clearly hypothetical fragmentation experiment.
