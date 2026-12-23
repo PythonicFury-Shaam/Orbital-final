@@ -15,7 +15,7 @@ npm run dev
 
 For legacy standalone static/CelesTrak GP station testing from this directory, `npx vercel dev` serves the older `/api/omm` and `/api/tle` handlers (limited to CelesTrak GP stations). Without live feeds, the tools clearly switch to synthetic demonstration data.
 
-Three.js and satellite.js are served locally from `assets/vendor` so the simulator does not depend on a third-party JavaScript CDN at startup; their MIT license notices are included beside the files. GSAP and Google Fonts are optional asynchronous enhancements, and the homepage retains a native scrolling fallback. The homepage sequence uses 172 optimized JPEG frames extracted from the supplied 1280×720 scroll-animation video, ending on the final supplied frame.
+Three.js and satellite.js are served locally from `assets/vendor` so the simulator does not depend on a third-party JavaScript CDN at startup; their MIT license notices are included beside the files. GSAP and Google Fonts are optional asynchronous enhancements, and the homepage retains a native scrolling fallback. The homepage sequence uses 148 optimized full-bleed 1280×720 JPEG frames in `assets/frames/v2` extracted from the supplied video (with duplicate pulldown frames and the crossfade region removed) and bridged by a continuous canvas camera-sweep transition into the clean wide Earth reveal.
 
 ## Features
 

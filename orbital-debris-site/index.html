@@ -16,28 +16,25 @@
 
   <main>
     <section class="story" id="home">
-      <canvas id="sequence" aria-label="Cinematic orbital debris sequence"></canvas><div class="story-shade"></div>
+      <canvas id="sequence" aria-label="Cinematic orbital debris sequence"></canvas><div class="story-shade" id="storyShade"></div>
       <div class="story-beats" aria-label="Orbital debris story">
-        <article class="story-beat is-active" data-beat="0" aria-hidden="false"><div class="eyebrow"><span class="live-dot"></span> EARTH ORBIT / AN EVOLVING ENVIRONMENT</div><h1>THE SPACE<br>AROUND <em>US.</em></h1><p class="hero-lede">A world connected by satellites.<br>An orbit increasingly shared with debris.</p></article>
-        <article class="story-beat" data-beat="0.13" aria-hidden="true"><div class="eyebrow">01 / A CROWDED FRONTIER</div><h2>Earth's orbit is<br>not <em>empty.</em></h2><p class="hero-lede">Retired spacecraft, spent rocket stages and fragments share space with satellites we depend on.</p><a class="beat-link" href="#problem" data-chapter-target="problem">EXPLORE THE PROBLEM <span>↗</span></a></article>
-        <article class="story-beat" data-beat="0.25" aria-hidden="true"><div class="eyebrow">02 / A CHAIN REACTION</div><h2>One collision<br>can change <em>everything.</em></h2><p class="hero-lede">A breakup can create new fragments, adding to an already complex orbital environment.</p><a class="beat-link" href="#mechanism" data-chapter-target="mechanism">HOW IT WORKS <span>↗</span></a> <a class="beat-link" href="#simulation" data-chapter-target="simulation">RUN THE SIMULATION <span>↗</span></a></article>
-        <article class="story-beat feature-beat" data-beat="0.4" aria-hidden="true"><div class="eyebrow"><span class="live-dot"></span> STAGE 1 / DISCOVER</div><h2>ORBITAL<br><em>VISUALISER</em></h2><p class="hero-lede">Explore Earth's orbital environment.</p><a class="beat-link" href="/visualiser">EXPLORE VISUALISER <span>→</span></a><span class="feature-index">01 / LIVE ORBITAL VIEW</span></article>
-        <article class="story-beat feature-beat" data-beat="0.55" aria-hidden="true"><div class="eyebrow"><span class="live-dot"></span> STAGE 2 / ANALYSE</div><h2>ORBITAL TRAFFIC<br><em>ANALYSIS</em></h2><p class="hero-lede">Understand how objects move and interact in orbit.</p><a class="beat-link" href="/traffic-analysis">ANALYSE ORBITAL TRAFFIC <span>→</span></a><span class="feature-index">02 / CLOSE-APPROACH ANALYSIS</span></article>
-        <article class="story-beat feature-beat" data-beat="0.7" aria-hidden="true"><div class="eyebrow"><span class="live-dot"></span> STAGE 3 / EXPERIMENT</div><h2>TRAJECTORY<br>&amp; COLLISION <em>LAB</em></h2><p class="hero-lede">Modify orbital parameters. Experiment with trajectories. Explore hypothetical scenarios.</p><a class="beat-link" href="/trajectory-lab">ENTER TRAJECTORY LAB <span>→</span></a><span class="feature-index">03 / NEWTONIAN SCENARIOS</span></article>
-        <article class="story-beat final-beat" data-beat="0.87" aria-hidden="true"><div class="eyebrow">THE VIEW FROM ABOVE</div><h2>THE ORBITAL ENVIRONMENT<br>IS YOURS TO <em>EXPLORE.</em></h2><div class="final-cta"><div class="final-feature-links"><a href="/visualiser">01 / ORBITAL VISUALISER <span>↗</span></a><a href="/traffic-analysis">02 / TRAFFIC ANALYSIS <span>↗</span></a><a href="/trajectory-lab">03 / TRAJECTORY LAB <span>↗</span></a></div><a class="beat-link platform-link" href="/visualiser">EXPLORE THE PLATFORM <span>→</span></a></div></article>
+        <article class="story-beat is-active" data-beat="0" data-beat-end="0.14" aria-hidden="false"><div class="eyebrow"><span class="live-dot"></span> EARTH ORBIT / AN EVOLVING ENVIRONMENT</div><h1>THE SPACE<br>AROUND <em>US.</em></h1><p class="hero-lede">A world connected by satellites.<br>An orbit increasingly shared with debris.</p></article>
+        <article class="story-beat" data-beat="0.14" data-beat-end="0.30" aria-hidden="true"><div class="eyebrow">01 / A CROWDED FRONTIER</div><h2>Earth's orbit is<br>not <em>empty.</em></h2><p class="hero-lede">Retired spacecraft, spent rocket stages and fragments share space with satellites we depend on.</p><a class="beat-link" href="#problem" data-chapter-target="problem">EXPLORE THE PROBLEM <span>↗</span></a></article>
+        <article class="story-beat" data-beat="0.30" data-beat-end="0.49" aria-hidden="true"><div class="eyebrow">02 / A CHAIN REACTION</div><h2>One collision<br>can change <em>everything.</em></h2><p class="hero-lede">A breakup can create new fragments, adding to an already complex orbital environment.</p><a class="beat-link" href="#mechanism" data-chapter-target="mechanism">HOW IT WORKS <span>↗</span></a> <a class="beat-link" href="#simulation" data-chapter-target="simulation">RUN THE SIMULATION <span>↗</span></a></article>
+        <article class="story-beat final-beat" data-beat="0.88" data-beat-end="1.01" aria-hidden="true"><div class="eyebrow">THE VIEW FROM ABOVE</div><h2>Our shared orbit,<br><em>in motion.</em></h2><div class="final-cta"><div class="final-feature-links"><a href="/visualiser">01 / VISUALISER <span>↗</span></a><a href="/traffic-analysis">02 / TRAFFIC ANALYSIS <span>↗</span></a><a href="/trajectory-lab">03 / TRAJECTORY LAB <span>↗</span></a></div><a class="beat-link platform-link" href="/visualiser">ENTER ORBITAL PLATFORM <span>→</span></a></div></article>
       </div>
       <a id="scrollCue" class="round-link scroll-cue" href="#journey-chapters" data-scroll-start><span>SCROLL TO EXPLORE</span><b>↓</b></a>
       <nav class="journey-nav" id="journey-chapters" aria-label="Journey chapters">
         <a class="journey-link is-active" href="#home" data-reveal="0" aria-current="step"><span>00</span> OVERVIEW</a>
-        <a class="journey-link" href="#problem" data-reveal="0.09" data-chapter-target="problem" aria-hidden="true" tabindex="-1"><span>01</span> THE PROBLEM</a>
-        <a class="journey-link" href="#mechanism" data-reveal="0.21" data-chapter-target="mechanism" aria-hidden="true" tabindex="-1"><span>02</span> HOW IT WORKS</a>
-        <a class="journey-link" href="/visualiser" data-reveal="0.4" aria-hidden="true" tabindex="-1"><span>03</span> VISUALISER</a>
-        <a class="journey-link" href="/traffic-analysis" data-reveal="0.55" aria-hidden="true" tabindex="-1"><span>04</span> TRAFFIC ANALYSIS</a>
-        <a class="journey-link" href="/trajectory-lab" data-reveal="0.7" aria-hidden="true" tabindex="-1"><span>05</span> TRAJECTORY LAB</a>
-        <a class="journey-link" href="/visualiser" data-reveal="0.87" aria-hidden="true" tabindex="-1"><span>06</span> ENTER ORBITAL</a>
+        <a class="journey-link" href="#problem" data-reveal="0.12" data-chapter-target="problem" aria-hidden="true" tabindex="-1"><span>01</span> THE PROBLEM</a>
+        <a class="journey-link" href="#mechanism" data-reveal="0.26" data-chapter-target="mechanism" aria-hidden="true" tabindex="-1"><span>02</span> HOW IT WORKS</a>
+        <a class="journey-link" href="/visualiser" data-reveal="0.44" aria-hidden="true" tabindex="-1"><span>03</span> VISUALISER</a>
+        <a class="journey-link" href="/traffic-analysis" data-reveal="0.84" aria-hidden="true" tabindex="-1"><span>04</span> TRAFFIC ANALYSIS</a>
+        <a class="journey-link" href="/trajectory-lab" data-reveal="0.86" aria-hidden="true" tabindex="-1"><span>05</span> TRAJECTORY LAB</a>
+        <a class="journey-link" href="/visualiser" data-reveal="0.88" aria-hidden="true" tabindex="-1"><span>06</span> ENTER ORBITAL</a>
       </nav>
-      <div class="frame-counter"><span id="frameNo">01</span><i></i><span>172</span><small>SEQUENCE FRAME</small></div>
-      <div class="story-caption" id="storyCaption">01 / A DELICATE BALANCE</div><div class="sequence-status" id="sequenceStatus" role="status" aria-live="polite"></div>
+      <div class="frame-counter" id="frameCounter"><span id="frameNo">01</span><i></i><span>148</span><small>SEQUENCE FRAME</small></div>
+      <div class="story-caption" id="storyCaption">01 / ORBITAL ENTRY</div><div class="sequence-status" id="sequenceStatus" role="status" aria-live="polite"></div>
       <div class="scroll-progress"><i id="scrollProgress"></i></div>
     </section>
     <div class="story-scroll-tail" aria-hidden="true"></div>
