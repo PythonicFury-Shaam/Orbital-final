@@ -12,7 +12,7 @@ Low Earth Orbit (LEO) and surrounding regimes are increasingly shared between op
 
 ORBITAL transforms real orbital element catalogues into an interactive, transparent browser experience while keeping scientific boundaries explicit:
 
-- Explains the orbital debris challenge through a scroll-scrubbed 148-frame cinematic homepage with a continuous camera-sweep transition into the wide Earth reveal.
+- Explains the orbital debris challenge through a scroll-scrubbed 107-frame high-clarity WebP cinematic homepage with a continuous camera-sweep transition into the wide Earth reveal.
 - Visualises the tracked Earth-orbit population in 3D using live or cached SGP4/SDP4 propagation.
 - Analyses altitude shell congestion, inclinations, constellation share, country-attributed debris/rocket bodies, SOCRATES conjunctions, and pairwise geometric closest approaches.
 - Lets users test idealised two-body impulsive maneuvers, synthetic fragmentation clouds, and qualitative sustainability comparisons.
@@ -20,7 +20,7 @@ ORBITAL transforms real orbital element catalogues into an interactive, transpar
 
 ## 3. Core Features
 
-- **Cinematic Homepage (`/`)**: 148-frame scroll-driven orbital debris sequence with a continuous whip-sweep bridge from the collision breakup to the unobstructed Earth reveal, chapter dialogs (*The Problem*, *How It Works*, *Interactive Lab*, *Why It Matters*), and progressive navigation into the three engineering modules.
+- **Cinematic Homepage (`/`)**: 107-frame scroll-driven orbital debris sequence (off-main-thread decoded WebP frames starting on a clear orbital shot) with a continuous whip-sweep bridge from the collision breakup to the unobstructed Earth reveal, chapter dialogs (*The Problem*, *How It Works*, *Interactive Lab*, *Why It Matters*), and progressive navigation into the three engineering modules.
 - **3D Orbital Visualiser (`/visualiser`)**:
   - Progressive loading: fast 3,000-object preview (`/api/catalogue/preview`) paired with background full-catalogue hydration and 30-minute IndexedDB browser caching (`ETag`/`304`).
   - Time-sliced population rendering, category toggles, isolate buttons, altitude/inclination/eccentricity/regime/status filters, search by name or NORAD ID, and four trajectory display modes (`None`, `Selected`, `Category`, `Overview`).

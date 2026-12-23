@@ -1,17 +1,17 @@
 const $ = (id) => document.getElementById(id);
-const frameCount = 148;
+const frameCount = 107;
 const initialFrameIndex = 0;
-const COLLISION_END_INDEX = 117; // frame-118.jpg: last pure explosive debris frame
-const EARTH_START_INDEX = 118;   // frame-119.jpg: first pure wide Earth reveal frame
-const BRIDGE_START = 0.63;
-const BRIDGE_END = 0.80;
+const COLLISION_END_INDEX = 76; // frame-077.webp: last pure explosive debris frame
+const EARTH_START_INDEX = 77;   // frame-078.webp: first pure wide Earth reveal frame
+const BRIDGE_START = 0.61;
+const BRIDGE_END = 0.79;
 const frames = new Array(frameCount);
 const framePromises = new Array(frameCount);
 const failedFrames = new Set();
 let loaded = 0;
 
 const sequenceCanvas = $('sequence');
-const sequenceCtx = sequenceCanvas.getContext('2d', { alpha: false });
+const sequenceCtx = sequenceCanvas.getContext('2d', { alpha: false, desynchronized: true });
 const sweepLayerCanvas = document.createElement('canvas');
 const sweepLayerCtx = sweepLayerCanvas.getContext('2d');
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -19,21 +19,27 @@ let prefersReducedMotion = reducedMotionQuery.matches;
 
 let currentFrame = initialFrameIndex;
 let currentProgress = 0;
+let scrollDirection = 1;
 let lastRenderKey = '';
+const supportsImageBitmap = typeof createImageBitmap === 'function';
 
 const captions = [
   [0, '01 / ORBITAL ENTRY'],
   [0.14, '02 / SATELLITE ACTIVITY'],
   [0.30, '03 / CONVERGENCE'],
-  [0.50, '04 / IMPACT & BREAKUP'],
-  [0.63, '05 / THROUGH THE DEBRIS FIELD'],
-  [0.80, '06 / EARTH FROM ORBIT'],
+  [0.49, '04 / IMPACT & BREAKUP'],
+  [0.61, '05 / THROUGH THE DEBRIS FIELD'],
+  [0.79, '06 / EARTH FROM ORBIT'],
   [0.92, '07 / ORBITAL, OPEN']
 ];
 
 const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+const isFrameReady = (img) => Boolean(img && ((img.width > 0 && img.height > 0) || (img.complete && img.naturalWidth > 0)));
+const getFrameWidth = (img) => img.naturalWidth || img.width;
+const getFrameHeight = (img) => img.naturalHeight || img.height;
 
 // Deterministic pseudo-random streak field so forward and backward scrubbing stay physically identical
 const sweepParticles = (() => {
@@ -55,9 +61,11 @@ const sweepParticles = (() => {
 })();
 
 function getCoverRect(img, cw, ch, focalX = 0.5, focalY = 0.5) {
-  const scale = Math.max(cw / img.width, ch / img.height);
-  const w = img.width * scale;
-  const h = img.height * scale;
+  const iw = getFrameWidth(img);
+  const ih = getFrameHeight(img);
+  const scale = Math.max(cw / iw, ch / ih);
+  const w = iw * scale;
+  const h = ih * scale;
   return {
     x: (cw - w) * focalX,
     y: (ch - h) * focalY,
@@ -67,7 +75,7 @@ function getCoverRect(img, cw, ch, focalX = 0.5, focalY = 0.5) {
 }
 
 function drawImageTransformed(ctx, img, cw, ch, scale, tx, ty, rot, alpha = 1, focalX = 0.5, focalY = 0.5) {
-  if (!img || alpha <= 0.004) return;
+  if (!isFrameReady(img) || alpha <= 0.004) return;
   const rect = getCoverRect(img, cw, ch, focalX, focalY);
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
@@ -82,11 +90,13 @@ function ensureSweepLayerSize(cw, ch) {
   if (sweepLayerCanvas.width !== cw || sweepLayerCanvas.height !== ch) {
     sweepLayerCanvas.width = cw;
     sweepLayerCanvas.height = ch;
+    sweepLayerCtx.imageSmoothingEnabled = true;
+    sweepLayerCtx.imageSmoothingQuality = 'high';
   }
 }
 
 function drawFeatheredLayer(img, cw, ch, scale, tx, ty, rot, alpha, edgeProgress, reverseEdge) {
-  if (!img || alpha <= 0.004) return;
+  if (!isFrameReady(img) || alpha <= 0.004) return;
   ensureSweepLayerSize(cw, ch);
   sweepLayerCtx.clearRect(0, 0, cw, ch);
   sweepLayerCtx.globalCompositeOperation = 'source-over';
@@ -122,7 +132,7 @@ function drawFeatheredLayer(img, cw, ch, scale, tx, ty, rot, alpha, edgeProgress
 }
 
 function drawDirectionalEchoes(ctx, img, cw, ch, scale, tx, ty, rot, blurX, blurY, baseAlpha, steps = 4) {
-  if (!img || baseAlpha <= 0.004) return;
+  if (!isFrameReady(img) || baseAlpha <= 0.004) return;
   for (let i = steps; i >= 1; i--) {
     const f = i / steps;
     drawImageTransformed(
@@ -143,7 +153,6 @@ function drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch) {
   const intensity = Math.sin(Math.PI * b);
   if (intensity <= 0.005) return;
 
-  // Sculpted oblique amber -> cyan orbital horizon glint traveling with the camera whip
   const sweepX = cw * (1.15 - easeInOutCubic(b) * 1.32);
   const sweepY = ch * (0.46 + (b - 0.5) * 0.08);
 
@@ -161,7 +170,6 @@ function drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch) {
   sequenceCtx.fillStyle = ribbon;
   sequenceCtx.fillRect(0, 0, cw, ch);
 
-  // Subtle anamorphic horizon flare anchored near the center-left transition edge
   const flareX = cw * (0.72 - b * 0.58);
   const flareY = ch * (0.49 - Math.sin(b * Math.PI) * 0.03);
   const flareRadius = Math.max(cw, ch) * (0.26 + intensity * 0.18);
@@ -172,7 +180,6 @@ function drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch) {
   sequenceCtx.fillStyle = flare;
   sequenceCtx.fillRect(0, 0, cw, ch);
 
-  // Deterministic velocity-aligned orbital debris & starfield streaks rushing past the lens
   const travel = (b - 0.5) * 1.95;
   const speedScale = 1 + clamp(velocityBoost * 2.2, 0, 0.85);
   const cx = cw * 0.5;
@@ -197,7 +204,6 @@ function drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch) {
     const alpha = intensity * (0.20 + 0.58 * fadeEdge) * (0.45 + 0.55 * (1 - Math.abs(p.phase - 0.5)));
     if (alpha <= 0.015) continue;
 
-    // Warm golden debris sparks fade cleanly into cool atmospheric orbital streaks
     const useWarm = p.warmth > b * 1.15;
     sequenceCtx.strokeStyle = useWarm
       ? `rgba(240,185,120,${alpha.toFixed(3)})`
@@ -213,11 +219,12 @@ function drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch) {
 }
 
 function drawSweepBridge(b, velocity, cw, ch) {
-  const exitImg = frames[findNearestLoadedFrame(COLLISION_END_INDEX)];
-  const enterImg = frames[findNearestLoadedFrame(EARTH_START_INDEX)];
+  const exitIdx = findNearestLoadedFrame(COLLISION_END_INDEX);
+  const enterIdx = findNearestLoadedFrame(EARTH_START_INDEX);
+  const exitImg = exitIdx >= 0 ? frames[exitIdx] : null;
+  const enterImg = enterIdx >= 0 ? frames[enterIdx] : null;
   if (!exitImg && !enterImg) return;
 
-  // Deep atmospheric orbital backdrop — never a pure black frame or white flash
   const bg = sequenceCtx.createRadialGradient(cw * 0.52, ch * 0.5, 0, cw * 0.52, ch * 0.5, Math.max(cw, ch) * 0.75);
   bg.addColorStop(0, '#0c2035');
   bg.addColorStop(0.55, '#050d1a');
@@ -226,7 +233,6 @@ function drawSweepBridge(b, velocity, cw, ch) {
   sequenceCtx.fillRect(0, 0, cw, ch);
 
   if (prefersReducedMotion) {
-    // Accessibility fallback: gentle calm dissolve without rapid motion or whip-pan streaks
     const alpha = easeInOutCubic(b);
     if (exitImg) drawImageTransformed(sequenceCtx, exitImg, cw, ch, 1, 0, 0, 0, 1 - alpha);
     if (enterImg) drawImageTransformed(sequenceCtx, enterImg, cw, ch, 1, 0, 0, 0, alpha);
@@ -236,7 +242,6 @@ function drawSweepBridge(b, velocity, cw, ch) {
   const velocityBoost = Math.abs(velocity);
   const sweepPeak = Math.sin(Math.PI * b);
 
-  // Phase A: Exiting collision rushes forward past the camera while whipping smoothly off-left
   if (exitImg && b < 0.68) {
     const tExit = clamp(b / 0.68, 0, 1);
     const exitAccel = Math.pow(tExit, 1.65);
@@ -252,7 +257,6 @@ function drawSweepBridge(b, velocity, cw, ch) {
     drawFeatheredLayer(exitImg, cw, ch, exitScale, exitTx, exitTy, exitRot, exitAlpha, clamp((tExit - 0.15) / 0.85, 0, 1), false);
   }
 
-  // Phase C: Incoming wide Earth reveal sweeps smoothly in from the right and settles into crisp focus
   if (enterImg && b > 0.30) {
     const tEnter = clamp((b - 0.30) / 0.70, 0, 1);
     const settle = 1 - Math.pow(1 - tEnter, 2.55);
@@ -274,7 +278,6 @@ function drawSweepBridge(b, velocity, cw, ch) {
     }
   }
 
-  // Phase B: Continuous orbital debris depth tunnel + warm-amber -> atmospheric-cyan limb light arc
   drawOrbitalSweepAtmosphere(b, velocityBoost, cw, ch);
 }
 
@@ -308,48 +311,74 @@ function fitSequence() {
   const parent = sequenceCanvas.parentElement;
   const w = parent.clientWidth || innerWidth;
   const h = parent.clientHeight || innerHeight;
-  const dpr = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(4000000 / Math.max(1, w * h)));
+  // High-clarity Retina DPR budget (up to 2x within ~5.2M pixels)
+  const dpr = Math.min(devicePixelRatio || 1, 2, Math.sqrt(5200000 / Math.max(1, w * h)));
   sequenceCanvas.width = Math.max(1, Math.round(w * dpr));
   sequenceCanvas.height = Math.max(1, Math.round(h * dpr));
+  sequenceCtx.imageSmoothingEnabled = true;
+  sequenceCtx.imageSmoothingQuality = 'high';
   renderSequence(currentProgress, 0, true);
 }
 
 function updateFrameLoadProgress() {
-  $('loadbar').style.width = (loaded / frameCount * 100) + '%';
+  $('loadbar').style.width = Math.min(100, (loaded / frameCount) * 100) + '%';
 }
 
 function findNearestLoadedFrame(targetIndex) {
-  if (frames[targetIndex] && frames[targetIndex].complete && frames[targetIndex].naturalWidth) return targetIndex;
-  // Constrain fallback search to same scene when possible so collision frames never flash into Earth reveal
+  if (isFrameReady(frames[targetIndex])) return targetIndex;
   const inEarth = targetIndex >= EARTH_START_INDEX;
   const minBound = inEarth ? EARTH_START_INDEX : 0;
   const maxBound = inEarth ? frameCount - 1 : COLLISION_END_INDEX;
   for (let offset = 1; offset <= maxBound - minBound; offset++) {
     const prev = targetIndex - offset;
-    if (prev >= minBound && frames[prev] && frames[prev].complete && frames[prev].naturalWidth) return prev;
+    if (prev >= minBound && isFrameReady(frames[prev])) return prev;
     const next = targetIndex + offset;
-    if (next <= maxBound && frames[next] && frames[next].complete && frames[next].naturalWidth) return next;
+    if (next <= maxBound && isFrameReady(frames[next])) return next;
   }
   for (let offset = 1; offset < frameCount; offset++) {
     const prev = targetIndex - offset;
-    if (prev >= 0 && frames[prev] && frames[prev].complete && frames[prev].naturalWidth) return prev;
+    if (prev >= 0 && isFrameReady(frames[prev])) return prev;
     const next = targetIndex + offset;
-    if (next < frameCount && frames[next] && frames[next].complete && frames[next].naturalWidth) return next;
+    if (next < frameCount && isFrameReady(frames[next])) return next;
   }
   return -1;
 }
 
-function loadFrame(index, priority = 'low') {
-  if (index < 0 || index >= frameCount) return Promise.resolve(null);
-  if (frames[index]) return Promise.resolve(frames[index]);
-  if (framePromises[index]) return framePromises[index];
-  if (failedFrames.has(index)) return Promise.resolve(null);
+const frameUrl = (index) => `/assets/frames/v3/frame-${String(index + 1).padStart(3, '0')}.webp`;
+
+async function decodeFrameViaImage(url) {
   const image = new Image();
   image.decoding = 'async';
-  if ('fetchPriority' in image) image.fetchPriority = priority;
-  const promise = new Promise((resolve) => {
-    image.onload = () => {
-      frames[index] = image;
+  image.src = url;
+  if (typeof image.decode === 'function') {
+    await image.decode();
+    return image;
+  }
+  return new Promise((resolve, reject) => {
+    image.onload = () => resolve(image);
+    image.onerror = reject;
+  });
+}
+
+function loadFrame(index, priority = 'low') {
+  if (index < 0 || index >= frameCount) return Promise.resolve(null);
+  if (isFrameReady(frames[index])) return Promise.resolve(frames[index]);
+  if (framePromises[index]) return framePromises[index];
+  if (failedFrames.has(index)) return Promise.resolve(null);
+
+  const url = frameUrl(index);
+  const promise = (async () => {
+    try {
+      let decoded;
+      if (supportsImageBitmap) {
+        const res = await fetch(url, priority === 'high' ? { priority: 'high' } : undefined);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        decoded = await createImageBitmap(blob, { premultiplyAlpha: 'none' });
+      } else {
+        decoded = await decodeFrameViaImage(url);
+      }
+      frames[index] = decoded;
       framePromises[index] = null;
       loaded++;
       updateFrameLoadProgress();
@@ -359,21 +388,20 @@ function loadFrame(index, priority = 'low') {
       if (currentFrame === index || lastRenderKey === '' || index === COLLISION_END_INDEX || index === EARTH_START_INDEX) {
         renderSequence(currentProgress, 0, true);
       }
-      resolve(image);
-    };
-    image.onerror = () => {
+      return decoded;
+    } catch (error) {
       failedFrames.add(index);
       framePromises[index] = null;
       loaded++;
       updateFrameLoadProgress();
       const failedNumber = String(index + 1).padStart(3, '0');
       $('sequenceStatus').textContent = `SEQUENCE FRAME ${failedNumber} FAILED TO LOAD`;
-      console.error(`Unable to load homepage animation frame ${failedNumber}.`);
-      resolve(null);
-    };
-  });
+      console.error(`Unable to load homepage animation frame ${failedNumber}.`, error);
+      return null;
+    }
+  })();
+
   framePromises[index] = promise;
-  image.src = `/assets/frames/v2/frame-${String(index + 1).padStart(3, '0')}.jpg`;
   return promise;
 }
 
@@ -386,8 +414,8 @@ function renderSequence(progress, velocity = 0, force = false) {
   const ch = sequenceCanvas.height;
 
   if (state.mode === 'bridge') {
-    if (!frames[COLLISION_END_INDEX] && !failedFrames.has(COLLISION_END_INDEX)) loadFrame(COLLISION_END_INDEX, 'high');
-    if (!frames[EARTH_START_INDEX] && !failedFrames.has(EARTH_START_INDEX)) loadFrame(EARTH_START_INDEX, 'high');
+    if (!isFrameReady(frames[COLLISION_END_INDEX]) && !failedFrames.has(COLLISION_END_INDEX)) loadFrame(COLLISION_END_INDEX, 'high');
+    if (!isFrameReady(frames[EARTH_START_INDEX]) && !failedFrames.has(EARTH_START_INDEX)) loadFrame(EARTH_START_INDEX, 'high');
     const key = `bridge:${Math.round(state.bridgeProgress * 1000)}:${cw}x${ch}`;
     if (force || key !== lastRenderKey) {
       drawSweepBridge(state.bridgeProgress, velocity, cw, ch);
@@ -409,12 +437,12 @@ function renderSequence(progress, velocity = 0, force = false) {
     if (!prefersReducedMotion) {
       if (state.mode === 'collision') {
         const push = Math.pow(state.localProgress, 1.35);
-        scale = 1 + push * 0.04; // lands at 1.04 exactly matching bridge b=0
+        scale = 1 + push * 0.04; // lands at 1.04 matching bridge b=0
         rot = Math.sin(state.localProgress * Math.PI) * -0.0045;
         ty = -ch * Math.sin(state.localProgress * Math.PI) * 0.006;
       } else {
         const settle = easeOutCubic(state.localProgress);
-        scale = 1.05 - settle * 0.05; // starts at 1.05 exactly matching bridge b=1
+        scale = 1.05 - settle * 0.05; // starts at 1.05 matching bridge b=1
         rot = (1 - settle) * 0.003;
       }
     }
@@ -454,7 +482,6 @@ function updateJourney(progress) {
     beat.inert = !active;
   });
 
-  // Keep collision climax, sweep bridge, and opening Earth reveal visually clean
   const inQuietCinema = progress >= 0.49 && progress < 0.84;
   const inEarthReveal = progress >= BRIDGE_END;
   if (storyShade) {
@@ -490,44 +517,15 @@ function updateJourney(progress) {
   $('scrollProgress').style.width = (progress * 100) + '%';
 }
 
-const hideLoading = () => $('loading').classList.add('done');
-setTimeout(hideLoading, 8000);
-const waitAtMost = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
-const [startupFrame] = await Promise.all([
-  waitAtMost(loadFrame(initialFrameIndex, 'high'), 4000),
-  waitAtMost((window.orbitalAnimationsReady || Promise.resolve()).catch(() => null), 2500)
-]);
-if (!startupFrame && !failedFrames.has(initialFrameIndex)) {
-  $('sequenceStatus').textContent = 'CINEMATIC FRAME IS STILL LOADING';
-}
-
-async function preloadRemainingFrames() {
-  // Prioritize sweep bridge endpoints and key Earth reveal frame immediately
-  const priorityIndices = [COLLISION_END_INDEX, EARTH_START_INDEX, frameCount - 1, Math.floor(COLLISION_END_INDEX * 0.5)];
-  await Promise.all(priorityIndices.map((i) => loadFrame(i, 'high')));
-
-  // Fill evenly spaced keyframes first so fast scrubbing hits crisp imagery immediately, then fill remaining frames
-  const ordered = [];
-  const seen = new Set([initialFrameIndex, ...priorityIndices]);
-  for (const stride of [16, 8, 4, 2, 1]) {
-    for (let index = 0; index < frameCount; index += stride) {
-      if (!seen.has(index)) {
-        seen.add(index);
-        ordered.push(index);
-      }
-    }
-  }
-  for (let start = 0; start < ordered.length; start += 6) {
-    const batch = ordered.slice(start, start + 6);
-    await Promise.all(batch.map((i) => loadFrame(i, 'low')));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-}
-
 const getScrollDistancePx = () => {
   const vhFactor = prefersReducedMotion ? 1.8 : innerWidth <= 620 ? 2.4 : 3.2;
   return Math.max(1, Math.round(innerHeight * vhFactor));
 };
+
+const hideLoading = () => $('loading').classList.add('done');
+setTimeout(hideLoading, 1800);
+
+const waitAtMost = (promise, ms) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
 
 const storyParent = sequenceCanvas.parentElement;
 const resizeObserver = new ResizeObserver(fitSequence);
@@ -536,85 +534,136 @@ addEventListener('resize', fitSequence, { passive: true });
 const onReducedMotionChange = (event) => {
   prefersReducedMotion = event.matches;
   renderSequence(currentProgress, 0, true);
-  if (window.ScrollTrigger) ScrollTrigger.refresh();
 };
 if (reducedMotionQuery.addEventListener) reducedMotionQuery.addEventListener('change', onReducedMotionChange);
 else if (reducedMotionQuery.addListener) reducedMotionQuery.addListener(onReducedMotionChange);
 
+// Paint Frame 1 immediately and pre-decode opening runway so scrolling never stalls at load
 fitSequence();
-void preloadRemainingFrames();
+const startupFrame = await waitAtMost(loadFrame(initialFrameIndex, 'high'), 1600);
+if (!startupFrame && !failedFrames.has(initialFrameIndex)) {
+  $('sequenceStatus').textContent = 'CINEMATIC FRAME IS STILL LOADING';
+}
 window.scrollTo(0, 0);
 renderSequence(0, 0, true);
 updateJourney(0);
 
-// Unified damped rAF scroll engine (works smoothly with both GSAP ScrollTrigger pinning and native sticky fallback)
+// Pre-decode first contiguous scrolling frames (1..12) before lifting the loader (max ~900ms)
+const openingRunway = [];
+for (let i = 1; i < Math.min(13, frameCount); i++) openingRunway.push(i);
+await waitAtMost(Promise.all(openingRunway.map((i) => loadFrame(i, 'high'))), 900);
+hideLoading();
+
+// Scroll-ahead priority streamer: always decodes frames immediately ahead of the user's current position
+function pickNextBatch(count) {
+  const batch = [];
+  const added = new Set();
+  const tryAdd = (idx) => {
+    if (idx < 0 || idx >= frameCount || added.has(idx) || isFrameReady(frames[idx]) || framePromises[idx] || failedFrames.has(idx)) return false;
+    added.add(idx);
+    batch.push(idx);
+    return batch.length >= count;
+  };
+
+  // Prioritize immediate scroll runway ahead of current position
+  for (let offset = 1; offset <= frameCount; offset++) {
+    if (tryAdd(currentFrame + offset * scrollDirection)) return batch;
+  }
+  // Ensure sweep bridge endpoints & final Earth frame are warm early
+  if (tryAdd(COLLISION_END_INDEX)) return batch;
+  if (tryAdd(EARTH_START_INDEX)) return batch;
+  if (tryAdd(frameCount - 1)) return batch;
+  // Backfill remaining frames cleanly
+  for (let idx = 0; idx < frameCount; idx++) {
+    if (tryAdd(idx)) return batch;
+  }
+  return batch;
+}
+
+async function streamRemainingFrames() {
+  const yieldFrame = () => new Promise((resolve) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 60 });
+    else setTimeout(resolve, 16);
+  });
+
+  // Warm bridge endpoints right away in parallel with opening runway finish
+  await Promise.all([
+    loadFrame(COLLISION_END_INDEX, 'low'),
+    loadFrame(EARTH_START_INDEX, 'low'),
+    loadFrame(frameCount - 1, 'low')
+  ]);
+
+  while (loaded < frameCount) {
+    const batch = pickNextBatch(3);
+    if (!batch.length) break;
+    await Promise.all(batch.map((i) => loadFrame(i, 'low')));
+    await yieldFrame();
+  }
+}
+
+void streamRemainingFrames();
+
+// Zero-dependency damped rAF sticky-scroll engine (active immediately from first paint)
+const scrollTail = document.querySelector('.story-scroll-tail');
 let targetProgress = 0;
 let smoothedProgress = 0;
 let prevSmoothedProgress = 0;
 let scrollRaf = 0;
-let scrollTriggerInstance = null;
+
+function applyFallbackHeight() {
+  const pct = Math.round((getScrollDistancePx() / Math.max(1, innerHeight)) * 100);
+  if (scrollTail.style.height !== `${pct}vh`) scrollTail.style.height = `${pct}vh`;
+}
 
 function stepSmoothScroll() {
   scrollRaf = 0;
   const delta = targetProgress - smoothedProgress;
-  const lerpFactor = prefersReducedMotion ? 0.55 : 0.17;
-  if (Math.abs(delta) < 0.00035) {
+  const lerpFactor = prefersReducedMotion ? 0.55 : 0.22;
+  if (Math.abs(delta) < 0.0003) {
     smoothedProgress = targetProgress;
   } else {
     smoothedProgress += delta * lerpFactor;
     scrollRaf = requestAnimationFrame(stepSmoothScroll);
   }
   const velocity = (smoothedProgress - prevSmoothedProgress) * 60;
+  if (Math.abs(velocity) > 0.01) scrollDirection = velocity >= 0 ? 1 : -1;
   prevSmoothedProgress = smoothedProgress;
   renderSequence(smoothedProgress, velocity);
   updateJourney(smoothedProgress);
 }
 
-function setTargetProgress(next) {
-  targetProgress = clamp(next, 0, 1);
-  if (!scrollRaf) scrollRaf = requestAnimationFrame(stepSmoothScroll);
+function updateScroll() {
+  const next = clamp(scrollY / getScrollDistancePx(), 0, 1);
+  if (Math.abs(next - targetProgress) > 0.0001) {
+    scrollDirection = next >= targetProgress ? 1 : -1;
+    targetProgress = next;
+    if (!scrollRaf) scrollRaf = requestAnimationFrame(stepSmoothScroll);
+  }
 }
 
-const scrollTail = document.querySelector('.story-scroll-tail');
-const storyEl = document.querySelector('.story');
-
-if (window.gsap && window.ScrollTrigger) {
-  gsap.registerPlugin(ScrollTrigger);
-  scrollTriggerInstance = ScrollTrigger.create({
-    trigger: '.story',
-    start: 'top top',
-    end: () => `+=${getScrollDistancePx()}`,
-    pin: true,
-    scrub: false,
-    anticipatePin: 1,
-    invalidateOnRefresh: true,
-    onUpdate: (self) => setTargetProgress(self.progress)
-  });
-  addEventListener('orientationchange', () => setTimeout(() => ScrollTrigger.refresh(), 150), { passive: true });
-} else {
-  const applyFallbackHeight = () => {
-    scrollTail.style.height = `${Math.round((getScrollDistancePx() / Math.max(1, innerHeight)) * 100)}vh`;
-  };
-  storyEl.style.position = 'sticky';
-  storyEl.style.top = '0';
-  scrollTail.style.display = 'block';
+const onResizeScroll = () => {
   applyFallbackHeight();
-  const updateFallback = () => {
-    applyFallbackHeight();
-    setTargetProgress(scrollY / getScrollDistancePx());
-  };
-  addEventListener('scroll', updateFallback, { passive: true });
-  addEventListener('resize', updateFallback, { passive: true });
-  updateFallback();
-}
+  updateScroll();
+};
+applyFallbackHeight();
+addEventListener('scroll', updateScroll, { passive: true });
+addEventListener('resize', onResizeScroll, { passive: true });
+updateScroll();
 
 addEventListener('pagehide', () => {
   if (scrollRaf) cancelAnimationFrame(scrollRaf);
   resizeObserver.disconnect();
   removeEventListener('resize', fitSequence);
+  removeEventListener('resize', onResizeScroll);
+  removeEventListener('scroll', updateScroll);
   if (reducedMotionQuery.removeEventListener) reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
   else if (reducedMotionQuery.removeListener) reducedMotionQuery.removeListener(onReducedMotionChange);
-  if (scrollTriggerInstance) scrollTriggerInstance.kill();
+  for (let i = 0; i < frames.length; i++) {
+    if (frames[i] && typeof frames[i].close === 'function') {
+      frames[i].close();
+      frames[i] = null;
+    }
+  }
 });
 const simulationDialog=$('simulation');
 let simulationControllerPromise=null;
@@ -699,6 +748,4 @@ function moveOrbiter(g,dt){const d=g.userData;d.phase+=dt*d.speed;g.position.set
 updateDebris();setVisible();
 return {resize:resizeSim,start:startAnimation};
 }
-window.scrollTo(0,0);
-if(window.ScrollTrigger)ScrollTrigger.refresh();
-setTimeout(hideLoading,350);
+setTimeout(hideLoading, 120);
