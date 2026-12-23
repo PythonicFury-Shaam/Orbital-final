@@ -19,24 +19,30 @@
 </head>
 <body>
   <header class="topbar" id="topbar">
-    <a class="brand" href="#home">ORBITAL</a>
+    <a class="brand" href="#home">
+      <span class="brand-symbol" aria-hidden="true">◉</span>
+      <span>ORBITAL<span class="brand-sub">RESEARCH / VISUALISATION</span></span>
+    </a>
     <nav aria-label="Main navigation" id="mainNav">
-      <a href="/visualiser">Visualiser</a>
-      <a href="/traffic-analysis">Traffic Analysis</a>
-      <a href="/trajectory-lab">Trajectory Lab</a>
-      <a href="/visualiser#aiAnalyst">AI Analyst</a>
-      <a href="#platform" data-bypass-portal>Overview</a>
+      <a href="#home" class="active" aria-current="page">HOME</a>
+      <a href="#problem" data-chapter-target="problem">THE PROBLEM</a>
+      <a href="#mechanism" data-chapter-target="mechanism">HOW IT WORKS</a>
+      <a href="#simulation" data-chapter-target="simulation">SIMULATION</a>
+      <a href="/visualiser">VISUALISER</a>
+      <a href="/traffic-analysis">TRAFFIC ANALYSIS</a>
+      <a href="/trajectory-lab">TRAJECTORY LAB</a>
+      <a href="#about" data-chapter-target="about">ABOUT</a>
     </nav>
-    <a class="top-cta" href="/visualiser">Enter Visualiser <span aria-hidden="true">↗</span></a>
+    <a class="top-cta" href="/visualiser">OPEN VISUALISER <span aria-hidden="true">↗</span></a>
     <button class="menu-btn" id="menuBtn" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="mainNav">☰</button>
   </header>
 
   <main>
-    <!-- Full-viewport looping cinematic video stage with scroll-driven portal into the 3D Visualiser -->
+    <!-- Full-viewport looping cinematic video stage with scroll-driven portal into the actual 3D Visualiser -->
     <div class="journey-stage" id="journeyStage">
       <section class="hero journey-viewport" id="home" data-state="initializing" data-phase="loop" aria-label="ORBITAL cinematic space journey">
         <div class="hero-media" aria-hidden="true">
-          <!-- Static wide Earth base used for scroll portal handover & load-error/reduced-motion fallback -->
+          <!-- Static wide Earth frame used during portal handover and load-error / reduced-motion fallback -->
           <img
             class="hero-earth-layer"
             id="heroEarthLayer"
@@ -46,9 +52,9 @@
             height="720"
             decoding="async"
           >
-          <!-- Real-time 3D perspective depth canvas: active during scroll transition into Visualiser -->
+          <!-- Real-time perspective depth canvas active during scroll handover into the Visualiser -->
           <canvas class="portal-canvas" id="portalCanvas" aria-hidden="true"></canvas>
-          <!-- Continuously looping muted cinematic video -->
+          <!-- Continuously looping muted cinematic video (no visible player controls) -->
           <video
             class="hero-video"
             id="introVideo"
@@ -66,184 +72,34 @@
 
         <div class="hero-scrim" id="heroScrim" aria-hidden="true"></div>
 
-        <!-- Subtle manual play trigger displayed only if browser autoplay policy blocks video -->
+        <!-- Shown only when browser autoplay policy rejects automatic playback -->
         <button class="hero-play-btn" id="playIntroBtn" type="button" hidden aria-label="Play background orbital video">
           <span class="hero-play-icon" aria-hidden="true">▶</span>
-          <span>Play video</span>
+          <span>PLAY VIDEO</span>
         </button>
 
-        <!-- Primary hero identity (visible immediately over looping footage; recedes cleanly on scroll) -->
+        <!-- Existing ORBITAL branding positioned cleanly over the looping video -->
         <div class="hero-content" id="heroContent">
-          <p class="eyebrow">Orbital awareness and traffic intelligence</p>
           <h1 class="hero-title">ORBITAL</h1>
           <p class="hero-tagline">Understanding the space around us.</p>
-          <p class="hero-lede">Explore orbital activity, analyse satellite traffic and investigate the dynamics of our increasingly congested orbital environment.</p>
-          <div class="hero-actions">
-            <a class="hero-cta-primary" href="/visualiser">Enter Visualiser <span aria-hidden="true">→</span></a>
-            <a class="hero-cta-secondary" href="#platform" data-bypass-portal>Explore modules <span aria-hidden="true">↓</span></a>
-          </div>
         </div>
 
-        <!-- Subtle scroll phase indicator visible only during the portal dive -->
+        <!-- Scroll progress hairline visible only during the portal dive -->
         <div class="portal-status" id="portalStatus" aria-hidden="true">
           <span class="portal-phase-label" id="portalPhaseLabel">Approach</span>
           <div class="portal-progress-track"><i id="portalProgressBar"></i></div>
-          <div class="portal-quick-actions">
-            <a href="/visualiser" class="portal-skip-link" id="portalEnterNow">Open Visualiser →</a>
-            <a href="#overview" class="portal-skip-link" data-bypass-portal>Stay on overview ↓</a>
-          </div>
         </div>
 
-        <!-- Minimal unobtrusive sound toggle while looping video is visible -->
-        <div class="hero-controls" id="heroControls" role="group" aria-label="Video controls">
-          <button class="hero-ctrl-btn" id="soundToggleBtn" type="button" hidden aria-pressed="false" aria-label="Unmute background video">
-            <span id="soundLabel">Sound off</span>
-          </button>
-        </div>
-
-        <!-- Animated scroll cue inviting visitors into the Visualiser -->
-        <a class="hero-scroll-cue" id="heroScrollCue" href="#journeyCueTarget" aria-label="Scroll to explore and enter the 3D Visualiser">
-          <span>Scroll to explore</span>
-          <i aria-hidden="true"></i>
+        <!-- Subtle animated downward indicator required to enter the Visualiser -->
+        <a class="hero-scroll-cue" id="heroScrollCue" href="/visualiser" data-no-transition aria-label="Scroll to enter Visualiser">
+          <span>SCROLL TO ENTER VISUALISER</span>
+          <svg class="hero-scroll-arrow" width="18" height="26" viewBox="0 0 18 26" fill="none" aria-hidden="true">
+            <line x1="9" y1="0" x2="9" y2="22" stroke="currentColor" stroke-width="1.2" opacity="0.72"/>
+            <polyline points="3.5,16.5 9,22.5 14.5,16.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
         </a>
       </section>
-      <div id="journeyCueTarget" class="journey-anchor" aria-hidden="true"></div>
     </div>
-
-    <!-- Platform overview & direct module access below the journey stage -->
-    <section class="landing-section overview-section" id="overview" aria-labelledby="overview-title">
-      <div class="landing-inner">
-        <div class="section-index">01 <span>/ Understanding ORBITAL</span></div>
-        <div class="overview-grid">
-          <div>
-            <p class="eyebrow">A shared orbital environment</p>
-            <h2 id="overview-title">Orbital awareness,<br>built for <em>clarity.</em></h2>
-          </div>
-          <div class="overview-copy">
-            <p>ORBITAL brings together satellite visualisation, orbital traffic analysis and trajectory simulation to help visitors explore activity in Earth's orbital environment.</p>
-            <p>Active spacecraft, spent rocket stages and tracked debris fragments share overlapping orbital shells at extraordinary speeds. Real catalogues and transparent physics models sit directly behind the cinematic journey.</p>
-            <div class="overview-links">
-              <a class="inline-link" href="#problem" data-chapter-target="problem">The problem <span aria-hidden="true">↗</span></a>
-              <a class="inline-link" href="#mechanism" data-chapter-target="mechanism">How it works <span aria-hidden="true">↗</span></a>
-              <a class="inline-link" href="#simulation" data-chapter-target="simulation">Illustrative 3D model <span aria-hidden="true">↗</span></a>
-              <a class="inline-link" href="#about" data-chapter-target="about">Why it matters <span aria-hidden="true">↗</span></a>
-            </div>
-          </div>
-        </div>
-        <div class="overview-pillars" role="list">
-          <div class="pillar-item" role="listitem">
-            <strong>SGP4 / SDP4</strong>
-            <span>Tracked catalogue propagation in the browser</span>
-          </div>
-          <div class="pillar-item" role="listitem">
-            <strong>Traffic &amp; risk</strong>
-            <span>Shell congestion, constellations &amp; close approaches</span>
-          </div>
-          <div class="pillar-item" role="listitem">
-            <strong>Scenario lab</strong>
-            <span>Two-body impulsive maneuvers &amp; breakup exploration</span>
-          </div>
-          <div class="pillar-item" role="listitem">
-            <strong>Transparent data</strong>
-            <span>Real feeds separated clearly from idealised models</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="landing-section platform-section" id="platform" aria-labelledby="platform-title">
-      <div class="landing-inner">
-        <div class="platform-head">
-          <div>
-            <div class="section-index">02 <span>/ Explore the platform</span></div>
-            <h2 id="platform-title">Four destinations inside<br><em>Earth's orbital environment.</em></h2>
-          </div>
-          <p class="platform-sub">Jump directly to any module with its own cinematic camera transition — or scroll back to the top to fly straight into the 3D Visualiser.</p>
-        </div>
-
-        <div class="module-grid">
-          <a class="module-card" href="/visualiser">
-            <div class="module-card-top">
-              <span class="module-index">01 · Earth &amp; orbit</span>
-              <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <circle cx="18" cy="18" r="7" stroke="currentColor" stroke-width="1.2"/>
-                <ellipse cx="18" cy="18" rx="16" ry="6.2" transform="rotate(-24 18 18)" stroke="currentColor" stroke-width="1.1" opacity="0.72"/>
-                <circle cx="29.5" cy="11.5" r="2" fill="currentColor"/>
-              </svg>
-            </div>
-            <h3>3D Visualiser</h3>
-            <p>Explore satellite positions, tracked debris and live orbital movement in an interactive 3D environment.</p>
-            <span class="module-link-row">Enter Visualiser <span aria-hidden="true">→</span></span>
-          </a>
-
-          <a class="module-card" href="/traffic-analysis">
-            <div class="module-card-top">
-              <span class="module-index">02 · Congestion &amp; networks</span>
-              <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <path d="M5 27V19M11.5 27V12M18 27V8M24.5 27V15M31 27V21" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
-                <path d="M4 27H32" stroke="currentColor" stroke-width="1" opacity="0.55"/>
-              </svg>
-            </div>
-            <h3>Traffic Analysis</h3>
-            <p>Investigate altitude shell congestion, constellations, SOCRATES alerts and closest approaches.</p>
-            <span class="module-link-row">Analyse traffic <span aria-hidden="true">→</span></span>
-          </a>
-
-          <a class="module-card" href="/trajectory-lab">
-            <div class="module-card-top">
-              <span class="module-index">03 · Orbital trajectories</span>
-              <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <circle cx="18" cy="18" r="5" stroke="currentColor" stroke-width="1.2"/>
-                <ellipse cx="18" cy="18" rx="14" ry="8" transform="rotate(-18 18 18)" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5 2.5" opacity="0.65"/>
-                <ellipse cx="18" cy="18" rx="15" ry="5.5" transform="rotate(28 18 18)" stroke="currentColor" stroke-width="1.25"/>
-              </svg>
-            </div>
-            <h3>Trajectory Lab</h3>
-            <p>Experiment with simulated orbital transfers, classical elements and hypothetical collision scenarios.</p>
-            <span class="module-link-row">Enter Trajectory Lab <span aria-hidden="true">→</span></span>
-          </a>
-
-          <a class="module-card" href="/visualiser#aiAnalyst">
-            <div class="module-card-top">
-              <span class="module-index">04 · Grounded analysis</span>
-              <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <rect x="6" y="7" width="24" height="17" stroke="currentColor" stroke-width="1.15"/>
-                <path d="M12 24L8 29V24" stroke="currentColor" stroke-width="1.15"/>
-                <path d="M12 13H24M12 17.5H20" stroke="currentColor" stroke-width="1.2" opacity="0.8"/>
-              </svg>
-            </div>
-            <h3>AI Orbital Analyst</h3>
-            <p>Interpret tracked catalogue data, conjunction alerts and simulation outputs with grounded explanations.</p>
-            <span class="module-link-row">Open AI Analyst <span aria-hidden="true">→</span></span>
-          </a>
-        </div>
-      </div>
-    </section>
-
-    <section class="landing-section final-cta-section" id="explore-cta" aria-labelledby="cta-title">
-      <div class="landing-inner cta-inner">
-        <div>
-          <p class="eyebrow">Ready to explore</p>
-          <h2 id="cta-title">Look closer at the<br>space <em>above us.</em></h2>
-          <p class="cta-sub">Inspect real orbital tracks, review high-density shells and test hypothetical orbital maneuvers inside ORBITAL.</p>
-        </div>
-        <div class="cta-actions">
-          <a class="hero-cta-primary" href="/visualiser">Enter Visualiser <span aria-hidden="true">→</span></a>
-          <div class="cta-sublinks">
-            <a href="/traffic-analysis">Traffic Analysis ↗</a>
-            <a href="/trajectory-lab">Trajectory Lab ↗</a>
-            <a href="#about" data-chapter-target="about">Why it matters ↗</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <footer class="site-footer">
-      <a class="brand" href="#home">ORBITAL</a>
-      <p>Understanding the environment above us.</p>
-      <a href="#home" class="back-top">Back to top ↑</a>
-      <small>Data: KeepTrack API V4 (CC BY-NC 4.0 · Non-commercial) &amp; CelesTrak · 2026</small>
-    </footer>
 
     <!-- Preserved interactive chapter dialogs & illustrative 3D model -->
     <dialog class="chapter-dialog" id="problem" aria-labelledby="problem-title"><div class="dialog-shell"><header class="dialog-header"><span>01 / THE PROBLEM</span><button class="dialog-close" type="button" aria-label="Close chapter">×</button></header><section class="intro section-pad"><div class="section-index">01 <span> / THE PROBLEM</span></div><div class="intro-grid"><div><p class="eyebrow">A CROWDED FRONTIER</p><h2 id="problem-title">Earth's orbit is<br>not <em>empty.</em></h2></div><div class="intro-text"><p>Every satellite we depend on shares its orbital neighbourhood with objects that no longer serve a purpose: retired spacecraft, spent rocket stages and fragments left behind by past missions.</p><p>They travel at extraordinary speeds. Even a small fragment can damage a spacecraft — and a collision can create still more debris.</p><div class="text-rule"></div><span class="micro-note">A COMPLEX ENVIRONMENT. A SHARED RESPONSIBILITY.</span></div></div></section>
@@ -268,7 +124,7 @@
 
     <dialog class="chapter-dialog" id="about" aria-labelledby="about-title"><div class="dialog-shell"><header class="dialog-header"><span>04 / WHY IT MATTERS</span><button class="dialog-close" type="button" aria-label="Close chapter">×</button></header><section class="why section-pad"><div class="section-index">04 <span> / WHY IT MATTERS</span></div><div class="why-grid"><div><p class="eyebrow">INVISIBLE INFRASTRUCTURE</p><h2 id="about-title">Our lives are<br>connected <em>from orbit.</em></h2></div><div class="why-copy"><p>Satellites support systems that shape everyday life — from communications and navigation to weather forecasting and observing a changing planet.</p><p>Protecting the orbital environment is not only a space-sector challenge. It is part of protecting infrastructure people rely on across Earth.</p><a class="inline-link" href="#simulation" data-chapter-target="simulation">INVESTIGATE THE ORBITAL ENVIRONMENT <span>↗</span></a></div></div></section>
 
-    <footer class="dialog-footer"><a class="brand" href="#home">ORBITAL</a><p>Understanding the environment above us.</p><a href="#home" class="back-top">Back to top ↑</a><small>Data: KeepTrack API V4 (CC BY-NC 4.0 · Non-commercial) &amp; CelesTrak · 2026</small></footer></div></dialog>
+    <footer class="dialog-footer"><a class="brand" href="#home"><span class="brand-symbol" aria-hidden="true">◉</span><span>ORBITAL<span class="brand-sub">RESEARCH / VISUALISATION</span></span></a><p>UNDERSTANDING THE ENVIRONMENT ABOVE US.</p><a href="#home" class="back-top">BACK TO TOP ↑</a><small>DATA: KEEPTRACK API V4 (CC BY-NC 4.0 · NON-COMMERCIAL) &amp; CELESTRAK · 2026</small></footer></div></dialog>
   </main>
 
   <script type="module" src="app.js"></script>

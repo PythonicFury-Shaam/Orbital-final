@@ -24,15 +24,12 @@ const portalPhaseLabel = $('portalPhaseLabel');
 const portalProgressBar = $('portalProgressBar');
 const heroScrollCue = $('heroScrollCue');
 const playIntroBtn = $('playIntroBtn');
-const soundToggleBtn = $('soundToggleBtn');
-const soundLabel = $('soundLabel');
 
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const mobileQuery = window.matchMedia('(max-width: 720px)');
 
 let currentVideoSrc = '';
 let portalHandoverDone = false;
-let bypassPortal = false;
 let scrollRaf = 0;
 let lastProgress = 0;
 let loadWatchdog = 0;
@@ -63,31 +60,10 @@ function clearWatchdog() {
   }
 }
 
-function syncSoundButton() {
-  if (!video || !soundToggleBtn || !soundLabel) return;
-  const muted = Boolean(video.muted);
-  soundToggleBtn.setAttribute('aria-pressed', String(!muted));
-  soundToggleBtn.setAttribute('aria-label', muted ? 'Unmute background video' : 'Mute background video');
-  soundLabel.textContent = muted ? 'Sound off' : 'Sound on';
-}
-
 function setHeroState(state) {
   if (!hero) return;
   hero.dataset.state = state;
-  const isPlaying = state === 'playing';
-  const isBlocked = state === 'blocked';
-  if (playIntroBtn) playIntroBtn.hidden = !isBlocked;
-  // Orbital loop MP4 is intentionally muted without audio track, so keep sound toggle hidden unless audio exists
-  if (soundToggleBtn) soundToggleBtn.hidden = !(isPlaying && hasAudioTrack());
-  syncSoundButton();
-}
-
-function hasAudioTrack() {
-  if (!video) return false;
-  if (typeof video.mozHasAudio === 'boolean') return video.mozHasAudio;
-  if (typeof video.webkitAudioDecodedByteCount === 'number' && video.webkitAudioDecodedByteCount > 0) return true;
-  if (video.audioTracks && video.audioTracks.length > 0) return true;
-  return false;
+  if (playIntroBtn) playIntroBtn.hidden = state !== 'blocked';
 }
 
 function ensureLoopSource() {
@@ -286,8 +262,7 @@ function updateScrollPortal() {
   const progress = getJourneyProgress();
   lastProgress = progress;
 
-  // Determine whether visitor is inside the portal stage or scrolled past to overview
-  const inPortal = progress > 0.02 && progress < 1.0 && !bypassPortal;
+  const inPortal = progress > 0.02;
   hero.dataset.phase = inPortal ? 'portal' : 'loop';
 
   // Phase 1 (0.0 -> 0.22): seamless video-to-Earth handover & hero text recession
@@ -297,7 +272,6 @@ function updateScrollPortal() {
   if (heroContent) {
     heroContent.style.opacity = String(1 - textFade);
     heroContent.style.transform = `translate3d(0, ${(-textFade * 28).toFixed(1)}px, 0) scale(${(1 - textFade * 0.035).toFixed(3)})`;
-    heroContent.style.pointerEvents = textFade > 0.65 ? 'none' : 'auto';
   }
   if (heroScrim) {
     heroScrim.style.opacity = String(1 - handover * 0.72);
@@ -309,7 +283,7 @@ function updateScrollPortal() {
     video.style.transform = `scale(${vScale.toFixed(3)})`;
     if (vOpacity <= 0.01 && !video.paused) {
       video.pause();
-    } else if (vOpacity > 0.12 && video.paused && hero.dataset.state === 'playing' && !bypassPortal) {
+    } else if (vOpacity > 0.12 && video.paused && hero.dataset.state === 'playing') {
       video.play().catch(() => {});
     }
   }
@@ -337,14 +311,13 @@ function updateScrollPortal() {
     else portalPhaseLabel.textContent = 'Entering Visualiser';
   }
 
-  // Reset bypass flag once user scrolls back near the very top
+  // Reset handover guard once user scrolls back near the very top
   if (progress <= 0.01) {
-    bypassPortal = false;
     portalHandoverDone = false;
   }
 
   // Phase 4: trigger seamless handover into the real 3D Visualiser
-  if (!bypassPortal && !portalHandoverDone && progress >= 0.96) {
+  if (!portalHandoverDone && progress >= 0.96) {
     portalHandoverDone = true;
     navigateWithTransition('/visualiser', 'visualiser', { preLaunched: true });
   }
@@ -374,31 +347,7 @@ if (playIntroBtn) {
   });
 }
 
-if (soundToggleBtn) {
-  soundToggleBtn.addEventListener('click', () => {
-    if (!video) return;
-    video.muted = !video.muted;
-    syncSoundButton();
-  });
-}
-
-// Links that intentionally bypass the portal jump cleanly to #overview or #platform
-document.querySelectorAll('[data-bypass-portal]').forEach((link) => {
-  link.addEventListener('click', (event) => {
-    const href = link.getAttribute('href');
-    if (!href || !href.startsWith('#')) return;
-    const target = document.querySelector(href);
-    if (!target) return;
-    event.preventDefault();
-    bypassPortal = true;
-    if (hero) hero.dataset.phase = 'loop';
-    if (portalCanvas) portalCanvas.style.opacity = '0';
-    target.scrollIntoView({ behavior: shouldUseReducedMotion() ? 'auto' : 'smooth', block: 'start' });
-    history.replaceState(null, '', href);
-  });
-});
-
-// Scroll cue gently nudges visitor into the portal animation
+// Scroll cue initiates the smooth portal dive directly into the Visualiser
 if (heroScrollCue) {
   heroScrollCue.addEventListener('click', (event) => {
     event.preventDefault();
@@ -406,9 +355,9 @@ if (heroScrollCue) {
       navigateWithTransition('/visualiser', 'visualiser');
       return;
     }
-    bypassPortal = false;
-    const targetY = Math.round((journeyStage?.offsetHeight || window.innerHeight * 2) * 0.42);
-    window.scrollTo({ top: targetY, behavior: 'smooth' });
+    portalHandoverDone = false;
+    const maxScroll = Math.max(1, (journeyStage?.offsetHeight || window.innerHeight * 2) - window.innerHeight);
+    window.scrollTo({ top: maxScroll, behavior: 'smooth' });
   });
 }
 
@@ -435,7 +384,6 @@ initOrbitalTransitions({
   onRestore: () => {
     // Coming back from /visualiser via Browser Back (bfcache): cleanly reset to looping hero!
     portalHandoverDone = false;
-    bypassPortal = false;
     window.scrollTo(0, 0);
     updateScrollPortal();
     if (!shouldUseReducedMotion() && video && hero?.dataset.state !== 'fallback') {
@@ -448,7 +396,6 @@ initOrbitalTransitions({
 const navEntry = performance.getEntriesByType?.('navigation')?.[0];
 if (consumeReturningHomeFlag() || navEntry?.type === 'back_forward') {
   portalHandoverDone = false;
-  bypassPortal = false;
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   window.scrollTo(0, 0);
 }
@@ -517,7 +464,6 @@ document.querySelectorAll('a[href="#home"]').forEach((link) => {
     event.preventDefault();
     const openDialog = link.closest('dialog');
     if (openDialog) openDialog.close();
-    bypassPortal = false;
     portalHandoverDone = false;
     history.replaceState(null, '', '#home');
     window.scrollTo({ top: 0, behavior: shouldUseReducedMotion() ? 'auto' : 'smooth' });
