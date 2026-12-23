@@ -66,10 +66,9 @@ body:not(.module-page) .topbar .top-cta{white-space:nowrap}
 @media(max-width:1100px){body:not(.module-page) .topbar nav{display:none;position:absolute;top:76px;left:auto;right:5.2%;width:min(360px,90vw);padding:20px;flex-direction:column;gap:18px;background:#07101b;border:1px solid var(--line)}body:not(.module-page) .topbar nav.open{display:flex}body:not(.module-page) .topbar .top-cta{display:none}body:not(.module-page) .topbar .menu-btn{display:block}}
 @media(max-width:620px){body:not(.module-page) .topbar nav{top:65px;left:0;right:0;width:100%;padding:25px;border:0}.sequence-status{left:7%;bottom:5%}}
 /* =====================================================================
-   CINEMATIC LOOPING HOMEPAGE & SCROLL-TO-VISUALISER PORTAL
+   CINEMATIC LOOPING HOMEPAGE & THREE-STAGE STORYTELLING PORTAL
    ===================================================================== */
-.topbar{backdrop-filter:none;background:linear-gradient(180deg,rgba(2,6,14,.72),rgba(2,6,14,.14));transition:background .3s ease,border-color .3s ease}
-.topbar.is-scrolled{backdrop-filter:blur(10px);background:rgba(3,8,16,.92);border-bottom-color:rgba(180,204,226,.16)}
+body.cinematic-home{background:#02060e}
 
 /* Sticky scroll portal wrapping the 100vw x 100dvh viewport */
 .journey-stage{position:relative;height:210dvh;width:100%;background:#02060e}
@@ -87,7 +86,8 @@ body:not(.module-page) .topbar .top-cta{white-space:nowrap}
 .hero[data-state="fallback"] .hero-video,
 .hero[data-state="reduced"] .hero-video{opacity:0;visibility:hidden}
 
-.hero-scrim{position:absolute;inset:0;z-index:3;pointer-events:none;background:linear-gradient(180deg,rgba(2,6,14,.62) 0%,rgba(2,6,14,.06) 24%,rgba(2,6,14,.16) 62%,rgba(2,6,14,.78) 100%),linear-gradient(90deg,rgba(2,6,14,.64) 0%,rgba(2,6,14,.18) 38%,transparent 68%)}
+/* Feathered directional gradient scrim ensuring text legibility without boxing the footage */
+.hero-scrim{position:absolute;inset:0;z-index:3;pointer-events:none;background:linear-gradient(180deg,rgba(2,6,14,.32) 0%,rgba(2,6,14,.05) 28%,rgba(2,6,14,.28) 64%,rgba(2,6,14,.84) 100%),linear-gradient(90deg,rgba(2,6,14,.74) 0%,rgba(2,6,14,.34) 44%,rgba(2,6,14,.04) 76%)}
 
 /* Manual play button shown ONLY if browser autoplay policy blocks video */
 .hero-play-btn{position:absolute;z-index:7;left:50%;top:50%;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:12px;padding:14px 24px;border:1px solid rgba(119,216,232,.72);background:rgba(4,12,22,.88);color:#f0f6fb;font:500 10px/1 var(--mono);letter-spacing:.18em;cursor:pointer;transition:border-color .18s,background .18s,transform .18s}
@@ -95,10 +95,44 @@ body:not(.module-page) .topbar .top-cta{white-space:nowrap}
 .hero-play-btn:hover{border-color:var(--cyan);background:rgba(8,28,44,.95);transform:translate(-50%,-50%) scale(1.03)}
 .hero-play-icon{color:var(--cyan);font-size:12px}
 
-/* Minimal existing ORBITAL branding positioned cleanly over the video */
-.hero-content{position:absolute;z-index:5;left:5.2%;bottom:clamp(84px,12vh,126px);max-width:440px;opacity:1;transform:translate3d(0,0,0);will-change:transform,opacity;pointer-events:none}
-.hero-title{margin:0;font-size:clamp(46px,6.8vw,94px);line-height:.92;letter-spacing:-.055em;font-weight:500;color:#f5f9fc;text-wrap:balance}
-.hero-tagline{margin:14px 0 0;font-size:clamp(16px,1.6vw,22px);font-weight:300;font-style:italic;color:#d6ecf8;letter-spacing:-.01em}
+/* Three-stage editorial storytelling container — zero cards, boxes, or panels */
+.story-stages{position:absolute;z-index:5;left:5.5%;right:5.5%;bottom:clamp(112px,15.5vh,164px);max-width:600px;min-height:210px;display:flex;align-items:flex-end;pointer-events:none;transform:translate3d(0,0,0)}
+.hero[data-phase="portal"] .story-stages{will-change:transform,opacity}
+
+.intro-stage{position:absolute;left:0;bottom:0;width:100%;opacity:0;visibility:hidden;transform:translate3d(0,18px,0);transition:opacity .65s cubic-bezier(.22,.61,.36,1),transform .72s cubic-bezier(.22,.61,.36,1),visibility .65s}
+.intro-stage.is-active{opacity:1;visibility:visible;transform:translate3d(0,0,0)}
+.intro-stage.is-exiting{opacity:0;visibility:hidden;transform:translate3d(0,-14px,0);transition:opacity .52s ease,transform .56s ease,visibility .52s}
+
+.hero-title{margin:0;font-size:clamp(50px,7.6vw,106px);line-height:.9;letter-spacing:-.058em;font-weight:500;color:#f5f9fc;text-shadow:0 4px 28px rgba(2,6,14,.68);text-wrap:balance}
+.hero-tagline{margin:14px 0 0;font-size:clamp(18px,1.9vw,25px);font-weight:300;font-style:italic;color:#dff1fa;letter-spacing:-.01em;text-shadow:0 2px 18px rgba(2,6,14,.74)}
+
+.stage-kicker{margin:0 0 14px;font:500 10px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;color:var(--cyan);text-shadow:0 2px 14px rgba(2,6,14,.78)}
+.stage-headline{margin:0;font-size:clamp(34px,4.8vw,64px);line-height:1.02;letter-spacing:-.048em;font-weight:400;color:#f4f9fd;text-shadow:0 4px 26px rgba(2,6,14,.72);text-wrap:balance}
+.stage-headline em{font-style:normal;color:var(--cyan)}
+
+.stage-desc{margin:18px 0 0;max-width:500px;font-size:clamp(14px,1.18vw,17px);line-height:1.68;font-weight:300;color:#d6e4f0;text-shadow:0 2px 18px rgba(2,6,14,.82)}
+.stage-desc-secondary{margin-top:11px;color:#b8ccde}
+
+/* Stage 1 description delayed gentle reveal after ORBITAL title & tagline */
+.stage-desc-delayed{opacity:0;transform:translate3d(0,10px,0);transition:opacity .7s cubic-bezier(.22,.61,.36,1),transform .72s cubic-bezier(.22,.61,.36,1)}
+.stage-desc-delayed.is-revealed{opacity:1;transform:translate3d(0,0,0)}
+
+/* Stage 3 borderless typographic capability list (no cards, no links, no duplicate nav) */
+.stage-capabilities{margin:22px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,max-content));gap:11px 30px}
+.stage-capabilities li{position:relative;padding-left:18px;font:400 11.5px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:#dfecf6;text-shadow:0 2px 14px rgba(2,6,14,.84);opacity:0;transform:translate3d(0,10px,0);transition:opacity .52s cubic-bezier(.22,.61,.36,1),transform .56s cubic-bezier(.22,.61,.36,1)}
+.stage-capabilities li::before{content:'';position:absolute;left:0;top:.62em;width:9px;height:1px;background:var(--cyan)}
+.intro-stage.is-active .stage-capabilities li{opacity:1;transform:translate3d(0,0,0)}
+.intro-stage.is-active .stage-capabilities li:nth-child(1){transition-delay:.18s}
+.intro-stage.is-active .stage-capabilities li:nth-child(2){transition-delay:.30s}
+.intro-stage.is-active .stage-capabilities li:nth-child(3){transition-delay:.42s}
+.intro-stage.is-active .stage-capabilities li:nth-child(4){transition-delay:.54s}
+
+/* Subtle passive 3-stage progress hairlines in bottom-left */
+.stage-ticks{position:absolute;z-index:6;left:5.5%;bottom:clamp(28px,4.5vh,44px);display:flex;align-items:center;gap:8px;pointer-events:none;transition:opacity .28s ease}
+.stage-ticks span{display:block;width:18px;height:2px;background:rgba(214,230,245,.26);transition:background .38s ease,width .38s cubic-bezier(.22,.61,.36,1)}
+.stage-ticks span.is-done{background:rgba(119,216,232,.48)}
+.stage-ticks span.is-active{width:34px;background:var(--cyan)}
+.hero[data-phase="portal"] .stage-ticks{opacity:0;visibility:hidden}
 
 /* Restrained portal phase hairline shown only while scrolling into the Visualiser */
 .portal-status{position:absolute;z-index:6;left:50%;bottom:clamp(30px,5.5vh,52px);transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:10px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .24s ease,visibility .24s}
@@ -107,19 +141,20 @@ body:not(.module-page) .topbar .top-cta{white-space:nowrap}
 .portal-progress-track{position:relative;width:184px;height:1px;background:rgba(180,204,226,.24);overflow:hidden}
 .portal-progress-track i{display:block;height:100%;width:100%;background:linear-gradient(90deg,rgba(56,217,245,.35),#8beeff);transform-origin:left center;transform:scaleX(0)}
 
-/* Scroll indicator: SCROLL TO ENTER VISUALISER */
-.hero-scroll-cue{position:absolute;z-index:6;left:50%;bottom:clamp(22px,4vh,38px);transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:10px;color:#eaf4fb;font:500 10px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;white-space:nowrap;text-shadow:0 2px 12px rgba(0,0,0,.7);transition:opacity .26s ease,visibility .26s ease,color .18s}
-.hero[data-phase="portal"] .hero-scroll-cue{opacity:0;visibility:hidden;pointer-events:none}
+/* Scroll indicator: SCROLL TO ENTER VISUALISER (revealed cleanly once sequence reaches final stage) */
+.hero-scroll-cue{position:absolute;z-index:6;left:50%;bottom:clamp(22px,4vh,38px);transform:translate3d(-50%,10px,0);opacity:0;visibility:hidden;pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:10px;color:#eaf4fb;font:500 10px/1 var(--mono);letter-spacing:.22em;text-transform:uppercase;white-space:nowrap;text-shadow:0 2px 14px rgba(0,0,0,.8);transition:opacity .65s cubic-bezier(.22,.61,.36,1),transform .65s cubic-bezier(.22,.61,.36,1),visibility .65s,color .18s}
+.hero[data-cue="visible"]:not([data-phase="portal"]) .hero-scroll-cue{opacity:1;visibility:visible;pointer-events:auto;transform:translate3d(-50%,0,0)}
+.hero[data-phase="portal"] .hero-scroll-cue{opacity:0;visibility:hidden;pointer-events:none;transition:opacity .22s ease,visibility .22s ease}
 .hero-scroll-cue:hover{color:var(--cyan)}
 .hero-scroll-arrow{display:block;color:var(--cyan);animation:scrollFloat 1.9s cubic-bezier(.4,0,.2,1) infinite}
 @keyframes scrollFloat{0%,100%{transform:translateY(0);opacity:.65}50%{transform:translateY(7px);opacity:1}}
 
 /* Accessible focus outlines */
-.hero a:focus-visible,.hero button:focus-visible,.topbar a:focus-visible,.topbar button:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.hero a:focus-visible,.hero button:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
 
 /* Tablet */
 @media(max-width:980px){
-  .hero-content{max-width:400px;bottom:clamp(94px,13vh,124px)}
+  .story-stages{max-width:520px;bottom:clamp(112px,14vh,148px)}
 }
 
 /* Mobile */
@@ -127,18 +162,29 @@ body:not(.module-page) .topbar .top-cta{white-space:nowrap}
   .journey-stage{height:165dvh}
   .hero.journey-viewport{height:100dvh;min-height:100dvh}
   .hero-video,.hero-earth-layer{object-position:50% 45%}
-  .hero-scrim{background:linear-gradient(180deg,rgba(2,6,14,.68) 0%,rgba(2,6,14,.1) 24%,rgba(2,6,14,.32) 56%,rgba(2,6,14,.88) 100%)}
-  .hero-content{left:6%;right:6%;bottom:108px;max-width:none}
-  .hero-title{font-size:clamp(42px,12.5vw,58px)}
-  .hero-tagline{font-size:16px;margin-top:10px}
-  .hero-scroll-cue{bottom:24px;font-size:8.5px;letter-spacing:.17em}
+  .hero-scrim{background:linear-gradient(180deg,rgba(2,6,14,.35) 0%,rgba(2,6,14,.08) 26%,rgba(2,6,14,.42) 56%,rgba(2,6,14,.92) 100%)}
+  .story-stages{left:6%;right:6%;bottom:118px;max-width:none;min-height:200px}
+  .hero-title{font-size:clamp(46px,13.5vw,64px)}
+  .hero-tagline{font-size:17px;margin-top:10px}
+  .stage-headline{font-size:clamp(30px,8.6vw,40px)}
+  .stage-desc{font-size:14px;line-height:1.6;margin-top:14px}
+  .stage-capabilities{grid-template-columns:1fr;gap:9px;margin-top:18px}
+  .stage-capabilities li{font-size:10.5px}
+  .stage-ticks{left:50%;bottom:84px;transform:translateX(-50%)}
+  .hero-scroll-cue{bottom:22px;font-size:8.5px;letter-spacing:.17em}
   .portal-status{bottom:28px}
 }
 
 @media(prefers-reduced-motion:reduce){
   .journey-stage{height:auto}
   .hero.journey-viewport{position:relative;height:100dvh;min-height:520px}
-  .portal-canvas,.portal-status{display:none}
+  .portal-canvas,.portal-status,.stage-ticks{display:none}
+  .intro-stage,.intro-stage.is-exiting,.stage-desc-delayed,.stage-capabilities li,.hero-scroll-cue{transition:none!important;animation:none!important}
+  .intro-stage#stage1,.intro-stage#stage2{opacity:0;visibility:hidden}
+  .intro-stage#stage3{opacity:1;visibility:visible;transform:none}
+  .intro-stage#stage3 .stage-capabilities li{opacity:1;transform:none}
+  .hero[data-cue="visible"] .hero-scroll-cue{opacity:1;visibility:visible;pointer-events:auto;transform:translate3d(-50%,0,0)}
   .hero-scroll-arrow{animation:none}
-  .hero-video,.hero-content,.hero-earth-layer,.hero-scrim{transition:none;animation:none}
+  .hero-video,.hero-earth-layer,.hero-scrim{transition:none;animation:none}
 }
+

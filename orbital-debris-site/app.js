@@ -16,14 +16,15 @@ const video = $('introVideo');
 const earthLayer = $('heroEarthLayer');
 const portalCanvas = $('portalCanvas');
 const portalCtx = portalCanvas ? portalCanvas.getContext('2d') : null;
-const topbar = $('topbar');
 const heroContent = $('heroContent');
 const heroScrim = $('heroScrim');
-const portalStatus = $('portalStatus');
 const portalPhaseLabel = $('portalPhaseLabel');
 const portalProgressBar = $('portalProgressBar');
 const heroScrollCue = $('heroScrollCue');
 const playIntroBtn = $('playIntroBtn');
+const stage1Desc = $('stage1Desc');
+const stageEls = [1, 2, 3].map((n) => $(`stage${n}`));
+const tickEls = Array.from(document.querySelectorAll('#stageTicks span'));
 
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const mobileQuery = window.matchMedia('(max-width: 720px)');
@@ -34,6 +35,12 @@ let scrollRaf = 0;
 let lastProgress = 0;
 let loadWatchdog = 0;
 let deferredAssetsLoaded = false;
+
+// Independent one-shot timer queue for the three-stage narrative sequence
+// (completely decoupled from video loop events so looping never restarts text)
+let introTimers = [];
+let introSequenceCompleted = false;
+let introSequenceStarted = false;
 
 // Precomputed 3D depth stars & foreground passing satellites for the scroll portal
 const portalStars = Array.from({ length: 165 }, (_, i) => {
@@ -91,6 +98,101 @@ function clearWatchdog() {
     clearTimeout(loadWatchdog);
     loadWatchdog = 0;
   }
+}
+
+function clearIntroTimers() {
+  introTimers.forEach((id) => clearTimeout(id));
+  introTimers = [];
+}
+
+function queueIntroStep(delayMs, fn) {
+  introTimers.push(setTimeout(fn, delayMs));
+}
+
+function setActiveStage(stageNumber, exitPrevious = true) {
+  if (hero) hero.dataset.introStage = String(stageNumber);
+  stageEls.forEach((el, idx) => {
+    if (!el) return;
+    const num = idx + 1;
+    if (num === stageNumber) {
+      el.classList.remove('is-exiting');
+      el.classList.add('is-active');
+      el.setAttribute('aria-hidden', 'false');
+    } else if (exitPrevious && el.classList.contains('is-active')) {
+      el.classList.remove('is-active');
+      el.classList.add('is-exiting');
+      el.setAttribute('aria-hidden', 'true');
+    } else {
+      el.classList.remove('is-active', 'is-exiting');
+      el.setAttribute('aria-hidden', 'true');
+    }
+  });
+  tickEls.forEach((tick, idx) => {
+    const num = idx + 1;
+    tick.classList.toggle('is-active', num === stageNumber);
+    tick.classList.toggle('is-done', num < stageNumber);
+  });
+}
+
+function showFinalSettledState() {
+  clearIntroTimers();
+  introSequenceStarted = true;
+  introSequenceCompleted = true;
+  if (stage1Desc) stage1Desc.classList.add('is-revealed');
+  setActiveStage(3, false);
+  if (hero) hero.dataset.cue = 'visible';
+}
+
+function startIntroSequence() {
+  if (introSequenceStarted || introSequenceCompleted) return;
+  introSequenceStarted = true;
+
+  if (shouldUseReducedMotion()) {
+    showFinalSettledState();
+    return;
+  }
+
+  // Stage 1: ORBITAL title & tagline appear immediately; brief description follows smoothly
+  setActiveStage(1, false);
+  if (hero) hero.dataset.cue = 'hidden';
+
+  queueIntroStep(750, () => {
+    if (stage1Desc) stage1Desc.classList.add('is-revealed');
+  });
+
+  // Transition Stage 1 -> Stage 2 (The Problem)
+  queueIntroStep(4200, () => {
+    const s1 = stageEls[0];
+    if (s1) {
+      s1.classList.remove('is-active');
+      s1.classList.add('is-exiting');
+      s1.setAttribute('aria-hidden', 'true');
+    }
+  });
+
+  queueIntroStep(4750, () => {
+    setActiveStage(2, false);
+  });
+
+  // Transition Stage 2 -> Stage 3 (How ORBITAL Helps)
+  queueIntroStep(9100, () => {
+    const s2 = stageEls[1];
+    if (s2) {
+      s2.classList.remove('is-active');
+      s2.classList.add('is-exiting');
+      s2.setAttribute('aria-hidden', 'true');
+    }
+  });
+
+  queueIntroStep(9650, () => {
+    setActiveStage(3, false);
+  });
+
+  // Reveal SCROLL TO ENTER VISUALISER and keep it settled indefinitely
+  queueIntroStep(10650, () => {
+    introSequenceCompleted = true;
+    if (hero) hero.dataset.cue = 'visible';
+  });
 }
 
 function setHeroState(state) {
@@ -179,7 +281,6 @@ function drawSatelliteSilhouette(c, x, y, scale, tilt, alpha) {
   const w = 10 * scale;
   const h = 6 * scale;
   const wing = 22 * scale;
-  // Solar panels
   c.fillStyle = '#183f66';
   c.strokeStyle = 'rgba(124, 228, 250, 0.78)';
   c.lineWidth = Math.max(0.8, 0.9 * scale * 0.45);
@@ -187,10 +288,8 @@ function drawSatelliteSilhouette(c, x, y, scale, tilt, alpha) {
   c.strokeRect(-w * 0.5 - wing - 3 * scale, -h * 0.75, wing, h * 1.5);
   c.fillRect(w * 0.5 + 3 * scale, -h * 0.75, wing, h * 1.5);
   c.strokeRect(w * 0.5 + 3 * scale, -h * 0.75, wing, h * 1.5);
-  // Core bus
   c.fillStyle = '#c8d6e3';
   c.fillRect(-w * 0.5, -h * 0.85, w, h * 1.7);
-  // Subtle panel specular glint
   c.fillStyle = 'rgba(255, 240, 200, 0.6)';
   c.fillRect(-w * 0.15, -h * 0.6, w * 0.3, h * 0.4);
   c.restore();
@@ -238,9 +337,9 @@ function renderPortalFrame(progress) {
   // Atmospheric cyan halo matching the real 3D Visualiser's Earth limb shader
   const earthR = Math.min(w, h) * (0.20 + ease * 0.14);
   const halo = portalCtx.createRadialGradient(cx, cy, earthR * 0.78, cx, cy, earthR * 1.42);
-  halo.addColorStop(0, `rgba(56, 217, 245, 0)`);
+  halo.addColorStop(0, 'rgba(56, 217, 245, 0)');
   halo.addColorStop(0.55, `rgba(56, 217, 245, ${Math.min(0.42, p * 0.45)})`);
-  halo.addColorStop(1, `rgba(56, 217, 245, 0)`);
+  halo.addColorStop(1, 'rgba(56, 217, 245, 0)');
   portalCtx.fillStyle = halo;
   portalCtx.beginPath();
   portalCtx.arc(cx, cy, earthR * 1.42, 0, Math.PI * 2);
@@ -297,9 +396,6 @@ function getJourneyProgress() {
 
 function updateScrollPortal() {
   scrollRaf = 0;
-  const scrollY = window.scrollY;
-  if (topbar) topbar.classList.toggle('is-scrolled', scrollY > 36);
-
   if (shouldUseReducedMotion() || !journeyStage || !hero) return;
 
   const progress = getJourneyProgress();
@@ -307,11 +403,16 @@ function updateScrollPortal() {
 
   const inPortal = progress > 0.02;
   hero.dataset.phase = inPortal ? 'portal' : 'loop';
+
+  // If visitor scrolls before the timed intro finishes, cleanly settle it so it won't hijack scroll
+  if (inPortal && !introSequenceCompleted) {
+    showFinalSettledState();
+  }
   if (inPortal) loadEarthFallbackNow();
 
-  // Phase 1 (0.0 -> 0.22): seamless video-to-Earth handover & hero text recession
+  // Phase 1 (0.0 -> 0.22): seamless video-to-Earth handover & narrative text fade
   const handover = Math.min(1, Math.max(0, progress / 0.22));
-  const textFade = Math.min(1, Math.max(0, progress / 0.18));
+  const textFade = Math.min(1, Math.max(0, progress / 0.16));
 
   if (heroContent) {
     heroContent.style.opacity = String(1 - textFade);
@@ -399,7 +500,10 @@ if (playIntroBtn) {
     video.muted = true;
     ensureLoopSource();
     video.play()
-      .then(() => setHeroState('playing'))
+      .then(() => {
+        setHeroState('playing');
+        scheduleDeferredAssets();
+      })
       .catch(() => setHeroState('fallback'));
   });
 }
@@ -423,6 +527,7 @@ const onReducedMotionChange = (event) => {
     if (video) video.pause();
     setHeroState('reduced');
     if (portalCanvas) portalCanvas.style.opacity = '0';
+    showFinalSettledState();
   } else {
     void startLoopingVideo();
   }
@@ -439,9 +544,10 @@ window.addEventListener('resize', () => {
 initOrbitalTransitions({
   page: 'home',
   onRestore: () => {
-    // Coming back from /visualiser via Browser Back (bfcache): cleanly reset to looping hero!
+    // Coming back from /visualiser via Browser Back (bfcache): land calmly on settled final state
     portalHandoverDone = false;
     window.scrollTo(0, 0);
+    showFinalSettledState();
     updateScrollPortal();
     if (!shouldUseReducedMotion() && video && hero?.dataset.state !== 'fallback') {
       video.play().catch(() => {});
@@ -449,9 +555,10 @@ initOrbitalTransitions({
   }
 });
 
-// Handle browser Back/Forward return (even without bfcache) so we never bounce immediately back to /visualiser
+// Handle browser Back/Forward return (even without bfcache) so visitors don't bounce back or rewatch the intro
 const navEntry = performance.getEntriesByType?.('navigation')?.[0];
-if (consumeReturningHomeFlag() || navEntry?.type === 'back_forward') {
+const returningHome = consumeReturningHomeFlag() || navEntry?.type === 'back_forward';
+if (returningHome) {
   portalHandoverDone = false;
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   window.scrollTo(0, 0);
@@ -460,146 +567,21 @@ if (consumeReturningHomeFlag() || navEntry?.type === 'back_forward') {
 // Start immediately on page entry
 if (shouldUseReducedMotion()) {
   setHeroState('reduced');
+  showFinalSettledState();
 } else {
   setHeroState('initializing');
   void startLoopingVideo();
+  if (returningHome) showFinalSettledState();
+  else startIntroSequence();
 }
 updateScrollPortal();
 
 window.addEventListener('pagehide', () => {
   clearWatchdog();
+  clearIntroTimers();
   if (scrollRaf) cancelAnimationFrame(scrollRaf);
   window.removeEventListener('scroll', requestScrollUpdate);
   document.removeEventListener('visibilitychange', onVisibilityChange);
   if (reducedMotionQuery.removeEventListener) reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
   else if (reducedMotionQuery.removeListener) reducedMotionQuery.removeListener(onReducedMotionChange);
 });
-
-// Preserved chapter dialogs, mobile menu, smooth anchor scroll, and illustrative 3D simulation
-const simulationDialog = $('simulation');
-let simulationControllerPromise = null;
-async function openIllustrativeSimulation() {
-  try {
-    if (!simulationControllerPromise) simulationControllerPromise = createIllustrativeSimulation();
-    const controller = await simulationControllerPromise;
-    if (simulationDialog.open) {
-      controller.resize();
-      controller.start();
-    }
-  } catch (error) {
-    simulationControllerPromise = null;
-    $('simStatus').textContent = 'ILLUSTRATIVE 3D VIEW UNAVAILABLE — WEBGL COULD NOT BE INITIALISED.';
-    console.error('Unable to initialize the illustrative 3D simulation:', error);
-  }
-}
-
-document.querySelectorAll('[data-chapter-target]').forEach((link) => {
-  link.addEventListener('click', (event) => {
-    event.preventDefault();
-    const dialog = $(link.dataset.chapterTarget);
-    if (!dialog) return;
-    const openDialog = link.closest('dialog');
-    if (openDialog) openDialog.close();
-    dialog.showModal();
-    document.querySelector('.topbar nav').classList.remove('open');
-    $('menuBtn').setAttribute('aria-expanded', 'false');
-    requestAnimationFrame(() => {
-      if (dialog === simulationDialog) void openIllustrativeSimulation();
-    });
-  });
-});
-
-document.querySelectorAll('.dialog-close').forEach((button) => {
-  button.addEventListener('click', () => button.closest('dialog').close());
-});
-document.querySelectorAll('.chapter-dialog').forEach((dialog) => {
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
-  });
-});
-document.querySelectorAll('a[href="#home"]').forEach((link) => {
-  link.addEventListener('click', (event) => {
-    event.preventDefault();
-    const openDialog = link.closest('dialog');
-    if (openDialog) openDialog.close();
-    portalHandoverDone = false;
-    history.replaceState(null, '', '#home');
-    window.scrollTo({ top: 0, behavior: shouldUseReducedMotion() ? 'auto' : 'smooth' });
-  });
-});
-
-$('menuBtn').addEventListener('click', () => {
-  const nav = document.querySelector('.topbar nav');
-  const open = nav.classList.toggle('open');
-  $('menuBtn').setAttribute('aria-expanded', String(open));
-});
-document.querySelectorAll('.topbar nav a').forEach((a) => {
-  a.addEventListener('click', () => {
-    document.querySelector('.topbar nav').classList.remove('open');
-    $('menuBtn').setAttribute('aria-expanded', 'false');
-  });
-});
-
-
-async function createIllustrativeSimulation(){
-const THREE=await import('three');
-// Interactive illustrative 3D orbital environment
-const canvas=$('simCanvas');
-const simWrap=canvas.parentElement;
-const initialWidth=simWrap.clientWidth||1,initialHeight=simWrap.clientHeight||1;
-const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(initialWidth,initialHeight,false);renderer.outputColorSpace=THREE.SRGBColorSpace;
-const scene=new THREE.Scene();scene.background=new THREE.Color(0x030811);
-const camera=new THREE.PerspectiveCamera(43,initialWidth/initialHeight,.1,100);camera.position.set(0,2.2,8.5);camera.lookAt(0,0,0);
-scene.add(new THREE.AmbientLight(0x8ca9c8,1.1));const sun=new THREE.DirectionalLight(0xffffff,2.7);sun.position.set(-4,3,5);scene.add(sun);
-const root=new THREE.Group();scene.add(root);
-const earthGeo=new THREE.SphereGeometry(1.72,72,72);
-const earthMat=new THREE.MeshPhongMaterial({color:0x245b83,shininess:18,specular:0x345d79});
-const earth=new THREE.Mesh(earthGeo,earthMat);root.add(earth);
-// Procedural ocean/continent texture: stylised scientific globe, not geographic data.
-const texCanvas=document.createElement('canvas');texCanvas.width=1024;texCanvas.height=512;const ctx=texCanvas.getContext('2d');
-const grad=ctx.createLinearGradient(0,0,0,512);grad.addColorStop(0,'#163d5b');grad.addColorStop(.5,'#28658a');grad.addColorStop(1,'#102d49');ctx.fillStyle=grad;ctx.fillRect(0,0,1024,512);
-ctx.fillStyle='#78927e';ctx.globalAlpha=.82;
-const land=[[[110,100],[170,58],[250,78],[280,135],[235,178],[195,235],[140,204],[105,150]],[[270,250],[330,280],[348,360],[315,450],[275,390],[260,315]],[[450,100],[510,68],[565,88],[610,130],[590,178],[540,165],[510,220],[470,185]],[[570,235],[630,218],[675,260],[660,330],[615,390],[580,330]],[[700,95],[780,65],[870,110],[850,165],[780,180],[730,145]],[[820,280],[890,260],[940,305],[915,365],[850,350]]];
-land.forEach(poly=>{ctx.beginPath();poly.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.fill()});ctx.globalAlpha=1;
-const earthTex=new THREE.CanvasTexture(texCanvas);earthTex.colorSpace=THREE.SRGBColorSpace;earth.material.map=earthTex;earth.material.color.set(0xffffff);
-new THREE.TextureLoader().load('/assets/textures/earth-blue-marble.jpg',texture=>{texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=renderer.capabilities.getMaxAnisotropy();earth.material.map=texture;earth.material.needsUpdate=true;earthTex.dispose()});
-const atmosphere=new THREE.Mesh(new THREE.SphereGeometry(1.79,64,64),new THREE.MeshBasicMaterial({color:0x5abce5,transparent:true,opacity:.13,side:THREE.BackSide}));root.add(atmosphere);
-// star field
-const starPos=[];for(let i=0;i<1400;i++){const v=new THREE.Vector3((Math.random()-.5)*35,(Math.random()-.5)*22,(Math.random()-.5)*35);if(v.length()<5)v.multiplyScalar(2);starPos.push(v.x,v.y,v.z)}const starsGeo=new THREE.BufferGeometry();starsGeo.setAttribute('position',new THREE.Float32BufferAttribute(starPos,3));scene.add(new THREE.Points(starsGeo,new THREE.PointsMaterial({color:0x9eb9d1,size:.025,transparent:true,opacity:.7})));
-const orbitGroup=new THREE.Group();root.add(orbitGroup);const activeGroup=new THREE.Group(),deadGroup=new THREE.Group(),debrisGroup=new THREE.Group();root.add(activeGroup,deadGroup,debrisGroup);
-function orbitLine(radius,tilt,color,opacity=.42){const pts=[];for(let i=0;i<=220;i++){const a=i/220*Math.PI*2;pts.push(new THREE.Vector3(Math.cos(a)*radius,Math.sin(a)*radius*.28,Math.sin(a)*radius*.96))}const geo=new THREE.BufferGeometry().setFromPoints(pts);const line=new THREE.LineLoop(geo,new THREE.LineBasicMaterial({color,transparent:true,opacity}));line.rotation.set(tilt*.7,tilt,tilt*.35);orbitGroup.add(line);return line}
-[2.2,2.65,3.05,3.45].forEach((r,i)=>orbitLine(r,.15+i*.24,i%2?0xd99b60:0x4bbdd0,.32));
-function makeSatellite(color=0x7dd8e7,scale=1){const g=new THREE.Group();const body=new THREE.Mesh(new THREE.BoxGeometry(.12,.17,.22),new THREE.MeshStandardMaterial({color:0xb5c4ce,metalness:.65,roughness:.38}));g.add(body);const panelMat=new THREE.MeshStandardMaterial({color,metalness:.35,roughness:.45,emissive:color,emissiveIntensity:.08});[-1,1].forEach(s=>{const p=new THREE.Mesh(new THREE.BoxGeometry(.42,.025,.2),panelMat);p.position.x=s*.29;g.add(p)});const antenna=new THREE.Mesh(new THREE.ConeGeometry(.035,.16,8),new THREE.MeshStandardMaterial({color:0xd9e0e7,metalness:.5}));antenna.position.y=.15;g.add(antenna);g.scale.setScalar(scale);return g}
-const objects=[];
-function addOrbiter(type,index,radius,phase,tilt){const isActive=type==='active';const g=isActive?makeSatellite():new THREE.Mesh(new THREE.BoxGeometry(.15,.1,.18),new THREE.MeshStandardMaterial({color:0xc28a55,metalness:.6,roughness:.6}));g.userData={type,index,radius,phase,tilt,speed:(isActive?1:0.72)*(index%2?1:-1)*(.12+Math.random()*.07)};g.rotation.set(tilt,phase,0);(isActive?activeGroup:deadGroup).add(g);objects.push(g);return g}
-for(let i=0;i<9;i++)addOrbiter('active',i,2.25+(i%3)*.48,i/9*Math.PI*2,.18+(i%4)*.22);
-for(let i=0;i<7;i++)addOrbiter('defunct',i,2.55+(i%4)*.28,i/7*Math.PI*2,.35+(i%3)*.3);
-let debris=[];function addDebris(n){for(let i=0;i<n;i++){const m=new THREE.Mesh(new THREE.IcosahedronGeometry(.018+Math.random()*.018,0),new THREE.MeshStandardMaterial({color:i%3?0xa9b7c5:0xd49b67,metalness:.7,roughness:.55}));m.userData={a:Math.random()*Math.PI*2,r:2.15+Math.random()*1.4,y:(Math.random()-.5)*.8,speed:(Math.random()-.5)*.18,tilt:(Math.random()-.5)*.9};debrisGroup.add(m);debris.push(m)}}
-addDebris(260);
-let density=55,paused=false,collisionActive=false,collisionTimer=0;const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();let drag=false,lastX=0,lastY=0,rotX=0,rotY=0,selected=null;
-function updateDebris(){debris.forEach((m,i)=>m.visible=i<Math.round(density*3.2))}
-function setVisible(){activeGroup.visible=$('showActive').checked;deadGroup.visible=$('showDefunct').checked;debrisGroup.visible=$('showDebris').checked;orbitGroup.visible=$('showOrbits').checked}
-['showActive','showDefunct','showDebris','showOrbits'].forEach(id=>$(id).addEventListener('change',setVisible));$('density').addEventListener('input',e=>{density=+e.target.value;$('densityValue').textContent=density+'%';updateDebris()});
-function resetScene(){density=55;$('density').value=55;$('densityValue').textContent='55%';$('showActive').checked=$('showDefunct').checked=$('showDebris').checked=$('showOrbits').checked=true;setVisible();collisionActive=false;collisionTimer=0;debris.forEach(m=>m.userData.extra=false);updateDebris();$('simStatus').textContent='● SIMULATION RUNNING';$('objectCard').classList.remove('show');paused=false;$('pauseBtn').innerHTML='Ⅱ &nbsp; PAUSE'}
-$('pauseBtn').addEventListener('click',()=>{paused=!paused;$('pauseBtn').innerHTML=paused?'▶ &nbsp; RESUME':'Ⅱ &nbsp; PAUSE';$('simStatus').textContent=paused?'Ⅱ SIMULATION PAUSED':'● SIMULATION RUNNING'});$('resetBtn').addEventListener('click',resetScene);
-$('collisionBtn').addEventListener('click',()=>{collisionActive=true;collisionTimer=0;$('simStatus').textContent='● HYPOTHETICAL COLLISION';density=Math.min(100,density+22);$('density').value=density;$('densityValue').textContent=density+'%';updateDebris();debris.forEach((m,i)=>{if(i<70){m.userData.extra=true;m.userData.a=Math.random()*Math.PI*2;m.userData.r=2.2+Math.random()*1.45}})});
-$('closeCard').addEventListener('click',()=>$('objectCard').classList.remove('show'));
-function resizeSim(){const w=simWrap.clientWidth,h=simWrap.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}new ResizeObserver(resizeSim).observe(simWrap);resizeSim();
-canvas.addEventListener('pointerdown',e=>{drag=true;lastX=e.clientX;lastY=e.clientY;canvas.setPointerCapture(e.pointerId)});canvas.addEventListener('pointermove',e=>{if(drag){rotY+=(e.clientX-lastX)*.006;rotX+=(e.clientY-lastY)*.004;lastX=e.clientX;lastY=e.clientY}});canvas.addEventListener('pointerup',()=>drag=false);canvas.addEventListener('pointercancel',()=>drag=false);canvas.addEventListener('wheel',e=>{e.preventDefault();camera.position.z=THREE.MathUtils.clamp(camera.position.z+e.deltaY*.004,5,13)},{passive:false});
-canvas.addEventListener('click',e=>{const rect=canvas.getBoundingClientRect();pointer.x=((e.clientX-rect.left)/rect.width)*2-1;pointer.y=-((e.clientY-rect.top)/rect.height)*2+1;raycaster.setFromCamera(pointer,camera);const hits=raycaster.intersectObjects([...activeGroup.children,...deadGroup.children],true);if(hits.length){let obj=hits[0].object;while(obj.parent&&obj.parent!==activeGroup&&obj.parent!==deadGroup)obj=obj.parent;const d=obj.userData;if(d.type){$('objectName').textContent=(d.type==='active'?'ACTIVE-SAT-':'INACTIVE-')+String(d.index+1).padStart(2,'0');$('objectDesc').textContent=d.type==='active'?'Illustrative operational satellite following a modelled orbital path.':'Illustrative defunct spacecraft represented in the orbital environment.';$('objectCard').classList.add('show')}}});
-const clock=new THREE.Clock();let animationHandle=0;
-function animate(){
-  animationHandle=0;
-  if(!simulationDialog.open||document.hidden)return;
-  const dt=Math.min(clock.getDelta(),.04);
-  if(!paused){earth.rotation.y+=dt*.035;activeGroup.children.forEach(g=>moveOrbiter(g,dt));deadGroup.children.forEach(g=>moveOrbiter(g,dt));debris.forEach(m=>{m.userData.a+=dt*(m.userData.speed+(m.userData.extra?.5:0));const d=m.userData,r=d.r;m.position.set(Math.cos(d.a)*r,Math.sin(d.a*1.7)*d.y,Math.sin(d.a)*r);m.rotation.x+=dt*.4;m.rotation.y+=dt*.3});if(collisionActive){collisionTimer+=dt;if(collisionTimer>8){collisionActive=false;$('simStatus').textContent='● SIMULATION RUNNING'}}}
-  root.rotation.y=rotY;root.rotation.x=rotX;renderer.render(scene,camera);animationHandle=requestAnimationFrame(animate);
-}
-function startAnimation(){if(!animationHandle&&simulationDialog.open&&!document.hidden){clock.getDelta();animationHandle=requestAnimationFrame(animate)}}
-function stopAnimation(){if(animationHandle){cancelAnimationFrame(animationHandle);animationHandle=0}}
-simulationDialog.addEventListener('close',stopAnimation);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAnimation();else startAnimation()});
-function moveOrbiter(g,dt){const d=g.userData;d.phase+=dt*d.speed;g.position.set(Math.cos(d.phase)*d.radius,Math.sin(d.phase*1.8)*d.tilt,Math.sin(d.phase)*d.radius);g.rotation.y=d.phase+1}
-updateDebris();setVisible();
-return {resize:resizeSim,start:startAnimation};
-}
