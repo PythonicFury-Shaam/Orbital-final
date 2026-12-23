@@ -13,6 +13,7 @@ import {
 } from './orbital-core.js';
 import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
+import { initOrbitalTransitions } from './orbital-transitions.js';
 
 const el = (id) => document.getElementById(id);
 
@@ -25,6 +26,14 @@ el('menuBtn')?.addEventListener('click', () => {
 // Mini 3D orbital pair view
 const pairScene = createOrbitalScene(el('pairCanvas'));
 pairScene.camera.position.set(0, 1.8, 6.2);
+initOrbitalTransitions({
+  page: 'traffic',
+  onArrive: (mode) => {
+    if (mode === 'traffic') {
+      pairScene.playEntryFlight('traffic');
+    }
+  }
+});
 let pairMarkers = [];
 let pairLineGroup = null;
 let pairSeries = [];

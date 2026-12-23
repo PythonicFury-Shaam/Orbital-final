@@ -9,6 +9,7 @@ import {
 } from './orbital-core.js';
 import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
+import { initOrbitalTransitions } from './orbital-transitions.js';
 
 function stateFromRV(position, velocity) {
   try {
@@ -53,6 +54,14 @@ document.querySelectorAll('.lab-help-btn').forEach((btn) => {
 const labScene = createOrbitalScene(el('labCanvas'));
 labScene.camera.position.set(0, 2.0, 7.6);
 labScene.resetCamera();
+initOrbitalTransitions({
+  page: 'trajectory',
+  onArrive: (mode) => {
+    if (mode === 'trajectory') {
+      labScene.playEntryFlight('trajectory');
+    }
+  }
+});
 
 const overlayGroup = new THREE.Group();
 labScene.root.add(overlayGroup);

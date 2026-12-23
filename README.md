@@ -12,7 +12,7 @@ Low Earth Orbit (LEO) and surrounding regimes are increasingly shared between op
 
 ORBITAL transforms real orbital element catalogues into an interactive, transparent browser experience while keeping scientific boundaries explicit:
 
-- Introduces the orbital debris challenge through a full-screen muted autoplay cinematic video homepage that plays once and settles onto a permanent Earth-and-satellites hero view, with skip/replay/sound controls and reduced-motion support.
+- Opens with a full-viewport muted looping cinematic video homepage that hands over on scroll through a depth-parallax portal into the real 3D Visualiser, backed by a shared cinematic transition system across all four modules.
 - Visualises the tracked Earth-orbit population in 3D using live or cached SGP4/SDP4 propagation.
 - Analyses altitude shell congestion, inclinations, constellation share, country-attributed debris/rocket bodies, SOCRATES conjunctions, and pairwise geometric closest approaches.
 - Lets users test idealised two-body impulsive maneuvers, synthetic fragmentation clouds, and qualitative sustainability comparisons.
@@ -20,7 +20,7 @@ ORBITAL transforms real orbital element catalogues into an interactive, transpar
 
 ## 3. Core Features
 
-- **Cinematic Homepage (`/`)**: Full-viewport muted autoplay MP4 introduction (`orbital-intro.mp4` for desktop, `orbital-intro-mobile.mp4` for mobile) that plays once through the orbital sequence and settles onto the extracted final Earth frame (`orbital-poster-end.jpg`), with `SOUND OFF/ON`, `SKIP INTRO`, and `REPLAY` controls, autoplay-block/error fallbacks, `prefers-reduced-motion` static Earth mode, below-hero platform overview and 4-module grid (3D Visualiser, Traffic Analysis, Trajectory Lab, AI Orbital Analyst), and preserved chapter dialogs (*The Problem*, *How It Works*, *Interactive Lab*, *Why It Matters*).
+- **Cinematic Homepage & Navigation System (`/`)**: Full-viewport muted looping MP4 video (`orbital-loop.mp4` / `orbital-loop-mobile.mp4`, cyclically cross-dissolved across a 0.9s wrap transition to eliminate hard cuts), matching opening poster (`orbital-poster-loop.jpg`), `SCROLL TO EXPLORE` cue, sticky scroll-driven 3D-perspective portal handover into the live 3D Visualiser (with Three.js camera entry flight), direct navigation links with distinct destination transitions (`Visualiser`, `Traffic Analysis`, `Trajectory Lab`, `AI Orbital Analyst`), skip/`Escape` interrupts, back-button/bfcache safety, `prefers-reduced-motion` static Earth mode, platform overview, and preserved chapter dialogs (*The Problem*, *How It Works*, *Interactive Lab*, *Why It Matters*).
 - **3D Orbital Visualiser (`/visualiser`)**:
   - Progressive loading: fast 3,000-object preview (`/api/catalogue/preview`) paired with background full-catalogue hydration and 30-minute IndexedDB browser caching (`ETag`/`304`).
   - Time-sliced population rendering, category toggles, isolate buttons, altitude/inclination/eccentricity/regime/status filters, search by name or NORAD ID, and four trajectory display modes (`None`, `Selected`, `Category`, `Overview`).

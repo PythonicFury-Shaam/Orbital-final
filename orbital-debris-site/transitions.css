@@ -1,0 +1,195 @@
+/* ORBITAL — Shared Cinematic Transition System */
+.orbital-tx-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #02060e;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.36s cubic-bezier(0.22, 0.61, 0.36, 1), visibility 0.36s;
+  overflow: hidden;
+}
+
+.orbital-tx-overlay.is-active {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.orbital-tx-overlay.is-fading-out {
+  opacity: 0;
+  visibility: visible;
+  pointer-events: none;
+  transition: opacity 0.52s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.52s;
+}
+
+.orbital-tx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.orbital-tx-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 50%, transparent 28%, rgba(2, 6, 14, 0.68) 100%);
+}
+
+.orbital-tx-hud {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(32px, 6vh, 56px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  pointer-events: none;
+  min-width: 220px;
+}
+
+.orbital-tx-kicker {
+  font: 500 10px/1 'JetBrains Mono', 'DM Mono', monospace;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgba(119, 216, 232, 0.88);
+}
+
+.orbital-tx-title {
+  font: 500 clamp(18px, 2.2vw, 24px)/1.15 'Manrope', 'Inter', system-ui, sans-serif;
+  letter-spacing: -0.02em;
+  color: #f3f8fc;
+}
+
+.orbital-tx-track {
+  position: relative;
+  width: 168px;
+  height: 1px;
+  background: rgba(180, 204, 226, 0.22);
+  overflow: hidden;
+}
+
+.orbital-tx-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: linear-gradient(90deg, rgba(56, 217, 245, 0.3), #7cebff);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+.orbital-tx-skip {
+  position: absolute;
+  right: clamp(18px, 3vw, 34px);
+  bottom: clamp(22px, 4vh, 38px);
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgba(180, 204, 226, 0.32);
+  background: rgba(4, 10, 18, 0.72);
+  color: #d6e4f0;
+  font: 500 10px/1 'JetBrains Mono', 'DM Mono', monospace;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.18s, color 0.18s, background 0.18s;
+}
+
+.orbital-tx-skip:hover {
+  border-color: rgba(119, 216, 232, 0.8);
+  color: #ffffff;
+  background: rgba(8, 24, 38, 0.9);
+}
+
+.orbital-tx-skip:focus-visible {
+  outline: 2px solid #77d8e8;
+  outline-offset: 3px;
+}
+
+/* Staggered compositor-only arrival transitions for analytical module panels */
+.orbital-page-entering .ta-bento-top > *,
+.orbital-page-entering .ta-mid-grid > *,
+.orbital-page-entering .ta-bottom-grid > *,
+.orbital-page-entering .lab-cr-left,
+.orbital-page-entering .lab-cr-right {
+  animation: orbitalCardReveal 0.58s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.orbital-page-entering .ta-bento-top > *:nth-child(2),
+.orbital-page-entering .lab-cr-right {
+  animation-delay: 0.06s;
+}
+
+.orbital-page-entering .ta-bento-top > *:nth-child(3) {
+  animation-delay: 0.12s;
+}
+
+.orbital-page-entering .ta-mid-grid > *,
+.orbital-page-entering .ta-bottom-grid > * {
+  animation-delay: 0.16s;
+}
+
+@keyframes orbitalCardReveal {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Refined focus highlight when arriving at AI Orbital Analyst */
+.ai-analyst-wrap.is-orbital-spotlight {
+  animation: orbitalAnalystPulse 1.4s cubic-bezier(0.16, 1, 0.3, 1) 1;
+}
+
+@keyframes orbitalAnalystPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(56, 217, 245, 0);
+  }
+  35% {
+    box-shadow: 0 0 0 2px rgba(56, 217, 245, 0.6), 0 0 36px rgba(56, 217, 245, 0.22);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(56, 217, 245, 0);
+  }
+}
+
+/* Subtle topbar nav underline refinement */
+.cr-nav a,
+.topbar nav a {
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+@media (max-width: 620px) {
+  .orbital-tx-hud {
+    bottom: 72px;
+  }
+  .orbital-tx-skip {
+    right: 50%;
+    transform: translateX(50%);
+    bottom: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbital-tx-overlay,
+  .orbital-tx-overlay.is-fading-out {
+    transition: none;
+  }
+  .orbital-page-entering .ta-bento-top > *,
+  .orbital-page-entering .ta-mid-grid > *,
+  .orbital-page-entering .ta-bottom-grid > *,
+  .orbital-page-entering .lab-cr-left,
+  .orbital-page-entering .lab-cr-right,
+  .ai-analyst-wrap.is-orbital-spotlight {
+    animation: none;
+  }
+}

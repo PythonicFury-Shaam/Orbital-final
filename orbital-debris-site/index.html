@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#050a12">
+  <meta name="theme-color" content="#02060e">
   <meta name="description" content="Explore orbital activity, analyse satellite traffic and investigate the dynamics of our increasingly congested orbital environment.">
   <meta property="og:title" content="ORBITAL — Understanding the space around us">
   <meta property="og:description" content="Explore orbital activity, analyse satellite traffic and investigate the dynamics of our increasingly congested orbital environment.">
@@ -11,123 +11,122 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <link rel="preload" as="image" href="/assets/video/orbital-poster-end.jpg" fetchpriority="high">
+  <link rel="preload" as="image" href="/assets/video/orbital-poster-loop.jpg" fetchpriority="high">
+  <link rel="prefetch" href="/visualiser">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="transitions.css">
   <script type="importmap">{"imports":{"three":"/assets/vendor/three.module.js"}}</script>
 </head>
 <body>
   <header class="topbar" id="topbar">
-    <a class="brand" href="#home">
-      <span class="brand-symbol" aria-hidden="true">◉</span>
-      <span>ORBITAL<span class="brand-sub">RESEARCH / VISUALISATION</span></span>
-    </a>
+    <a class="brand" href="#home">ORBITAL</a>
     <nav aria-label="Main navigation" id="mainNav">
-      <a href="#home" class="active" aria-current="page">HOME</a>
-      <a href="#problem" data-chapter-target="problem">THE PROBLEM</a>
-      <a href="#mechanism" data-chapter-target="mechanism">HOW IT WORKS</a>
-      <a href="#simulation" data-chapter-target="simulation">SIMULATION</a>
-      <a href="/visualiser">VISUALISER</a>
-      <a href="/traffic-analysis">TRAFFIC ANALYSIS</a>
-      <a href="/trajectory-lab">TRAJECTORY LAB</a>
-      <a href="#about" data-chapter-target="about">ABOUT</a>
+      <a href="/visualiser">Visualiser</a>
+      <a href="/traffic-analysis">Traffic Analysis</a>
+      <a href="/trajectory-lab">Trajectory Lab</a>
+      <a href="/visualiser#aiAnalyst">AI Analyst</a>
+      <a href="#platform" data-bypass-portal>Overview</a>
     </nav>
-    <a class="top-cta" href="/visualiser">OPEN VISUALISER <span aria-hidden="true">↗</span></a>
+    <a class="top-cta" href="/visualiser">Enter Visualiser <span aria-hidden="true">↗</span></a>
     <button class="menu-btn" id="menuBtn" type="button" aria-label="Toggle navigation" aria-expanded="false" aria-controls="mainNav">☰</button>
   </header>
 
   <main>
-    <!-- STAGE A: Full-screen cinematic autoplay introduction settling onto the final Earth scene -->
-    <section class="hero" id="home" data-state="initializing" aria-label="ORBITAL cinematic introduction">
-      <div class="hero-media" aria-hidden="true">
-        <img
-          class="hero-final-bg"
-          id="heroFinalBg"
-          src="/assets/video/orbital-poster-end.jpg"
-          alt="Earth surrounded by orbiting satellites in deep space"
-          width="1280"
-          height="720"
-          decoding="async"
-          fetchpriority="high"
-        >
-        <video
-          class="hero-video"
-          id="introVideo"
-          autoplay
-          muted
-          playsinline
-          webkit-playsinline
-          preload="auto"
-          poster="/assets/video/orbital-poster-start.jpg"
-          disablepictureinpicture
-          aria-hidden="true"
-        ></video>
-      </div>
-
-      <div class="hero-scrim" aria-hidden="true"></div>
-
-      <!-- Subtle opening mark during playback so collision footage stays unobstructed -->
-      <div class="hero-intro-mark" id="heroIntroMark" aria-hidden="false">
-        <span class="hero-intro-title">ORBITAL</span>
-        <span class="hero-intro-sub">Understanding the space around us.</span>
-      </div>
-
-      <!-- Shown only when browser autoplay policy rejects automatic playback -->
-      <button class="hero-play-btn" id="playIntroBtn" type="button" hidden aria-label="Play cinematic orbital introduction">
-        <span class="hero-play-icon" aria-hidden="true">▶</span>
-        <span>PLAY INTRODUCTION</span>
-      </button>
-
-      <!-- Full hero content revealed cleanly as the video settles onto the final Earth scene -->
-      <div class="hero-content" id="heroContent">
-        <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> ORBITAL INTELLIGENCE &amp; TRAFFIC ANALYSIS</p>
-        <h1 class="hero-title">ORBITAL</h1>
-        <p class="hero-tagline">Understanding the space around us.</p>
-        <p class="hero-lede">Explore orbital activity, analyse satellite traffic and investigate the dynamics of our increasingly congested orbital environment.</p>
-        <div class="hero-actions">
-          <a class="hero-cta-primary" href="#platform">EXPLORE ORBITAL <span aria-hidden="true">→</span></a>
-          <a class="hero-cta-secondary" href="/visualiser">OPEN VISUALISER <span aria-hidden="true">↗</span></a>
+    <!-- Full-viewport looping cinematic video stage with scroll-driven portal into the 3D Visualiser -->
+    <div class="journey-stage" id="journeyStage">
+      <section class="hero journey-viewport" id="home" data-state="initializing" data-phase="loop" aria-label="ORBITAL cinematic space journey">
+        <div class="hero-media" aria-hidden="true">
+          <!-- Static wide Earth base used for scroll portal handover & load-error/reduced-motion fallback -->
+          <img
+            class="hero-earth-layer"
+            id="heroEarthLayer"
+            src="/assets/video/orbital-poster-end.jpg"
+            alt="Earth surrounded by orbiting satellites in deep space"
+            width="1280"
+            height="720"
+            decoding="async"
+          >
+          <!-- Real-time 3D perspective depth canvas: active during scroll transition into Visualiser -->
+          <canvas class="portal-canvas" id="portalCanvas" aria-hidden="true"></canvas>
+          <!-- Continuously looping muted cinematic video -->
+          <video
+            class="hero-video"
+            id="introVideo"
+            autoplay
+            muted
+            loop
+            playsinline
+            webkit-playsinline
+            preload="auto"
+            poster="/assets/video/orbital-poster-loop.jpg"
+            disablepictureinpicture
+            aria-hidden="true"
+          ></video>
         </div>
-      </div>
 
-      <!-- Unobtrusive intro controls -->
-      <div class="hero-controls" id="heroControls" role="group" aria-label="Introduction playback controls">
-        <button class="hero-ctrl-btn" id="soundToggleBtn" type="button" hidden aria-pressed="false" aria-label="Unmute introduction audio">
-          <span aria-hidden="true" id="soundIcon">✕</span>
-          <span id="soundLabel">SOUND OFF</span>
-        </button>
-        <button class="hero-ctrl-btn" id="skipIntroBtn" type="button" hidden aria-label="Skip introduction and view hero">
-          <span>SKIP INTRO</span>
-          <span aria-hidden="true">→</span>
-        </button>
-        <button class="hero-ctrl-btn" id="replayIntroBtn" type="button" hidden aria-label="Replay cinematic introduction">
-          <span aria-hidden="true">↺</span>
-          <span>REPLAY</span>
-        </button>
-      </div>
+        <div class="hero-scrim" id="heroScrim" aria-hidden="true"></div>
 
-      <!-- Subtle scroll indicator after final Earth reveal -->
-      <a class="hero-scroll-cue" id="heroScrollCue" href="#overview" aria-label="Scroll down to explore ORBITAL">
-        <span>SCROLL</span>
-        <i aria-hidden="true"></i>
-      </a>
-    </section>
+        <!-- Subtle manual play trigger displayed only if browser autoplay policy blocks video -->
+        <button class="hero-play-btn" id="playIntroBtn" type="button" hidden aria-label="Play background orbital video">
+          <span class="hero-play-icon" aria-hidden="true">▶</span>
+          <span>Play video</span>
+        </button>
 
-    <!-- STAGE B: Platform sections below the hero -->
+        <!-- Primary hero identity (visible immediately over looping footage; recedes cleanly on scroll) -->
+        <div class="hero-content" id="heroContent">
+          <p class="eyebrow">Orbital awareness and traffic intelligence</p>
+          <h1 class="hero-title">ORBITAL</h1>
+          <p class="hero-tagline">Understanding the space around us.</p>
+          <p class="hero-lede">Explore orbital activity, analyse satellite traffic and investigate the dynamics of our increasingly congested orbital environment.</p>
+          <div class="hero-actions">
+            <a class="hero-cta-primary" href="/visualiser">Enter Visualiser <span aria-hidden="true">→</span></a>
+            <a class="hero-cta-secondary" href="#platform" data-bypass-portal>Explore modules <span aria-hidden="true">↓</span></a>
+          </div>
+        </div>
+
+        <!-- Subtle scroll phase indicator visible only during the portal dive -->
+        <div class="portal-status" id="portalStatus" aria-hidden="true">
+          <span class="portal-phase-label" id="portalPhaseLabel">Approach</span>
+          <div class="portal-progress-track"><i id="portalProgressBar"></i></div>
+          <div class="portal-quick-actions">
+            <a href="/visualiser" class="portal-skip-link" id="portalEnterNow">Open Visualiser →</a>
+            <a href="#overview" class="portal-skip-link" data-bypass-portal>Stay on overview ↓</a>
+          </div>
+        </div>
+
+        <!-- Minimal unobtrusive sound toggle while looping video is visible -->
+        <div class="hero-controls" id="heroControls" role="group" aria-label="Video controls">
+          <button class="hero-ctrl-btn" id="soundToggleBtn" type="button" hidden aria-pressed="false" aria-label="Unmute background video">
+            <span id="soundLabel">Sound off</span>
+          </button>
+        </div>
+
+        <!-- Animated scroll cue inviting visitors into the Visualiser -->
+        <a class="hero-scroll-cue" id="heroScrollCue" href="#journeyCueTarget" aria-label="Scroll to explore and enter the 3D Visualiser">
+          <span>Scroll to explore</span>
+          <i aria-hidden="true"></i>
+        </a>
+      </section>
+      <div id="journeyCueTarget" class="journey-anchor" aria-hidden="true"></div>
+    </div>
+
+    <!-- Platform overview & direct module access below the journey stage -->
     <section class="landing-section overview-section" id="overview" aria-labelledby="overview-title">
       <div class="landing-inner">
-        <div class="section-index">01 <span>/ UNDERSTANDING ORBITAL</span></div>
+        <div class="section-index">01 <span>/ Understanding ORBITAL</span></div>
         <div class="overview-grid">
           <div>
-            <p class="eyebrow">A SHARED ENVIRONMENT</p>
+            <p class="eyebrow">A shared orbital environment</p>
             <h2 id="overview-title">Orbital awareness,<br>built for <em>clarity.</em></h2>
           </div>
           <div class="overview-copy">
-            <p>ORBITAL brings together satellite visualisation, orbital traffic analysis and trajectory simulation to help users better understand activity in Earth's orbital environment.</p>
-            <p>Active spacecraft, spent rocket stages and tracked debris fragments share overlapping orbital shells at extraordinary speeds. ORBITAL turns real orbital catalogues and transparent physics models into an environment you can inspect directly.</p>
+            <p>ORBITAL brings together satellite visualisation, orbital traffic analysis and trajectory simulation to help visitors explore activity in Earth's orbital environment.</p>
+            <p>Active spacecraft, spent rocket stages and tracked debris fragments share overlapping orbital shells at extraordinary speeds. Real catalogues and transparent physics models sit directly behind the cinematic journey.</p>
             <div class="overview-links">
-              <a class="inline-link" href="#problem" data-chapter-target="problem">THE PROBLEM <span aria-hidden="true">↗</span></a>
-              <a class="inline-link" href="#mechanism" data-chapter-target="mechanism">HOW IT WORKS <span aria-hidden="true">↗</span></a>
-              <a class="inline-link" href="#simulation" data-chapter-target="simulation">ILLUSTRATIVE 3D MODEL <span aria-hidden="true">↗</span></a>
+              <a class="inline-link" href="#problem" data-chapter-target="problem">The problem <span aria-hidden="true">↗</span></a>
+              <a class="inline-link" href="#mechanism" data-chapter-target="mechanism">How it works <span aria-hidden="true">↗</span></a>
+              <a class="inline-link" href="#simulation" data-chapter-target="simulation">Illustrative 3D model <span aria-hidden="true">↗</span></a>
+              <a class="inline-link" href="#about" data-chapter-target="about">Why it matters <span aria-hidden="true">↗</span></a>
             </div>
           </div>
         </div>
@@ -137,15 +136,15 @@
             <span>Tracked catalogue propagation in the browser</span>
           </div>
           <div class="pillar-item" role="listitem">
-            <strong>TRAFFIC &amp; RISK</strong>
+            <strong>Traffic &amp; risk</strong>
             <span>Shell congestion, constellations &amp; close approaches</span>
           </div>
           <div class="pillar-item" role="listitem">
-            <strong>SCENARIO LAB</strong>
+            <strong>Scenario lab</strong>
             <span>Two-body impulsive maneuvers &amp; breakup exploration</span>
           </div>
           <div class="pillar-item" role="listitem">
-            <strong>TRANSPARENT DATA</strong>
+            <strong>Transparent data</strong>
             <span>Real feeds separated clearly from idealised models</span>
           </div>
         </div>
@@ -156,16 +155,16 @@
       <div class="landing-inner">
         <div class="platform-head">
           <div>
-            <div class="section-index">02 <span>/ EXPLORE THE PLATFORM</span></div>
-            <h2 id="platform-title">Four tools for investigating<br><em>Earth's orbital environment.</em></h2>
+            <div class="section-index">02 <span>/ Explore the platform</span></div>
+            <h2 id="platform-title">Four destinations inside<br><em>Earth's orbital environment.</em></h2>
           </div>
-          <p class="platform-sub">Move straight from visual observation to traffic diagnostics, simulated trajectories and grounded orbital analysis.</p>
+          <p class="platform-sub">Jump directly to any module with its own cinematic camera transition — or scroll back to the top to fly straight into the 3D Visualiser.</p>
         </div>
 
         <div class="module-grid">
           <a class="module-card" href="/visualiser">
             <div class="module-card-top">
-              <span class="module-index">01 / INTERACTIVE 3D</span>
+              <span class="module-index">01 · Earth &amp; orbit</span>
               <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
                 <circle cx="18" cy="18" r="7" stroke="currentColor" stroke-width="1.2"/>
                 <ellipse cx="18" cy="18" rx="16" ry="6.2" transform="rotate(-24 18 18)" stroke="currentColor" stroke-width="1.1" opacity="0.72"/>
@@ -173,26 +172,26 @@
               </svg>
             </div>
             <h3>3D Visualiser</h3>
-            <p>Explore satellite positions and orbital movement in an interactive 3D environment.</p>
-            <span class="module-link-row">OPEN VISUALISER <span aria-hidden="true">→</span></span>
+            <p>Explore satellite positions, tracked debris and live orbital movement in an interactive 3D environment.</p>
+            <span class="module-link-row">Enter Visualiser <span aria-hidden="true">→</span></span>
           </a>
 
           <a class="module-card" href="/traffic-analysis">
             <div class="module-card-top">
-              <span class="module-index">02 / CONGESTION &amp; CONJUNCTIONS</span>
+              <span class="module-index">02 · Congestion &amp; networks</span>
               <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
                 <path d="M5 27V19M11.5 27V12M18 27V8M24.5 27V15M31 27V21" stroke="currentColor" stroke-width="1.6" stroke-linecap="square"/>
                 <path d="M4 27H32" stroke="currentColor" stroke-width="1" opacity="0.55"/>
               </svg>
             </div>
             <h3>Traffic Analysis</h3>
-            <p>Investigate satellite traffic and orbital congestion.</p>
-            <span class="module-link-row">ANALYSE TRAFFIC <span aria-hidden="true">→</span></span>
+            <p>Investigate altitude shell congestion, constellations, SOCRATES alerts and closest approaches.</p>
+            <span class="module-link-row">Analyse traffic <span aria-hidden="true">→</span></span>
           </a>
 
           <a class="module-card" href="/trajectory-lab">
             <div class="module-card-top">
-              <span class="module-index">03 / NEWTONIAN SCENARIOS</span>
+              <span class="module-index">03 · Orbital trajectories</span>
               <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
                 <circle cx="18" cy="18" r="5" stroke="currentColor" stroke-width="1.2"/>
                 <ellipse cx="18" cy="18" rx="14" ry="8" transform="rotate(-18 18 18)" stroke="currentColor" stroke-width="1.1" stroke-dasharray="2.5 2.5" opacity="0.65"/>
@@ -200,13 +199,13 @@
               </svg>
             </div>
             <h3>Trajectory Lab</h3>
-            <p>Explore simulated orbital trajectories and potential collision scenarios.</p>
-            <span class="module-link-row">ENTER TRAJECTORY LAB <span aria-hidden="true">→</span></span>
+            <p>Experiment with simulated orbital transfers, classical elements and hypothetical collision scenarios.</p>
+            <span class="module-link-row">Enter Trajectory Lab <span aria-hidden="true">→</span></span>
           </a>
 
           <a class="module-card" href="/visualiser#aiAnalyst">
             <div class="module-card-top">
-              <span class="module-index">04 / GROUNDED INTELLIGENCE</span>
+              <span class="module-index">04 · Grounded analysis</span>
               <svg class="module-glyph" viewBox="0 0 36 36" fill="none" aria-hidden="true">
                 <rect x="6" y="7" width="24" height="17" stroke="currentColor" stroke-width="1.15"/>
                 <path d="M12 24L8 29V24" stroke="currentColor" stroke-width="1.15"/>
@@ -214,8 +213,8 @@
               </svg>
             </div>
             <h3>AI Orbital Analyst</h3>
-            <p>Use AI-powered analysis to investigate orbital questions and better understand the data.</p>
-            <span class="module-link-row">LAUNCH AI ANALYST <span aria-hidden="true">→</span></span>
+            <p>Interpret tracked catalogue data, conjunction alerts and simulation outputs with grounded explanations.</p>
+            <span class="module-link-row">Open AI Analyst <span aria-hidden="true">→</span></span>
           </a>
         </div>
       </div>
@@ -224,35 +223,32 @@
     <section class="landing-section final-cta-section" id="explore-cta" aria-labelledby="cta-title">
       <div class="landing-inner cta-inner">
         <div>
-          <p class="eyebrow">READY TO EXPLORE</p>
+          <p class="eyebrow">Ready to explore</p>
           <h2 id="cta-title">Look closer at the<br>space <em>above us.</em></h2>
           <p class="cta-sub">Inspect real orbital tracks, review high-density shells and test hypothetical orbital maneuvers inside ORBITAL.</p>
         </div>
         <div class="cta-actions">
-          <a class="hero-cta-primary" href="/visualiser">EXPLORE ORBITAL <span aria-hidden="true">→</span></a>
+          <a class="hero-cta-primary" href="/visualiser">Enter Visualiser <span aria-hidden="true">→</span></a>
           <div class="cta-sublinks">
             <a href="/traffic-analysis">Traffic Analysis ↗</a>
             <a href="/trajectory-lab">Trajectory Lab ↗</a>
-            <a href="#about" data-chapter-target="about">Why It Matters ↗</a>
+            <a href="#about" data-chapter-target="about">Why it matters ↗</a>
           </div>
         </div>
       </div>
     </section>
 
     <footer class="site-footer">
-      <a class="brand" href="#home">
-        <span class="brand-symbol" aria-hidden="true">◉</span>
-        <span>ORBITAL<span class="brand-sub">RESEARCH / VISUALISATION</span></span>
-      </a>
-      <p>UNDERSTANDING THE ENVIRONMENT ABOVE US.</p>
-      <a href="#home" class="back-top">BACK TO TOP ↑</a>
-      <small>DATA: KEEPTRACK API V4 (CC BY-NC 4.0 · NON-COMMERCIAL) &amp; CELESTRAK · 2026</small>
+      <a class="brand" href="#home">ORBITAL</a>
+      <p>Understanding the environment above us.</p>
+      <a href="#home" class="back-top">Back to top ↑</a>
+      <small>Data: KeepTrack API V4 (CC BY-NC 4.0 · Non-commercial) &amp; CelesTrak · 2026</small>
     </footer>
 
     <!-- Preserved interactive chapter dialogs & illustrative 3D model -->
     <dialog class="chapter-dialog" id="problem" aria-labelledby="problem-title"><div class="dialog-shell"><header class="dialog-header"><span>01 / THE PROBLEM</span><button class="dialog-close" type="button" aria-label="Close chapter">×</button></header><section class="intro section-pad"><div class="section-index">01 <span> / THE PROBLEM</span></div><div class="intro-grid"><div><p class="eyebrow">A CROWDED FRONTIER</p><h2 id="problem-title">Earth's orbit is<br>not <em>empty.</em></h2></div><div class="intro-text"><p>Every satellite we depend on shares its orbital neighbourhood with objects that no longer serve a purpose: retired spacecraft, spent rocket stages and fragments left behind by past missions.</p><p>They travel at extraordinary speeds. Even a small fragment can damage a spacecraft — and a collision can create still more debris.</p><div class="text-rule"></div><span class="micro-note">A COMPLEX ENVIRONMENT. A SHARED RESPONSIBILITY.</span></div></div></section>
 
-    <div class="fact-band"><div class="fact-label">THE ORBITAL ENVIRONMENT</div><div class="fact-item"><strong>01</strong><span>OPERATIONAL<br>SATELLITES</span></div><div class="fact-item"><strong>02</strong><span>DEFUNCT<br>SPACECRAFT</span></div><div class="fact-item"><strong>03</strong><span>FRAGMENTS &<br>MISSION DEBRIS</span></div><div class="fact-item"><strong>∞</strong><span>A SHARED<br>ORBITAL FUTURE</span></div></div></div></dialog>
+    <div class="fact-band"><div class="fact-label">THE ORBITAL ENVIRONMENT</div><div class="fact-item"><strong>01</strong><span>OPERATIONAL<br>SATELLITES</span></div><div class="fact-item"><strong>02</strong><span>DEFUNCT<br>SPACECRAFT</span></div><div class="fact-item"><strong>03</strong><span>FRAGMENTS &amp;<br>MISSION DEBRIS</span></div><div class="fact-item"><strong>∞</strong><span>A SHARED<br>ORBITAL FUTURE</span></div></div></div></dialog>
 
     <dialog class="chapter-dialog" id="mechanism" aria-labelledby="mechanism-title"><div class="dialog-shell"><header class="dialog-header"><span>02 / HOW IT WORKS</span><button class="dialog-close" type="button" aria-label="Close chapter">×</button></header><section class="mechanism section-pad"><div class="section-index">02 <span> / HOW IT WORKS</span></div><div class="mechanism-head"><div><p class="eyebrow">A CHAIN REACTION</p><h2 id="mechanism-title">One collision<br>can change <em>everything.</em></h2></div><p class="mechanism-summary">The Kessler syndrome describes a possible scenario in which collisions between objects in orbit create enough debris to increase the likelihood of further collisions.</p></div>
       <div class="steps"><article><span class="step-no">01</span><div class="step-visual orbit-visual"><i></i><b></b></div><h3>SHARED ORBITS</h3><p>Active satellites and inactive objects occupy overlapping orbital regions.</p></article><article><span class="step-no">02</span><div class="step-visual impact-visual"><i></i><b></b><span></span></div><h3>COLLISION RISK</h3><p>Relative motion can bring objects into contact, damaging spacecraft.</p></article><article><span class="step-no">03</span><div class="step-visual fragment-visual"><i></i><b></b><span></span></div><h3>NEW FRAGMENTS</h3><p>A breakup can add new objects to an already complex environment.</p></article></div>
@@ -272,7 +268,7 @@
 
     <dialog class="chapter-dialog" id="about" aria-labelledby="about-title"><div class="dialog-shell"><header class="dialog-header"><span>04 / WHY IT MATTERS</span><button class="dialog-close" type="button" aria-label="Close chapter">×</button></header><section class="why section-pad"><div class="section-index">04 <span> / WHY IT MATTERS</span></div><div class="why-grid"><div><p class="eyebrow">INVISIBLE INFRASTRUCTURE</p><h2 id="about-title">Our lives are<br>connected <em>from orbit.</em></h2></div><div class="why-copy"><p>Satellites support systems that shape everyday life — from communications and navigation to weather forecasting and observing a changing planet.</p><p>Protecting the orbital environment is not only a space-sector challenge. It is part of protecting infrastructure people rely on across Earth.</p><a class="inline-link" href="#simulation" data-chapter-target="simulation">INVESTIGATE THE ORBITAL ENVIRONMENT <span>↗</span></a></div></div></section>
 
-    <footer class="dialog-footer"><a class="brand" href="#home"><span class="brand-symbol" aria-hidden="true">◉</span><span>ORBITAL<span class="brand-sub">RESEARCH / VISUALISATION</span></span></a><p>UNDERSTANDING THE ENVIRONMENT ABOVE US.</p><a href="#home" class="back-top">BACK TO TOP ↑</a><small>DATA: KEEPTRACK API V4 (CC BY-NC 4.0 · NON-COMMERCIAL) &amp; CELESTRAK · 2026</small></footer></div></dialog>
+    <footer class="dialog-footer"><a class="brand" href="#home">ORBITAL</a><p>Understanding the environment above us.</p><a href="#home" class="back-top">Back to top ↑</a><small>Data: KeepTrack API V4 (CC BY-NC 4.0 · Non-commercial) &amp; CelesTrak · 2026</small></footer></div></dialog>
   </main>
 
   <script type="module" src="app.js"></script>

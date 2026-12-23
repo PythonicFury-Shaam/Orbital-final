@@ -1586,6 +1586,7 @@ export function createOrbitalScene(canvas) {
     pointerDown = { x: event.clientX, y: event.clientY };
     dragged = false;
     cameraTarget = null;
+    cancelEntryFlight(true);
     try { canvas.setPointerCapture(event.pointerId); } catch {}
   }
 
@@ -1657,6 +1658,7 @@ export function createOrbitalScene(canvas) {
   function handleWheel(event) {
     event.preventDefault();
     cameraTarget = null;
+    cancelEntryFlight(true);
     if (cameraMode === 'track') {
       const scale = Math.exp(event.deltaY * 0.0012);
       trackDist = THREE.MathUtils.clamp(trackDist * scale, 0.14, 4.2);
@@ -1689,7 +1691,53 @@ export function createOrbitalScene(canvas) {
   resizeObserver.observe(parentElement);
 
   const cloudReferenceTime = Date.UTC(2000, 0, 1, 12);
+  const baseFov = camera.fov;
+  let entryFlightActive = false;
+
+  function cancelEntryFlight(restoreFovNow = false) {
+    if (!entryFlightActive) return;
+    entryFlightActive = false;
+    if (restoreFovNow && Math.abs(camera.fov - baseFov) > 0.05) {
+      camera.fov = baseFov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  function playEntryFlight(mode = 'visualiser') {
+    if (cameraMode !== 'earth') return;
+    const reduced = typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+
+    const endZ = initialCameraPosition.z;
+    const endRx = mode === 'trajectory' ? 0.22 : 0.18;
+    const endRy = mode === 'trajectory' ? -0.35 : -0.45;
+
+    if (mode === 'trajectory') {
+      rotationX = 0.44;
+      rotationY = 0.62;
+      camera.position.z = Math.min(30, endZ * 1.28);
+      camera.fov = baseFov + 7;
+    } else if (mode === 'traffic') {
+      rotationX = 0.34;
+      rotationY = -0.82;
+      camera.position.z = Math.max(earthRadius * 2.1, endZ * 0.84);
+      camera.fov = baseFov + 5;
+    } else {
+      // Visualiser: crisp approach glide sweeping across the orbital shell into Earth overview
+      rotationX = 0.40;
+      rotationY = -1.12;
+      camera.position.z = Math.min(30, endZ * 1.52);
+      camera.fov = baseFov + 9;
+    }
+    camera.updateProjectionMatrix();
+    returningToEarth = false;
+    entryFlightActive = true;
+    cameraTarget = { rotationX: endRx, rotationY: endRy, z: endZ };
+  }
+
   function resetCamera() {
+    cancelEntryFlight(true);
     if (cameraMode === 'track') {
       exitTrackMode();
       return;
@@ -1736,7 +1784,8 @@ export function createOrbitalScene(canvas) {
     }
 
     if (cameraMode === 'earth' && cameraTarget) {
-      const k = 1 - Math.exp(-6.5 * dt);
+      const damping = entryFlightActive ? 3.8 : 6.5;
+      const k = 1 - Math.exp(-damping * dt);
       const diffX = cameraTarget.rotationX - rotationX;
       let diffY = cameraTarget.rotationY - rotationY;
       while (diffY > Math.PI) diffY -= Math.PI * 2;
@@ -1745,10 +1794,19 @@ export function createOrbitalScene(canvas) {
       rotationX += diffX * k;
       rotationY += diffY * k;
       camera.position.z += diffZ * k;
+      if (entryFlightActive && Math.abs(camera.fov - baseFov) > 0.02) {
+        camera.fov += (baseFov - camera.fov) * k;
+        camera.updateProjectionMatrix();
+      }
       if (Math.abs(diffX) < 0.001 && Math.abs(diffY) < 0.001 && Math.abs(diffZ) < 0.005) {
         rotationX = cameraTarget.rotationX;
         rotationY = cameraTarget.rotationY;
         camera.position.z = cameraTarget.z;
+        if (entryFlightActive) {
+          camera.fov = baseFov;
+          camera.updateProjectionMatrix();
+          entryFlightActive = false;
+        }
         cameraTarget = null;
       }
     }
@@ -1891,6 +1949,8 @@ export function createOrbitalScene(canvas) {
     onHover(callback) { onHover = callback; },
     onOrientationChange(callback) { onOrientationChange = callback; },
     resetCamera,
+    playEntryFlight,
+    cancelEntryFlight,
     render,
     dispose() {
       canvas.removeEventListener('pointerdown', handlePointerDown);

@@ -1,28 +1,60 @@
+import {
+  initOrbitalTransitions,
+  navigateWithTransition,
+  consumeReturningHomeFlag,
+  shouldUseReducedMotion
+} from './assets/js/orbital-transitions.js';
+
 const $ = (id) => document.getElementById(id);
 
-const DESKTOP_VIDEO_SRC = '/assets/video/orbital-intro.mp4';
-const MOBILE_VIDEO_SRC = '/assets/video/orbital-intro-mobile.mp4';
+const DESKTOP_LOOP_SRC = '/assets/video/orbital-loop.mp4';
+const MOBILE_LOOP_SRC = '/assets/video/orbital-loop-mobile.mp4';
 
+const journeyStage = $('journeyStage');
 const hero = $('home');
 const video = $('introVideo');
+const earthLayer = $('heroEarthLayer');
+const portalCanvas = $('portalCanvas');
+const portalCtx = portalCanvas ? portalCanvas.getContext('2d') : null;
 const topbar = $('topbar');
-const heroIntroMark = $('heroIntroMark');
 const heroContent = $('heroContent');
+const heroScrim = $('heroScrim');
+const portalStatus = $('portalStatus');
+const portalPhaseLabel = $('portalPhaseLabel');
+const portalProgressBar = $('portalProgressBar');
 const heroScrollCue = $('heroScrollCue');
 const playIntroBtn = $('playIntroBtn');
 const soundToggleBtn = $('soundToggleBtn');
-const soundIcon = $('soundIcon');
 const soundLabel = $('soundLabel');
-const skipIntroBtn = $('skipIntroBtn');
-const replayIntroBtn = $('replayIntroBtn');
 
 const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const mobileQuery = window.matchMedia('(max-width: 720px)');
 
 let currentVideoSrc = '';
-let introFinished = false;
-let hasEndedGuardTriggered = false;
+let portalHandoverDone = false;
+let bypassPortal = false;
+let scrollRaf = 0;
+let lastProgress = 0;
 let loadWatchdog = 0;
+
+// Precomputed 3D depth stars & foreground passing satellites for the scroll portal
+const portalStars = Array.from({ length: 165 }, (_, i) => {
+  const angle = ((i * 137.508) % 360) * (Math.PI / 180);
+  const radius = 0.06 + (((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1) * 0.94;
+  const depth = 0.25 + (((Math.sin(i * 78.233) * 43758.5453) % 1 + 1) % 1) * 1.15;
+  const size = 0.7 + ((i * 5) % 9) * 0.16;
+  const tint = i % 11 === 0 ? '145,228,250' : i % 19 === 0 ? '251,210,152' : '220,236,250';
+  return { angle, radius, depth, size, tint };
+});
+
+const portalSatellites = [
+  { angle: -2.42, baseR: 0.22, speed: 1.45, scale: 1.25, tilt: -0.32 },
+  { angle: -0.58, baseR: 0.18, speed: 1.72, scale: 1.05, tilt: 0.26 },
+  { angle: 0.85, baseR: 0.25, speed: 1.32, scale: 0.92, tilt: -0.45 },
+  { angle: 2.38, baseR: 0.20, speed: 1.60, scale: 1.18, tilt: 0.38 },
+  { angle: -1.48, baseR: 0.29, speed: 1.15, scale: 0.78, tilt: 0.12 },
+  { angle: 1.62, baseR: 0.31, speed: 1.22, scale: 0.84, tilt: -0.18 }
+];
 
 function clearWatchdog() {
   if (loadWatchdog) {
@@ -32,53 +64,35 @@ function clearWatchdog() {
 }
 
 function syncSoundButton() {
-  if (!video || !soundToggleBtn) return;
+  if (!video || !soundToggleBtn || !soundLabel) return;
   const muted = Boolean(video.muted);
   soundToggleBtn.setAttribute('aria-pressed', String(!muted));
-  soundToggleBtn.setAttribute('aria-label', muted ? 'Unmute introduction audio' : 'Mute introduction audio');
-  soundIcon.textContent = muted ? '✕' : '♪';
-  soundLabel.textContent = muted ? 'SOUND OFF' : 'SOUND ON';
+  soundToggleBtn.setAttribute('aria-label', muted ? 'Unmute background video' : 'Mute background video');
+  soundLabel.textContent = muted ? 'Sound off' : 'Sound on';
 }
 
 function setHeroState(state) {
   if (!hero) return;
   hero.dataset.state = state;
-
   const isPlaying = state === 'playing';
   const isBlocked = state === 'blocked';
-  const isDone = state === 'complete' || state === 'fallback' || state === 'reduced';
-
-  if (heroIntroMark) heroIntroMark.setAttribute('aria-hidden', String(!(isPlaying || isBlocked)));
-  if (heroContent) {
-    heroContent.setAttribute('aria-hidden', String(!isDone));
-    heroContent.inert = !isDone;
-  }
-  if (heroScrollCue) {
-    heroScrollCue.setAttribute('aria-hidden', String(!isDone));
-    heroScrollCue.tabIndex = isDone ? 0 : -1;
-  }
-
   if (playIntroBtn) playIntroBtn.hidden = !isBlocked;
-  if (soundToggleBtn) soundToggleBtn.hidden = !isPlaying;
-  if (skipIntroBtn) skipIntroBtn.hidden = !(isPlaying || isBlocked);
-  if (replayIntroBtn) replayIntroBtn.hidden = state !== 'complete';
-
+  // Orbital loop MP4 is intentionally muted without audio track, so keep sound toggle hidden unless audio exists
+  if (soundToggleBtn) soundToggleBtn.hidden = !(isPlaying && hasAudioTrack());
   syncSoundButton();
 }
 
-function finishIntro(mode = 'complete') {
-  introFinished = true;
-  clearWatchdog();
-  if (video) {
-    video.pause();
-    video.muted = true;
-  }
-  setHeroState(mode);
+function hasAudioTrack() {
+  if (!video) return false;
+  if (typeof video.mozHasAudio === 'boolean') return video.mozHasAudio;
+  if (typeof video.webkitAudioDecodedByteCount === 'number' && video.webkitAudioDecodedByteCount > 0) return true;
+  if (video.audioTracks && video.audioTracks.length > 0) return true;
+  return false;
 }
 
-function ensureVideoSource() {
+function ensureLoopSource() {
   if (!video) return '';
-  const desired = mobileQuery.matches ? MOBILE_VIDEO_SRC : DESKTOP_VIDEO_SRC;
+  const desired = mobileQuery.matches ? MOBILE_LOOP_SRC : DESKTOP_LOOP_SRC;
   if (currentVideoSrc !== desired) {
     currentVideoSrc = desired;
     video.src = desired;
@@ -87,113 +101,276 @@ function ensureVideoSource() {
   return desired;
 }
 
-async function attemptAutoplay() {
+async function startLoopingVideo() {
   if (!video) {
-    finishIntro('fallback');
+    setHeroState('fallback');
     return;
   }
-  if (reducedMotionQuery.matches) {
-    finishIntro('reduced');
+  if (shouldUseReducedMotion()) {
+    video.pause();
+    setHeroState('reduced');
     return;
   }
 
-  introFinished = false;
-  hasEndedGuardTriggered = false;
-  video.loop = false;
+  video.loop = true;
   video.muted = true;
   video.defaultMuted = true;
   video.playsInline = true;
-  ensureVideoSource();
+  ensureLoopSource();
 
-  // Never trap visitors on a stalled network request
   clearWatchdog();
   loadWatchdog = setTimeout(() => {
-    if (!introFinished && video.readyState < 2 && video.paused) {
-      finishIntro('fallback');
+    if (video.readyState < 2 && video.paused) {
+      setHeroState('fallback');
     }
   }, 6000);
 
   try {
-    const playPromise = video.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      await playPromise;
-    }
+    const p = video.play();
+    if (p && typeof p.then === 'function') await p;
     clearWatchdog();
-    if (!introFinished) setHeroState('playing');
-  } catch (err) {
+    setHeroState('playing');
+  } catch {
     clearWatchdog();
-    if (introFinished) return;
-    // Distinguish codec/load failures from autoplay policy rejections
-    if (video.error) {
-      finishIntro('fallback');
-    } else {
-      setHeroState('blocked');
-    }
+    if (video.error) setHeroState('fallback');
+    else setHeroState('blocked');
   }
 }
 
-function replayIntro() {
-  if (!video) return;
-  introFinished = false;
-  hasEndedGuardTriggered = false;
-  ensureVideoSource();
-  try {
-    video.currentTime = 0;
-  } catch (_err) {
-    // Ignore seek errors before metadata is ready
+function resizePortalCanvas() {
+  if (!portalCanvas || !portalCtx) return { w: 1, h: 1 };
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  if (portalCanvas.width !== Math.round(w * dpr) || portalCanvas.height !== Math.round(h * dpr)) {
+    portalCanvas.width = Math.round(w * dpr);
+    portalCanvas.height = Math.round(h * dpr);
   }
-  video.muted = true;
-  setHeroState('playing');
-  const playPromise = video.play();
-  if (playPromise && typeof playPromise.catch === 'function') {
-    playPromise.catch(() => {
-      if (video.error) finishIntro('fallback');
-      else setHeroState('blocked');
+  portalCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { w, h };
+}
+
+function drawSatelliteSilhouette(c, x, y, scale, tilt, alpha) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(tilt);
+  c.globalAlpha = alpha;
+  const w = 10 * scale;
+  const h = 6 * scale;
+  const wing = 22 * scale;
+  // Solar panels
+  c.fillStyle = '#183f66';
+  c.strokeStyle = 'rgba(124, 228, 250, 0.78)';
+  c.lineWidth = Math.max(0.8, 0.9 * scale * 0.45);
+  c.fillRect(-w * 0.5 - wing - 3 * scale, -h * 0.75, wing, h * 1.5);
+  c.strokeRect(-w * 0.5 - wing - 3 * scale, -h * 0.75, wing, h * 1.5);
+  c.fillRect(w * 0.5 + 3 * scale, -h * 0.75, wing, h * 1.5);
+  c.strokeRect(w * 0.5 + 3 * scale, -h * 0.75, wing, h * 1.5);
+  // Core bus
+  c.fillStyle = '#c8d6e3';
+  c.fillRect(-w * 0.5, -h * 0.85, w, h * 1.7);
+  // Subtle panel specular glint
+  c.fillStyle = 'rgba(255, 240, 200, 0.6)';
+  c.fillRect(-w * 0.15, -h * 0.6, w * 0.3, h * 0.4);
+  c.restore();
+}
+
+function renderPortalFrame(progress) {
+  if (!portalCanvas || !portalCtx) return;
+  const { w, h } = resizePortalCanvas();
+  portalCtx.clearRect(0, 0, w, h);
+
+  if (progress <= 0.04) return;
+  const p = Math.min(1, Math.max(0, (progress - 0.04) / 0.96));
+  const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const maxR = Math.hypot(w, h) * 0.58;
+
+  // Deepening space veil smoothly merging Earth poster into Visualiser space
+  const veilAlpha = Math.min(0.86, Math.pow(p, 1.35) * 0.84);
+  const veil = portalCtx.createRadialGradient(cx, cy, maxR * (0.14 + ease * 0.12), cx, cy, maxR * 0.95);
+  veil.addColorStop(0, `rgba(6, 20, 38, ${veilAlpha * 0.25})`);
+  veil.addColorStop(0.55, `rgba(3, 10, 22, ${veilAlpha * 0.88})`);
+  veil.addColorStop(1, `rgba(2, 6, 14, ${Math.min(1, veilAlpha + 0.12)})`);
+  portalCtx.fillStyle = veil;
+  portalCtx.fillRect(0, 0, w, h);
+
+  // Accelerating 3D starfield parallax streaks
+  portalCtx.lineCap = 'round';
+  const streakBoost = Math.pow(p, 1.4);
+  for (let i = 0; i < portalStars.length; i += 1) {
+    const s = portalStars[i];
+    const dist = (s.radius * 0.42 + ease * s.depth * 0.95) * maxR;
+    const tail = 3 + streakBoost * 56 * s.depth;
+    const x1 = cx + Math.cos(s.angle) * Math.max(0, dist - tail);
+    const y1 = cy + Math.sin(s.angle) * Math.max(0, dist - tail);
+    const x2 = cx + Math.cos(s.angle) * dist;
+    const y2 = cy + Math.sin(s.angle) * dist;
+    const alpha = Math.min(0.92, p * (0.35 + s.depth * 0.45));
+    portalCtx.strokeStyle = `rgba(${s.tint}, ${alpha})`;
+    portalCtx.lineWidth = s.size;
+    portalCtx.beginPath();
+    portalCtx.moveTo(x1, y1);
+    portalCtx.lineTo(x2, y2);
+    portalCtx.stroke();
+  }
+
+  // Atmospheric cyan halo matching the real 3D Visualiser's Earth limb shader
+  const earthR = Math.min(w, h) * (0.20 + ease * 0.14);
+  const halo = portalCtx.createRadialGradient(cx, cy, earthR * 0.78, cx, cy, earthR * 1.42);
+  halo.addColorStop(0, `rgba(56, 217, 245, 0)`);
+  halo.addColorStop(0.55, `rgba(56, 217, 245, ${Math.min(0.42, p * 0.45)})`);
+  halo.addColorStop(1, `rgba(56, 217, 245, 0)`);
+  portalCtx.fillStyle = halo;
+  portalCtx.beginPath();
+  portalCtx.arc(cx, cy, earthR * 1.42, 0, Math.PI * 2);
+  portalCtx.fill();
+
+  // Orbital paths drawing in around Earth (Phase 2 -> Phase 3)
+  if (p > 0.25) {
+    const arcT = Math.min(1, (p - 0.25) / 0.65);
+    const orbits = [
+      { rx: 1.38, ry: 0.42, tilt: -0.34, color: '56,217,245', width: 1.6 },
+      { rx: 1.56, ry: 0.58, tilt: 0.44, color: '245,158,11', width: 1.2 },
+      { rx: 1.72, ry: 0.34, tilt: -0.10, color: '251,113,133', width: 1.0 }
+    ];
+    orbits.forEach((o, i) => {
+      const start = -0.8 + i * 1.15 + arcT * 0.45;
+      const sweep = Math.PI * 2 * arcT;
+      portalCtx.save();
+      portalCtx.translate(cx, cy);
+      portalCtx.rotate(o.tilt);
+      portalCtx.strokeStyle = `rgba(${o.color}, ${0.3 + arcT * 0.52})`;
+      portalCtx.lineWidth = o.width;
+      portalCtx.beginPath();
+      portalCtx.ellipse(0, 0, earthR * o.rx, earthR * o.ry, 0, start, start + sweep);
+      portalCtx.stroke();
+
+      const mx = Math.cos(start + sweep) * earthR * o.rx;
+      const my = Math.sin(start + sweep) * earthR * o.ry;
+      portalCtx.fillStyle = `rgba(${o.color}, 0.96)`;
+      portalCtx.beginPath();
+      portalCtx.arc(mx, my, 3, 0, Math.PI * 2);
+      portalCtx.fill();
+      portalCtx.restore();
+    });
+  }
+
+  // Foreground satellites flying past camera for strong physical depth
+  if (p > 0.08 && p < 0.94) {
+    portalSatellites.forEach((sat) => {
+      const r = maxR * (sat.baseR + Math.pow(p, 1.55) * sat.speed * 0.82);
+      const sx = cx + Math.cos(sat.angle + p * 0.16) * r;
+      const sy = cy + Math.sin(sat.angle + p * 0.16) * r * 0.72;
+      const sScale = sat.scale * (0.42 + p * 2.1);
+      const alpha = Math.sin(Math.min(1, p / 0.92) * Math.PI) * 0.9;
+      drawSatelliteSilhouette(portalCtx, sx, sy, sScale, sat.tilt + p * 0.18, alpha);
     });
   }
 }
 
+function getJourneyProgress() {
+  if (!journeyStage) return 0;
+  const maxScroll = Math.max(1, journeyStage.offsetHeight - window.innerHeight);
+  return Math.min(1, Math.max(0, window.scrollY / maxScroll));
+}
+
+function updateScrollPortal() {
+  scrollRaf = 0;
+  const scrollY = window.scrollY;
+  if (topbar) topbar.classList.toggle('is-scrolled', scrollY > 36);
+
+  if (shouldUseReducedMotion() || !journeyStage || !hero) return;
+
+  const progress = getJourneyProgress();
+  lastProgress = progress;
+
+  // Determine whether visitor is inside the portal stage or scrolled past to overview
+  const inPortal = progress > 0.02 && progress < 1.0 && !bypassPortal;
+  hero.dataset.phase = inPortal ? 'portal' : 'loop';
+
+  // Phase 1 (0.0 -> 0.22): seamless video-to-Earth handover & hero text recession
+  const handover = Math.min(1, Math.max(0, progress / 0.22));
+  const textFade = Math.min(1, Math.max(0, progress / 0.18));
+
+  if (heroContent) {
+    heroContent.style.opacity = String(1 - textFade);
+    heroContent.style.transform = `translate3d(0, ${(-textFade * 28).toFixed(1)}px, 0) scale(${(1 - textFade * 0.035).toFixed(3)})`;
+    heroContent.style.pointerEvents = textFade > 0.65 ? 'none' : 'auto';
+  }
+  if (heroScrim) {
+    heroScrim.style.opacity = String(1 - handover * 0.72);
+  }
+  if (video) {
+    const vOpacity = Math.max(0, 1 - handover);
+    const vScale = 1 + handover * 0.08;
+    video.style.opacity = hero.dataset.state === 'fallback' ? '0' : vOpacity.toFixed(3);
+    video.style.transform = `scale(${vScale.toFixed(3)})`;
+    if (vOpacity <= 0.01 && !video.paused) {
+      video.pause();
+    } else if (vOpacity > 0.12 && video.paused && hero.dataset.state === 'playing' && !bypassPortal) {
+      video.play().catch(() => {});
+    }
+  }
+
+  // Earth base scales forward gently like approaching a planet
+  if (earthLayer) {
+    const earthScale = 1 + Math.pow(progress, 1.25) * 0.38;
+    earthLayer.style.transform = `scale(${earthScale.toFixed(3)})`;
+  }
+
+  // Portal canvas fades smoothly in after handover starts
+  if (portalCanvas) {
+    const canvasOpacity = Math.min(1, Math.max(0, (progress - 0.04) / 0.18));
+    portalCanvas.style.opacity = canvasOpacity.toFixed(3);
+    renderPortalFrame(progress);
+  }
+
+  // Quiet phase label & hairline progress bar
+  if (portalProgressBar) {
+    portalProgressBar.style.transform = `scaleX(${progress.toFixed(3)})`;
+  }
+  if (portalPhaseLabel) {
+    if (progress < 0.34) portalPhaseLabel.textContent = 'Approach';
+    else if (progress < 0.72) portalPhaseLabel.textContent = 'Orbital shell';
+    else portalPhaseLabel.textContent = 'Entering Visualiser';
+  }
+
+  // Reset bypass flag once user scrolls back near the very top
+  if (progress <= 0.01) {
+    bypassPortal = false;
+    portalHandoverDone = false;
+  }
+
+  // Phase 4: trigger seamless handover into the real 3D Visualiser
+  if (!bypassPortal && !portalHandoverDone && progress >= 0.96) {
+    portalHandoverDone = true;
+    navigateWithTransition('/visualiser', 'visualiser', { preLaunched: true });
+  }
+}
+
+function requestScrollUpdate() {
+  if (!scrollRaf) scrollRaf = requestAnimationFrame(updateScrollPortal);
+}
+
+// Event bindings
 if (video) {
   video.addEventListener('playing', () => {
     clearWatchdog();
-    if (!introFinished) setHeroState('playing');
+    setHeroState('playing');
   });
-
-  // Hand off to the exact final-frame Earth image just before decoder flush to avoid black flashes
-  video.addEventListener('timeupdate', () => {
-    if (introFinished || hasEndedGuardTriggered) return;
-    if (Number.isFinite(video.duration) && video.duration > 0 && video.duration - video.currentTime <= 0.14) {
-      hasEndedGuardTriggered = true;
-      finishIntro('complete');
-    }
-  });
-
-  video.addEventListener('ended', () => {
-    if (!introFinished) finishIntro('complete');
-  });
-
-  video.addEventListener('error', () => {
-    finishIntro('fallback');
-  });
+  video.addEventListener('error', () => setHeroState('fallback'));
 }
 
 if (playIntroBtn) {
   playIntroBtn.addEventListener('click', () => {
     if (!video) return;
     video.muted = true;
-    ensureVideoSource();
-    const playPromise = video.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      playPromise
-        .then(() => {
-          introFinished = false;
-          hasEndedGuardTriggered = false;
-          setHeroState('playing');
-        })
-        .catch(() => finishIntro('fallback'));
-    } else {
-      setHeroState('playing');
-    }
+    ensureLoopSource();
+    video.play()
+      .then(() => setHeroState('playing'))
+      .catch(() => setHeroState('fallback'));
   });
 }
 
@@ -205,43 +382,90 @@ if (soundToggleBtn) {
   });
 }
 
-if (skipIntroBtn) {
-  skipIntroBtn.addEventListener('click', () => finishIntro('complete'));
-}
+// Links that intentionally bypass the portal jump cleanly to #overview or #platform
+document.querySelectorAll('[data-bypass-portal]').forEach((link) => {
+  link.addEventListener('click', (event) => {
+    const href = link.getAttribute('href');
+    if (!href || !href.startsWith('#')) return;
+    const target = document.querySelector(href);
+    if (!target) return;
+    event.preventDefault();
+    bypassPortal = true;
+    if (hero) hero.dataset.phase = 'loop';
+    if (portalCanvas) portalCanvas.style.opacity = '0';
+    target.scrollIntoView({ behavior: shouldUseReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+    history.replaceState(null, '', href);
+  });
+});
 
-if (replayIntroBtn) {
-  replayIntroBtn.addEventListener('click', replayIntro);
+// Scroll cue gently nudges visitor into the portal animation
+if (heroScrollCue) {
+  heroScrollCue.addEventListener('click', (event) => {
+    event.preventDefault();
+    if (shouldUseReducedMotion()) {
+      navigateWithTransition('/visualiser', 'visualiser');
+      return;
+    }
+    bypassPortal = false;
+    const targetY = Math.round((journeyStage?.offsetHeight || window.innerHeight * 2) * 0.42);
+    window.scrollTo({ top: targetY, behavior: 'smooth' });
+  });
 }
 
 const onReducedMotionChange = (event) => {
   if (event.matches) {
-    finishIntro('reduced');
-  } else if (hero && hero.dataset.state === 'reduced') {
-    finishIntro('complete');
+    if (video) video.pause();
+    setHeroState('reduced');
+    if (portalCanvas) portalCanvas.style.opacity = '0';
+  } else {
+    void startLoopingVideo();
   }
 };
 if (reducedMotionQuery.addEventListener) reducedMotionQuery.addEventListener('change', onReducedMotionChange);
 else if (reducedMotionQuery.addListener) reducedMotionQuery.addListener(onReducedMotionChange);
 
-// Subtle solid header transition once scrolled past the top of the hero
-function updateTopbarState() {
-  if (!topbar) return;
-  topbar.classList.toggle('is-scrolled', window.scrollY > 40);
+window.addEventListener('scroll', requestScrollUpdate, { passive: true });
+window.addEventListener('resize', () => {
+  if (lastProgress > 0.04) renderPortalFrame(lastProgress);
+});
+
+// Shared cinematic transition system across all modules
+initOrbitalTransitions({
+  page: 'home',
+  onRestore: () => {
+    // Coming back from /visualiser via Browser Back (bfcache): cleanly reset to looping hero!
+    portalHandoverDone = false;
+    bypassPortal = false;
+    window.scrollTo(0, 0);
+    updateScrollPortal();
+    if (!shouldUseReducedMotion() && video && hero?.dataset.state !== 'fallback') {
+      video.play().catch(() => {});
+    }
+  }
+});
+
+// Handle browser Back/Forward return (even without bfcache) so we never bounce immediately back to /visualiser
+const navEntry = performance.getEntriesByType?.('navigation')?.[0];
+if (consumeReturningHomeFlag() || navEntry?.type === 'back_forward') {
+  portalHandoverDone = false;
+  bypassPortal = false;
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  window.scrollTo(0, 0);
 }
-window.addEventListener('scroll', updateTopbarState, { passive: true });
-updateTopbarState();
 
 // Start immediately on page entry
-if (reducedMotionQuery.matches) {
-  finishIntro('reduced');
+if (shouldUseReducedMotion()) {
+  setHeroState('reduced');
 } else {
   setHeroState('initializing');
-  void attemptAutoplay();
+  void startLoopingVideo();
 }
+updateScrollPortal();
 
 window.addEventListener('pagehide', () => {
   clearWatchdog();
-  window.removeEventListener('scroll', updateTopbarState);
+  if (scrollRaf) cancelAnimationFrame(scrollRaf);
+  window.removeEventListener('scroll', requestScrollUpdate);
   if (reducedMotionQuery.removeEventListener) reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
   else if (reducedMotionQuery.removeListener) reducedMotionQuery.removeListener(onReducedMotionChange);
 });
@@ -293,8 +517,10 @@ document.querySelectorAll('a[href="#home"]').forEach((link) => {
     event.preventDefault();
     const openDialog = link.closest('dialog');
     if (openDialog) openDialog.close();
+    bypassPortal = false;
+    portalHandoverDone = false;
     history.replaceState(null, '', '#home');
-    window.scrollTo({ top: 0, behavior: reducedMotionQuery.matches ? 'auto' : 'smooth' });
+    window.scrollTo({ top: 0, behavior: shouldUseReducedMotion() ? 'auto' : 'smooth' });
   });
 });
 

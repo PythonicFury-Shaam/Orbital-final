@@ -17,6 +17,7 @@ import {
 import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
 import { classifySpacecraftModel } from './spacecraft-models.js';
 import { mountAiAnalyst } from './ai-analyst.js';
+import { initOrbitalTransitions } from './orbital-transitions.js';
 
 // Mutually exclusive categories: precedence ensures every parsed object belongs to EXACTLY one bucket
 function getCategoryKey(o) {
@@ -51,6 +52,14 @@ const CATEGORY_LABEL_BY_KEY = Object.fromEntries(CATEGORY_DEFS.map((d) => [d.key
 const el = (id) => document.getElementById(id);
 const canvas = el('orbitalCanvas');
 const sceneApi = createOrbitalScene(canvas);
+initOrbitalTransitions({
+  page: 'visualiser',
+  onArrive: (mode) => {
+    if (mode === 'visualiser') {
+      sceneApi.playEntryFlight('visualiser');
+    }
+  }
+});
 
 function formatOrUnavailable(value) {
   if (value === null || value === undefined) return 'Unavailable';
