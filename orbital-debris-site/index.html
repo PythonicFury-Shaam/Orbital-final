@@ -11,8 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <link rel="preload" as="image" href="/assets/video/orbital-poster-loop.jpg" fetchpriority="high">
-  <link rel="prefetch" href="/visualiser">
+  <link rel="preload" as="image" href="/assets/video/orbital-poster-loop.jpg?v=2" fetchpriority="high">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="transitions.css">
   <script type="importmap">{"imports":{"three":"/assets/vendor/three.module.js"}}</script>
@@ -42,11 +41,11 @@
     <div class="journey-stage" id="journeyStage">
       <section class="hero journey-viewport" id="home" data-state="initializing" data-phase="loop" aria-label="ORBITAL cinematic space journey">
         <div class="hero-media" aria-hidden="true">
-          <!-- Static wide Earth frame used during portal handover and load-error / reduced-motion fallback -->
+          <!-- Static wide Earth frame deferred until video starts (or immediately on scroll/fallback/reduced-motion) -->
           <img
             class="hero-earth-layer"
             id="heroEarthLayer"
-            src="/assets/video/orbital-poster-end.jpg"
+            data-src="/assets/video/orbital-poster-end.jpg"
             alt="Earth surrounded by orbiting satellites in deep space"
             width="1280"
             height="720"
@@ -64,10 +63,35 @@
             playsinline
             webkit-playsinline
             preload="auto"
-            poster="/assets/video/orbital-poster-loop.jpg"
+            poster="/assets/video/orbital-poster-loop.jpg?v=2"
             disablepictureinpicture
+            disableremoteplayback
             aria-hidden="true"
           ></video>
+          <script>
+            (function(){
+              var v=document.getElementById('introVideo');
+              var e=document.getElementById('heroEarthLayer');
+              var h=document.getElementById('home');
+              var reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+              if(reduced){
+                if(e&&e.dataset.src)e.src=e.dataset.src;
+                if(h)h.setAttribute('data-state','reduced');
+                return;
+              }
+              var conn=navigator.connection||navigator.mozConnection||navigator.webkitConnection;
+              var slowNet=conn&&(conn.saveData||/^(slow-2g|2g|3g)$/.test(conn.effectiveType||''));
+              var lowDevice=(navigator.deviceMemory&&navigator.deviceMemory<=2)||(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4);
+              var mobile=window.matchMedia&&window.matchMedia('(max-width: 720px)').matches;
+              var src=(mobile||slowNet||lowDevice)?'/assets/video/orbital-loop-mobile.mp4?v=2':'/assets/video/orbital-loop.mp4?v=2';
+              window.__ORBITAL_VIDEO_SRC=src;
+              if(v){
+                v.muted=true;
+                v.defaultMuted=true;
+                v.src=src;
+              }
+            })();
+          </script>
         </div>
 
         <div class="hero-scrim" id="heroScrim" aria-hidden="true"></div>
