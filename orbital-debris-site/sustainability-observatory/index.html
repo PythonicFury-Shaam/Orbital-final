@@ -89,8 +89,9 @@
         <strong class="ov-snap-val" id="susRocketBodies">—</strong>
       </div>
       <div class="ov-snap-cell">
-        <span class="ov-snap-label">Debris : Operational</span>
+        <span class="ov-snap-label">Classified Debris : Operational Records</span>
         <strong class="ov-snap-val" id="susDebrisRatio">—</strong>
+        <small class="obs-q-note">Ratio of catalogue classifications only — not a collision-risk indicator or physical hazard measure.</small>
       </div>
     </section>
 
@@ -129,7 +130,7 @@
           <canvas id="susCountryChart" aria-label="Attributed debris by country bar chart"></canvas>
           <div class="ta-tooltip" id="susCountryTooltip" hidden></div>
         </div>
-        <p class="obs-micro" id="susCountryNote">Attribution follows provider country/operator tags and reflects catalogue naming conventions (e.g. RU vs RU/SU).</p>
+        <p class="obs-micro" id="susCountryNote">Country codes represent catalogue attribution or provider metadata only. They do not necessarily establish current ownership, operational control, or responsibility for an object’s present condition (and reflect provider tags such as RU vs RU/SU).</p>
       </article>
     </section>
 
@@ -143,32 +144,32 @@
           </div>
         </div>
         <div class="obs-bars" id="susStatusBars"></div>
-        <p class="obs-micro">Inactive, defunct, and unknown-status objects occupy orbital volume without active station-keeping or collision-avoidance capability.</p>
+        <p class="obs-micro">Inactive, defunct, and unknown-status objects may contribute to long-term orbital congestion. Catalogue status alone does not establish whether an object retains manoeuvring or collision-avoidance capability.</p>
       </article>
 
       <article class="cr-card obs-panel">
         <div class="ta-card-head">
           <div>
             <h2 class="cr-card-title">Core Orbital Sustainability Pillars</h2>
-            <span class="cr-card-sub">Established space-safety concepts linking data to stewardship</span>
+            <span class="cr-card-sub">General educational context — separate from live catalogue calculations</span>
           </div>
         </div>
         <div class="sus-pillars">
           <div class="sus-pillar">
             <h3>Fragmentation &amp; Kessler Feedback</h3>
-            <p>High-energy breakups generate thousands of long-lived fragments. Above roughly 750–1,000 km, atmospheric drag decays debris over decades to centuries rather than years.</p>
+            <p>High-energy breakups can generate large numbers of trackable and untrackable fragments. Orbital decay varies widely with altitude, eccentricity, area-to-mass ratio, solar activity, and atmospheric density rather than a single threshold. Kessler-style cascading fragmentation is a potential process dependent on orbital population and collision conditions, not an inevitable outcome.</p>
           </div>
           <div class="sus-pillar">
             <h3>Post-Mission Disposal (PMD)</h3>
-            <p>Shortening end-of-life LEO disposal windows (e.g. 5-year rules vs legacy 25-year guidelines) reduces persistent derelict mass inside congested shells.</p>
+            <p>Shortening end-of-life disposal timelines—such as comparing a 5-year policy scenario against legacy 25-year guidelines—aims to reduce how long derelict objects remain in congested LEO regions. Disposal rules differ by jurisdiction and are not a single universal legal requirement.</p>
           </div>
           <div class="sus-pillar">
             <h3>Active Debris Removal (ADR)</h3>
-            <p>Targeted removal of massive spent rocket bodies and defunct payloads addresses latent fragmentation sources that natural decay cannot clear promptly.</p>
+            <p>Removing large spent rocket bodies and defunct spacecraft is conceptually distinct from—and far less difficult than—capturing vast numbers of smaller, harder-to-track debris fragments, which remains an unsolved operational challenge.</p>
           </div>
           <div class="sus-pillar">
             <h3>Conjunction Coordination</h3>
-            <p>Owner-operator ephemeris sharing, covariance-backed CDMs, and agreed maneuver rules reduce false alarms and uncoordinated avoidance burns.</p>
+            <p>Owner-operator ephemeris sharing and agreed manoeuvring protocols reduce uncoordinated avoidance burns. Public SOCRATES screening reports are not equivalent to covariance-backed operational Conjunction Data Messages (CDMs).</p>
           </div>
         </div>
       </article>
@@ -198,7 +199,7 @@
             <select id="susPmdRule" class="cr-select">
               <option value="low">Low Compliance (weak enforcement)</option>
               <option value="25yr">25-Year Legacy Guideline (Baseline)</option>
-              <option value="5yr" selected>5-Year Disposal Rule (FCC / modern)</option>
+              <option value="5yr" selected>5-Year Disposal Policy Scenario (not universal law)</option>
               <option value="1yr">Rapid De-orbit / Active EOL</option>
             </select>
           </label>
@@ -243,6 +244,19 @@
             <tbody id="susAssumptionsBody"></tbody>
           </table>
         </div>
+      </details>
+
+      <details class="obs-details" id="susMethodologyDetails">
+        <summary>Methodology &amp; Illustrative Weighting Transparency</summary>
+        <p class="obs-micro" style="margin-top:8px">All numerical weights, baseline anchors, and clamping bounds below are <strong>illustrative educational weighting assumptions</strong>. They have <strong>no empirical calibration or scientific validation</strong> against historical orbital evolution or certified debris models, and they do not predict physical object counts or collision risk.</p>
+        <div class="obs-table-wrap" style="margin-top:8px">
+          <table class="socrates-table">
+            <thead><tr><th>Dimension</th><th>Illustrative Formula &amp; Weights (Baseline + PMD + Inputs)</th><th>Basis</th></tr></thead>
+            <tbody id="susMethodologyBody"></tbody>
+          </table>
+        </div>
+        <p class="obs-micro" style="margin-top:8px"><strong>Why an 8–98 clamped range?</strong> The index uses arbitrary interior bounds (8 to 98) on a dimensionless 0–100 scale to avoid suggesting absolute zero risk or absolute certainty at either extreme. It is a display choice for directional comparison only, not a physical limit.</p>
+        <p class="obs-micro" style="margin-top:6px"><strong>Legacy Baseline (Scenario A):</strong> Fixed reference using the 25-year PMD guideline (offset 0), Moderate launch cadence (step 3 of 5), Baseline fragmentation sensitivity (step 3 of 5), and No ADR (step 0 of 4), anchored at illustrative values 58, 64, 56, and 54. Policy note: the 5-year disposal option is a policy scenario reflecting rules adopted in some jurisdictions, not a universal legal requirement.</p>
       </details>
     </section>
 

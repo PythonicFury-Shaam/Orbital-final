@@ -175,7 +175,7 @@
         </div>
         <div class="obs-table-wrap">
           <table class="socrates-table">
-            <thead><tr><th>Type</th><th>Count</th><th>Share of Usable</th></tr></thead>
+            <thead><tr><th>Type</th><th>Count</th><th id="objectTypesShareTh">Share of Usable</th></tr></thead>
             <tbody id="objectTypesBody"></tbody>
           </table>
         </div>
@@ -190,7 +190,7 @@
         </div>
         <div class="obs-table-wrap">
           <table class="socrates-table">
-            <thead><tr><th>Status</th><th>Count</th><th>Share of Usable</th></tr></thead>
+            <thead><tr><th>Status</th><th>Count</th><th id="statusesShareTh">Share of Usable</th></tr></thead>
             <tbody id="statusesBody"></tbody>
           </table>
         </div>
@@ -201,8 +201,8 @@
     <section class="cr-card obs-panel">
       <div class="ta-card-head">
         <div>
-          <h2 class="cr-card-title">SOCRATES Proximity-Alert Data Quality</h2>
-          <span class="cr-card-sub">Live diagnostic check on mirrored <code>/api/socrates</code> records (proximity alert ≠ confirmed collision)</span>
+          <h2 class="cr-card-title">SOCRATES Screening Feed Diagnostics</h2>
+          <span class="cr-card-sub">Live temporal &amp; quality audit on mirrored <code>/api/socrates</code> records — historical events are separated from upcoming alerts (proximity alert ≠ confirmed collision)</span>
         </div>
         <a class="cr-btn cr-btn-sm" href="/traffic-analysis">Inspect in Traffic Analysis →</a>
       </div>

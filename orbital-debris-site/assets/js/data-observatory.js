@@ -1,6 +1,11 @@
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
+import {
+  resolveObservatoryStatus,
+  computeSocratesQuality,
+  fmtPctOf
+} from './observatory-status.js';
 
 initOrbitalTransitions({ page: 'observatory' });
 
@@ -17,6 +22,9 @@ let summaryData = null;
 let statusData = null;
 let socratesData = null;
 let socratesQuality = null;
+let summaryOk = false;
+let statusOk = false;
+let socratesOk = false;
 let lastAiAnalysis = null;
 
 function fmtNum(val) {
@@ -58,55 +66,15 @@ function appendDlRows(container, rows) {
   }
 }
 
-function computeSocratesQuality(data) {
-  const events = Array.isArray(data?.events) ? data.events : [];
-  if (!events.length) {
-    return {
-      totalEvents: 0,
-      pastTocaCount: 0,
-      uncalibratedProbCount: 0,
-      staleTleRefCount: 0,
-      source: data?.source || 'unavailable',
-      fetchedAt: data?.fetchedAt || null
-    };
-  }
-  const nowMs = Date.now();
-  let pastTocaCount = 0;
-  let uncalibratedProbCount = 0;
-  let staleTleRefCount = 0;
-  for (const ev of events) {
-    const tocaMs = ev.TOCA ? Date.parse(String(ev.TOCA)) : NaN;
-    if (Number.isFinite(tocaMs) && tocaMs < nowMs) pastTocaCount += 1;
-    const maxProb = Number(ev.MAX_PROB);
-    const dil = ev.DILUTION_THRESHOLD !== undefined && ev.DILUTION_THRESHOLD !== null ? Number(ev.DILUTION_THRESHOLD) : NaN;
-    if ((Number.isFinite(maxProb) && maxProb >= 1) || dil === 0) uncalibratedProbCount += 1;
-    const a1 = Number(ev.SAT1_AGE_OF_TLE);
-    const a2 = Number(ev.SAT2_AGE_OF_TLE);
-    if ((Number.isFinite(a1) && a1 > 14) || (Number.isFinite(a2) && a2 > 14)) staleTleRefCount += 1;
-  }
-  return {
-    totalEvents: events.length,
-    pastTocaCount,
-    uncalibratedProbCount,
-    staleTleRefCount,
-    source: data?.source || 'unavailable',
-    fetchedAt: data?.fetchedAt || null
-  };
-}
-
-function updateStatusBadge(status) {
+function updateStatusBadge(resolved) {
   const pill = el('statusPill');
   pill.classList.remove('loading', 'warn', 'fallback', 'demo');
-  const src = status?.source;
-  const total = Number(status?.totalObjects);
-  if (src === 'keeptrack' && Number.isFinite(total)) {
-    el('statusText').textContent = `${status.cacheHit ? 'CACHED' : 'LIVE'} (${total.toLocaleString()})`;
-  } else if (src === 'celestrak-fallback') {
-    pill.classList.add('fallback');
-    el('statusText').textContent = `FALLBACK (${fmtNum(total)})`;
+  if (resolved.pillClass) pill.classList.add(resolved.pillClass);
+  el('statusText').textContent = resolved.label;
+  if (resolved.reasons.length > 0) {
+    pill.title = resolved.reasons.join(' ');
   } else {
-    pill.classList.add('warn');
-    el('statusText').textContent = 'UNAVAILABLE';
+    pill.title = `${fmtSourceName(resolved.source)} · ${fmtNum(resolved.totalObjects)} usable records`;
   }
 }
 
@@ -154,23 +122,32 @@ function render() {
   const unknownTypeCount = Number(sum.objectTypes?.UNKNOWN);
   const fetchedAt = sum.fetchedAt || st.fetchedAt || null;
 
-  updateStatusBadge(st.source ? st : sum);
+  const resolvedStatus = resolveObservatoryStatus({
+    summary: summaryData,
+    status: statusData,
+    socrates: socratesData,
+    summaryOk,
+    statusOk,
+    socratesOk
+  });
+  updateStatusBadge(resolvedStatus);
 
   // Live provenance strip
-  el('doSource').textContent = fmtSourceName(sum.source || st.source);
+  const activeSource = resolvedStatus.source || (summaryData?.source !== 'pending-keeptrack' ? summaryData?.source : null) || null;
+  el('doSource').textContent = fmtSourceName(activeSource);
   el('doRaw').textContent = fmtNum(rawReturned);
   el('doUsable').textContent = fmtNum(totalUsable);
   el('doFetched').textContent = fetchedAt ? fetchedAt.replace('T', ' ').slice(0, 19) + 'Z' : 'Unavailable';
 
   // KNOWN pillar
   appendDlRows(el('knownDl'), [
-    { label: 'Provider source', value: fmtSourceName(sum.source || st.source) },
+    { label: 'Provider source', value: fmtSourceName(activeSource) },
     { label: 'Raw upstream records', value: fmtNum(rawReturned) },
     { label: 'Usable mean-element sets', value: fmtNum(totalUsable) },
     { label: 'Excluded (missing ID)', value: fmtNum(missingIdCount), tone: missingIdCount > 0 ? 'obs-warn-text' : '' },
     { label: 'TLE / OMM format counts', value: `${fmtNum(acc.tleRecords)} TLE · ${fmtNum(acc.ommRecords)} OMM` },
-    { label: 'Provider-reported debris', value: fmtNum(reportedDebris) },
-    { label: 'SOCRATES alerts mirrored', value: socratesQuality ? fmtNum(socratesQuality.totalEvents) : 'Unavailable' },
+    { label: 'Provider-reported debris (/metrics)', value: fmtNum(reportedDebris) },
+    { label: 'SOCRATES records mirrored', value: socratesQuality ? `${fmtNum(socratesQuality.totalEvents)} (${socratesQuality.upcomingTocaCount} upcoming, ${socratesQuality.pastTocaCount} historical)` : 'Unavailable' },
     { label: 'Source updated (UTC)', value: (sum.sourceUpdatedAt || st.sourceUpdatedAt || 'Unavailable').replace('T', ' ').slice(0, 19) }
   ]);
 
@@ -178,7 +155,7 @@ function render() {
   appendDlRows(el('estimatedDl'), [
     { label: 'Median element age', value: fmtAge(medianAge) },
     { label: 'Mean element age', value: fmtAge(meanAge), tone: (Number.isFinite(meanAge) && Number.isFinite(medianAge) && meanAge > medianAge * 10) ? 'obs-warn-text' : '' },
-    { label: 'Stale elements (>14d)', value: Number.isFinite(staleCount) ? `${staleCount.toLocaleString()} (${fmtPct(staleCount, totalUsable)})` : 'Unavailable', tone: staleCount > 0 ? 'obs-warn-text' : '' },
+    { label: 'Stale elements (>14d)', value: Number.isFinite(staleCount) ? `${staleCount.toLocaleString()} (${fmtPctOf(staleCount, totalUsable, 'usable')})` : 'Unavailable', tone: staleCount > 0 ? 'obs-warn-text' : '' },
     { label: 'Legacy elements flagged', value: fmtNum(legacyCount) },
     { label: 'Classified DEBRIS count', value: fmtNum(classifiedDebris) },
     { label: 'Propagation frame', value: 'TEME / GMST / UTC (SGP4/SDP4)' },
@@ -191,20 +168,21 @@ function render() {
     { label: 'Covariance / CDM Pc', value: 'Unavailable' },
     { label: 'Real-time maneuver plans', value: 'Unavailable' },
     { label: 'Atmospheric density error', value: 'Not quantified' },
-    { label: 'Objects w/ UNKNOWN type', value: Number.isFinite(unknownTypeCount) ? `${unknownTypeCount.toLocaleString()} (${fmtPct(unknownTypeCount, totalUsable)})` : 'Unavailable', tone: 'obs-warn-text' },
-    { label: 'Objects w/ Unknown status', value: Number.isFinite(unknownStatusCount) ? `${unknownStatusCount.toLocaleString()} (${fmtPct(unknownStatusCount, totalUsable)})` : 'Unavailable', tone: 'obs-warn-text' },
+    { label: 'Objects w/ UNKNOWN type', value: Number.isFinite(unknownTypeCount) ? `${unknownTypeCount.toLocaleString()} (${fmtPctOf(unknownTypeCount, totalUsable, 'usable')})` : 'Unavailable', tone: 'obs-warn-text' },
+    { label: 'Objects w/ Unknown status', value: Number.isFinite(unknownStatusCount) ? `${unknownStatusCount.toLocaleString()} (${fmtPctOf(unknownStatusCount, totalUsable, 'usable')})` : 'Unavailable', tone: 'obs-warn-text' },
     { label: 'Multi-year history series', value: 'Unavailable from active feed' }
   ]);
 
-  // Ingestion Accounting Funnel
+  // Ingestion Accounting Funnel — explicit denominator for each row (raw vs usable)
   const funnel = el('accountingFunnel');
   funnel.replaceChildren();
-  const baseMax = Math.max(1, Number.isFinite(rawReturned) ? rawReturned : (Number.isFinite(totalUsable) ? totalUsable : 1));
+  const hasRaw = Number.isFinite(rawReturned) && rawReturned > 0;
+  const hasUsable = Number.isFinite(totalUsable) && totalUsable > 0;
   const steps = [
-    { label: 'Raw upstream returned', val: rawReturned, color: '#38d9f5' },
-    { label: 'Excluded (missing ID / invalid)', val: missingOrInvalid, color: '#f59e0b' },
-    { label: 'Usable mean elements', val: totalUsable, color: '#34d399' },
-    { label: 'Stale elements (>14 days old)', val: staleCount, color: '#fb7185' }
+    { label: 'Raw upstream returned', val: rawReturned, denom: rawReturned, denomLabel: 'raw', color: '#38d9f5', hasDenom: hasRaw },
+    { label: 'Excluded (missing ID / invalid)', val: missingOrInvalid, denom: rawReturned, denomLabel: 'raw', color: '#f59e0b', hasDenom: hasRaw },
+    { label: 'Usable mean elements', val: totalUsable, denom: rawReturned, denomLabel: 'raw', color: '#34d399', hasDenom: hasRaw },
+    { label: 'Stale elements (>14 days old)', val: staleCount, denom: totalUsable, denomLabel: 'usable', color: '#fb7185', hasDenom: hasUsable }
   ];
   for (const s of steps) {
     const row = document.createElement('div');
@@ -214,22 +192,26 @@ function render() {
     const lbl = document.createElement('span');
     lbl.textContent = s.label;
     const num = document.createElement('strong');
-    num.textContent = Number.isFinite(s.val) ? `${s.val.toLocaleString()} (${fmtPct(s.val, baseMax)})` : 'Unavailable';
+    num.textContent = Number.isFinite(s.val)
+      ? `${s.val.toLocaleString()} (${s.hasDenom ? fmtPctOf(s.val, s.denom, s.denomLabel) : 'Unavailable'})`
+      : 'Unavailable';
     meta.append(lbl, num);
 
     const track = document.createElement('div');
     track.className = 'obs-bar-track';
     const fill = document.createElement('i');
     fill.style.background = s.color;
-    fill.style.width = Number.isFinite(s.val) ? `${Math.max(1, Math.min(100, (s.val / baseMax) * 100)).toFixed(1)}%` : '0%';
+    fill.style.width = Number.isFinite(s.val) && s.hasDenom
+      ? `${Math.max(1, Math.min(100, (s.val / s.denom) * 100)).toFixed(1)}%`
+      : '0%';
     track.append(fill);
 
     row.append(meta, track);
     funnel.append(row);
   }
   el('accountingNote').textContent = Number.isFinite(missingIdCount) && missingIdCount > 0
-    ? `${missingIdCount.toLocaleString()} upstream records had orbital elements present but lacked a catalogue identifier and were excluded from 3D propagation.`
-    : 'Counts match the latest server ingestion accounting payload.';
+    ? `Ingestion shares use raw records (${fmtNum(rawReturned)}) as denominator; stale-element share uses usable records (${fmtNum(totalUsable)}). ${missingIdCount.toLocaleString()} upstream records had orbital elements present but lacked a catalogue identifier and were excluded from 3D propagation.`
+    : `Ingestion shares use raw records (${fmtNum(rawReturned)}) as denominator; stale-element share uses usable records (${fmtNum(totalUsable)}).`;
 
   // Excluded record samples
   const exBody = el('excludedSamplesBody');
@@ -274,7 +256,7 @@ function render() {
       const lbl = document.createElement('span');
       lbl.textContent = name.toUpperCase();
       const val = document.createElement('strong');
-      val.textContent = `${fmtNum(cnt)} (${fmtPct(cnt, totalUsable)})`;
+      val.textContent = `${fmtNum(cnt)} (${fmtPctOf(cnt, totalUsable, 'usable')})`;
       meta.append(lbl, val);
 
       const track = document.createElement('div');
@@ -288,16 +270,18 @@ function render() {
     }
   }
 
-  // Discrepancy callout: provider-reported vs classified debris
+  // Discrepancy callout: strictly grounded in actual server endpoints and scopes
   const discBox = el('debrisDiscrepancyBox');
   if (Number.isFinite(reportedDebris) && Number.isFinite(classifiedDebris) && reportedDebris !== classifiedDebris) {
     discBox.hidden = false;
-    discBox.textContent = `Classification difference: upstream metadata reports ${reportedDebris.toLocaleString()} debris objects, whereas local type classification identifies ${classifiedDebris.toLocaleString()} DEBRIS entries (${Math.abs(reportedDebris - classifiedDebris).toLocaleString()} difference across unclassified/legacy naming conventions).`;
+    const diff = Math.abs(reportedDebris - classifiedDebris);
+    const unclassifiedTotal = (Number.isFinite(unknownTypeCount) ? unknownTypeCount : 0) + (Number.isFinite(Number(sum.objectTypes?.UNCLASSIFIED)) ? Number(sum.objectTypes.UNCLASSIFIED) : 0);
+    discBox.textContent = `Count scope difference (${diff.toLocaleString()}): separate upstream endpoint /v4/metrics/debris/count reports ${reportedDebris.toLocaleString()} debris objects, whereas local type classification of the ${fmtNum(totalUsable)} usable /v4/sats/brief records yields ${classifiedDebris.toLocaleString()} DEBRIS entries. Because ${fmtNum(missingIdCount)} raw records were excluded for missing catalogue identifiers and ${unclassifiedTotal.toLocaleString()} usable records are typed UNKNOWN/UNCLASSIFIED, the exact cause of the ${diff.toLocaleString()} difference cannot be confirmed from this snapshot alone.`;
   } else {
     discBox.hidden = true;
   }
 
-  // Skewness callout: mean vs median TLE age
+  // Skewness callout: mean vs median TLE age (preserved)
   const skewBox = el('skewnessBox');
   if (Number.isFinite(meanAge) && Number.isFinite(medianAge) && meanAge > medianAge * 10) {
     skewBox.hidden = false;
@@ -306,17 +290,22 @@ function render() {
     skewBox.hidden = true;
   }
 
-  // Classification tables
+  // Classification tables with explicit denominator headers
+  const usableLabel = Number.isFinite(totalUsable) ? `Share of Usable (${totalUsable.toLocaleString()})` : 'Share of Usable';
+  const otTh = el('objectTypesShareTh');
+  const stTh = el('statusesShareTh');
+  if (otTh) otTh.textContent = usableLabel;
+  if (stTh) stTh.textContent = usableLabel;
   renderDistributionTable(el('objectTypesBody'), sum.objectTypes, totalUsable, new Set(['UNKNOWN', 'UNCLASSIFIED']));
   renderDistributionTable(el('statusesBody'), sum.statuses, totalUsable, new Set(['UNKNOWN']));
 
-  // SOCRATES Data Quality panel
+  // SOCRATES Temporal & Data Quality panel (separates historical from upcoming events)
   const qGrid = el('socratesQualityGrid');
   qGrid.replaceChildren();
-  const q = socratesQuality || { totalEvents: 0, pastTocaCount: 0, uncalibratedProbCount: 0, staleTleRefCount: 0 };
+  const q = socratesQuality || { totalEvents: 0, pastTocaCount: 0, upcomingTocaCount: 0, missingTocaCount: 0, uncalibratedProbCount: 0, staleTleRefCount: 0 };
   const qCards = [
-    { label: 'Mirrored Screening Events', value: fmtNum(q.totalEvents), note: 'Proximity alerts — not confirmed collisions' },
-    { label: 'Past TOCA Timestamps', value: fmtNum(q.pastTocaCount), note: 'Time of closest approach earlier than current UTC', warn: q.pastTocaCount > 0 },
+    { label: 'Upcoming (Forward-Looking)', value: fmtNum(q.upcomingTocaCount), note: 'TOCA ≥ current UTC · proximity alerts, not collisions' },
+    { label: 'Historical (Past TOCA)', value: fmtNum(q.pastTocaCount), note: 'TOCA earlier than current UTC — not active alerts', warn: q.pastTocaCount > 0 },
     { label: 'Uncalibrated Prob. Flags', value: fmtNum(q.uncalibratedProbCount), note: 'MAX_PROB ≥ 1 or DILUTION_THRESHOLD = 0', warn: q.uncalibratedProbCount > 0 },
     { label: 'Events w/ Stale TLE (>14d)', value: fmtNum(q.staleTleRefCount), note: 'Either object element age exceeds 14 days', warn: q.staleTleRefCount > 0 }
   ];
@@ -335,15 +324,25 @@ function render() {
     cell.append(lbl, val, note);
     qGrid.append(cell);
   }
-  el('socratesQualityNote').textContent = q.fetchedAt
-    ? `SOCRATES mirror retrieved ${q.fetchedAt}. Proximity screening reports are not operational conjunction data messages (CDMs) and lack covariance ellipsoids.`
-    : 'SOCRATES feed status unavailable.';
+  if (q.totalEvents > 0 && q.upcomingTocaCount === 0 && q.pastTocaCount > 0) {
+    const range = q.earliestToca && q.latestToca ? ` (${q.earliestToca.slice(0, 16).replace('T', ' ')}Z – ${q.latestToca.slice(0, 16).replace('T', ' ')}Z)` : '';
+    el('socratesQualityNote').textContent = `Historical snapshot only: all ${q.totalEvents} mirrored SOCRATES records have past TOCA timestamps${range} and zero upcoming forward-looking alerts are present. Retrieved ${q.fetchedAt || 'Unknown'}. Not operational CDMs; no covariance ellipsoids.`;
+  } else if (q.totalEvents > 0) {
+    el('socratesQualityNote').textContent = `Mirrored ${q.totalEvents} SOCRATES records (${q.upcomingTocaCount} upcoming, ${q.pastTocaCount} historical${q.missingTocaCount ? `, ${q.missingTocaCount} missing TOCA` : ''}). Retrieved ${q.fetchedAt || 'Unknown'}. Proximity screening reports are not operational CDMs and lack covariance ellipsoids.`;
+  } else if (q.fetchedAt) {
+    el('socratesQualityNote').textContent = `SOCRATES mirror retrieved ${q.fetchedAt} with 0 events. Not operational CDMs.`;
+  } else {
+    el('socratesQualityNote').textContent = 'SOCRATES feed unavailable.';
+  }
 }
 
 async function loadAll() {
   const alertBanner = el('obsAlertBanner');
   alertBanner.hidden = true;
   const warnings = [];
+  summaryOk = false;
+  statusOk = false;
+  socratesOk = false;
 
   const [sumRes, stRes, socRes] = await Promise.allSettled([
     fetch('/api/catalogue/summary', { signal: AbortSignal.timeout(12000) }),
@@ -353,20 +352,27 @@ async function loadAll() {
 
   if (sumRes.status === 'fulfilled' && sumRes.value.ok) {
     summaryData = await sumRes.value.json();
+    summaryOk = true;
   } else {
+    summaryData = null;
     warnings.push('Catalogue summary endpoint unavailable.');
   }
 
   if (stRes.status === 'fulfilled' && stRes.value.ok) {
     statusData = await stRes.value.json();
+    statusOk = true;
   } else {
+    statusData = null;
     warnings.push('Catalogue status endpoint unavailable.');
   }
 
   if (socRes.status === 'fulfilled' && socRes.value.ok) {
     socratesData = await socRes.value.json();
+    socratesOk = socratesData?.source !== 'unavailable';
     socratesQuality = computeSocratesQuality(socratesData);
   } else {
+    socratesData = null;
+    socratesOk = false;
     warnings.push('SOCRATES screening mirror unavailable.');
     socratesQuality = computeSocratesQuality(null);
   }
@@ -391,13 +397,23 @@ el('obsExportBtn')?.addEventListener('click', () => {
   if (Number(sum.staleTleCount) > 0) warnings.push(`${Number(sum.staleTleCount).toLocaleString()} usable records have element ages exceeding 14 days.`);
   if (Number(acc.missingIdCount) > 0) warnings.push(`${Number(acc.missingIdCount).toLocaleString()} upstream records were excluded for missing catalogue identifiers.`);
 
+  const resolved = resolveObservatoryStatus({
+    summary: summaryData,
+    status: statusData,
+    socrates: socratesData,
+    summaryOk,
+    statusOk,
+    socratesOk
+  });
+
   openReportPreview({
     title: 'ORBITAL Data Quality & Uncertainty Report',
     analysisType: 'Data Observatory Audit',
     environment: 'observed',
     referenceFrame: 'TEME / GMST / UTC',
     provenance: [
-      { label: 'Active Source', value: fmtSourceName(sum.source || statusData?.source) },
+      { label: 'Overall Snapshot Status', value: resolved.label },
+      { label: 'Active Source', value: fmtSourceName(resolved.source) },
       { label: 'Retrieved At (UTC)', value: sum.fetchedAt || statusData?.fetchedAt || 'Unavailable' },
       { label: 'Source Updated At (UTC)', value: sum.sourceUpdatedAt || statusData?.sourceUpdatedAt || 'Unavailable' },
       { label: 'Median / Mean Element Age', value: `${fmtAge(sum.medianTleAgeHours)} / ${fmtAge(sum.meanTleAgeHours)}` }
@@ -405,11 +421,11 @@ el('obsExportBtn')?.addEventListener('click', () => {
     warnings,
     results: [
       { label: 'Raw Records Returned', value: fmtNum(acc.rawReturned), tag: 'Provider-Reported' },
-      { label: 'Excluded (Missing ID / Invalid)', value: fmtNum(acc.missingOrInvalidElements), tag: 'Locally Calculated' },
-      { label: 'Usable Mean-Element Sets', value: fmtNum(sum.totalObjects), tag: 'Provider-Reported' },
-      { label: 'Stale Elements (>14d)', value: fmtNum(sum.staleTleCount), tag: 'Locally Calculated' },
-      { label: 'Reported vs Classified Debris', value: `${fmtNum(sum.reportedDebrisCount)} vs ${fmtNum(sum.objectTypes?.DEBRIS)}`, tag: 'Provider-Reported' },
-      { label: 'SOCRATES Alerts (Past TOCA)', value: socratesQuality ? `${socratesQuality.totalEvents} (${socratesQuality.pastTocaCount} past)` : 'Unavailable', tag: 'Provider-Reported' },
+      { label: 'Excluded (Missing ID / Invalid)', value: `${fmtNum(acc.missingOrInvalidElements)} (${fmtPctOf(acc.missingOrInvalidElements, acc.rawReturned, 'raw')})`, tag: 'Locally Calculated' },
+      { label: 'Usable Mean-Element Sets', value: `${fmtNum(sum.totalObjects)} (${fmtPctOf(sum.totalObjects, acc.rawReturned, 'raw')})`, tag: 'Provider-Reported' },
+      { label: 'Stale Elements (>14d)', value: `${fmtNum(sum.staleTleCount)} (${fmtPctOf(sum.staleTleCount, sum.totalObjects, 'usable')})`, tag: 'Locally Calculated' },
+      { label: 'Reported (/metrics) vs Classified Debris', value: `${fmtNum(sum.reportedDebrisCount)} vs ${fmtNum(sum.objectTypes?.DEBRIS)}`, tag: 'Provider-Reported' },
+      { label: 'SOCRATES Records (Upcoming / Historical)', value: socratesQuality ? `${socratesQuality.totalEvents} (${socratesQuality.upcomingTocaCount} upcoming, ${socratesQuality.pastTocaCount} historical)` : 'Unavailable', tag: 'Provider-Reported' },
       { label: 'Untracked Small Debris / Covariance Pc', value: 'Unavailable', tag: 'Neutral' }
     ],
     assumptions: [
@@ -446,31 +462,41 @@ mountAiAnalyst(el('aiAnalyst'), {
       ]
     }
   ],
-  getContext: () => ({
-    source: summaryData?.source || statusData?.source || 'unavailable',
-    dataState: statusData?.cacheHit ? 'cached' : (summaryData ? 'live' : 'unavailable'),
-    referenceFrame: 'TEME / GMST / UTC',
-    fetchedAt: summaryData?.fetchedAt || statusData?.fetchedAt || null,
-    totalObjects: summaryData?.totalObjects ?? null,
-    dataObservatory: {
-      rawReturned: summaryData?.accounting?.rawReturned ?? statusData?.accounting?.rawReturned ?? null,
-      missingIdCount: summaryData?.accounting?.missingIdCount ?? statusData?.accounting?.missingIdCount ?? null,
-      usableElements: summaryData?.totalObjects ?? null,
-      medianTleAgeHours: summaryData?.medianTleAgeHours ?? null,
-      meanTleAgeHours: summaryData?.meanTleAgeHours ?? null,
-      staleTleCount: summaryData?.staleTleCount ?? null,
-      reportedDebrisCount: summaryData?.reportedDebrisCount ?? null,
-      classifiedDebrisCount: summaryData?.objectTypes?.DEBRIS ?? null
-    },
-    knownSummary: summaryData?.sources || null,
-    unknownGaps: [
-      'Untracked sub-catalogue debris count',
-      'Covariance matrices and operational CDM collision probabilities',
-      'Real-time maneuver plans',
-      'Multi-year historical trend time series'
-    ],
-    socratesQuality
-  }),
+  getContext: () => {
+    const resolved = resolveObservatoryStatus({
+      summary: summaryData,
+      status: statusData,
+      socrates: socratesData,
+      summaryOk,
+      statusOk,
+      socratesOk
+    });
+    return {
+      source: resolved.source || 'unavailable',
+      dataState: resolved.state,
+      referenceFrame: 'TEME / GMST / UTC',
+      fetchedAt: summaryData?.fetchedAt || statusData?.fetchedAt || null,
+      totalObjects: resolved.totalObjects,
+      dataObservatory: {
+        rawReturned: summaryData?.accounting?.rawReturned ?? statusData?.accounting?.rawReturned ?? null,
+        missingIdCount: summaryData?.accounting?.missingIdCount ?? statusData?.accounting?.missingIdCount ?? null,
+        usableElements: summaryData?.totalObjects ?? null,
+        medianTleAgeHours: summaryData?.medianTleAgeHours ?? null,
+        meanTleAgeHours: summaryData?.meanTleAgeHours ?? null,
+        staleTleCount: summaryData?.staleTleCount ?? null,
+        reportedDebrisCount: summaryData?.reportedDebrisCount ?? null,
+        classifiedDebrisCount: summaryData?.objectTypes?.DEBRIS ?? null
+      },
+      knownSummary: summaryData?.sources || null,
+      unknownGaps: [
+        'Untracked sub-catalogue debris count',
+        'Covariance matrices and operational CDM collision probabilities',
+        'Real-time maneuver plans',
+        'Multi-year historical trend time series'
+      ],
+      socratesQuality
+    };
+  },
   onAnalysisComplete: (analysis) => { lastAiAnalysis = analysis; }
 });
 

@@ -162,3 +162,122 @@ test('All module HTML pages resolve every direct and indirect bare ES module spe
   }
 });
 
+test('Data Observatory status resolver handles live, cached, cold-start race, partial, and unavailable states', async () => {
+  const { resolveObservatoryStatus, fmtPctOf, computeSocratesQuality } = await import(
+    '../orbital-debris-site/assets/js/observatory-status.js'
+  );
+
+  const baseSummary = {
+    source: 'keeptrack',
+    totalObjects: 35820,
+    cacheHit: false,
+    objectTypes: { DEBRIS: 12314, PAYLOAD: 19957 },
+    statuses: { Operational: 16587 },
+    sources: { celestrak: 33303 },
+    warning: null
+  };
+  const validStatus = { source: 'keeptrack', totalObjects: 35820, cacheHit: false, warning: null };
+  const validSocrates = { source: 'keeptrack-socrates', warning: null, events: [] };
+
+  // 1. Live snapshot (including cold-start where /status returned pending-keeptrack)
+  const live = resolveObservatoryStatus({
+    summary: baseSummary,
+    status: { source: 'pending-keeptrack', totalObjects: null },
+    socrates: validSocrates,
+    summaryOk: true,
+    statusOk: true,
+    socratesOk: true
+  });
+  assert.equal(live.state, 'live');
+  assert.equal(live.label, 'LIVE SNAPSHOT AVAILABLE');
+  assert.equal(live.source, 'keeptrack');
+  assert.equal(live.totalObjects, 35820);
+
+  // 2. Cached snapshot (summary cacheHit: true even if status cacheHit was false)
+  const cached = resolveObservatoryStatus({
+    summary: { ...baseSummary, cacheHit: true },
+    status: validStatus,
+    socrates: validSocrates,
+    summaryOk: true,
+    statusOk: true,
+    socratesOk: true
+  });
+  assert.equal(cached.state, 'cached');
+  assert.equal(cached.label, 'CACHED SNAPSHOT AVAILABLE');
+  assert.equal(cached.cacheHit, true);
+
+  // 3. Partial data: SOCRATES unavailable
+  const partialSocrates = resolveObservatoryStatus({
+    summary: baseSummary,
+    status: validStatus,
+    socrates: { source: 'unavailable', events: [] },
+    summaryOk: true,
+    statusOk: true,
+    socratesOk: false
+  });
+  assert.equal(partialSocrates.state, 'partial');
+  assert.equal(partialSocrates.label, 'PARTIAL DATA');
+  assert.ok(partialSocrates.reasons.some((r) => /SOCRATES/i.test(r)));
+
+  // 4. Partial data: fallback catalogue source
+  const partialFallback = resolveObservatoryStatus({
+    summary: { ...baseSummary, source: 'celestrak-fallback', warning: 'Using fallback' },
+    status: validStatus,
+    socrates: validSocrates,
+    summaryOk: true,
+    statusOk: true,
+    socratesOk: true
+  });
+  assert.equal(partialFallback.state, 'partial');
+  assert.equal(partialFallback.label, 'PARTIAL DATA');
+
+  // 5. Unavailable: neither core catalogue endpoint provided a usable snapshot
+  const unavailable = resolveObservatoryStatus({
+    summary: null,
+    status: { source: 'pending-keeptrack', totalObjects: null },
+    socrates: validSocrates,
+    summaryOk: false,
+    statusOk: true,
+    socratesOk: true
+  });
+  assert.equal(unavailable.state, 'unavailable');
+  assert.equal(unavailable.label, 'DATA SOURCE UNAVAILABLE');
+  assert.equal(unavailable.pillClass, 'warn');
+
+  // Explicit denominator percentages
+  assert.equal(fmtPctOf(15087, 50907, 'raw'), '29.6% of raw');
+  assert.equal(fmtPctOf(2905, 35820, 'usable'), '8.1% of usable');
+  assert.equal(fmtPctOf(10, 0, 'usable'), 'Unavailable');
+
+  // SOCRATES temporal separation (historical vs upcoming)
+  const nowMs = Date.parse('2026-12-24T17:00:00Z');
+  const qHist = computeSocratesQuality({
+    source: 'keeptrack-socrates',
+    fetchedAt: '2026-12-24T16:56:00Z',
+    events: [
+      { TOCA: '2026-12-24T01:00:00Z', MAX_PROB: 1, DILUTION_THRESHOLD: 0, SAT1_AGE_OF_TLE: 20, SAT2_AGE_OF_TLE: 2 },
+      { TOCA: '2026-12-24T07:00:00Z', MAX_PROB: 0.001, DILUTION_THRESHOLD: 1, SAT1_AGE_OF_TLE: 1, SAT2_AGE_OF_TLE: 2 }
+    ]
+  }, nowMs);
+  assert.equal(qHist.totalEvents, 2);
+  assert.equal(qHist.pastTocaCount, 2);
+  assert.equal(qHist.upcomingTocaCount, 0);
+  assert.equal(qHist.uncalibratedProbCount, 1);
+  assert.equal(qHist.staleTleRefCount, 1);
+
+  const qMix = computeSocratesQuality({
+    source: 'keeptrack-socrates',
+    fetchedAt: '2026-12-24T16:56:00Z',
+    events: [
+      { TOCA: '2026-12-24T10:00:00Z' },
+      { TOCA: '2026-12-25T10:00:00Z' },
+      { TOCA: 'not-a-date' }
+    ]
+  }, nowMs);
+  assert.equal(qMix.pastTocaCount, 1);
+  assert.equal(qMix.upcomingTocaCount, 1);
+  assert.equal(qMix.missingTocaCount, 1);
+});
+
+
+
