@@ -33,20 +33,25 @@ let lastProgress = 0;
 let loadWatchdog = 0;
 let deferredAssetsLoaded = false;
 
-// Master video-synchronised foreground text timeline.
-// Measured asset duration: orbital-loop.mp4 & orbital-loop-mobile.mp4 = 7.250s (174 frames @ 24 fps).
-// 0.00s -> 2.60s: ALL foreground text hidden.
-// 2.60s -> 7.02s: 3 states spaced on exact equal 1.50s intervals (1.42s visible + 0.08s gap each).
-const VIDEO_FALLBACK_DURATION = 7.25;
-const VIDEO_WINDOWS = [
-  { stage: 1, start: 2.60, fadeIn: 0.28, fadeOut: 0.28, end: 4.02 }, // ORBITAL intro
-  { stage: 2, start: 4.10, fadeIn: 0.28, fadeOut: 0.28, end: 5.52 }, // The Problem
-  { stage: 3, start: 5.60, fadeIn: 0.28, fadeOut: 0.28, end: 7.02 }  // How ORBITAL Works
+// Uniform repeating foreground text cycle — no long blank intro or uneven wrap gap.
+// All 3 states have identical duration (4.20s visible: 0.45s fade-in, 3.30s hold, 0.45s fade-out)
+// and identical 0.15s gaps between EVERY transition (S1→S2, S2→S3, and S3→S1).
+// Runs on a pause-safe monotonic clock, completely isolated from scrolling and video wrap.
+const SLOT_DURATION = 4.35;
+const VISIBLE_DURATION = 4.20;
+const FADE_IN_SEC = 0.45;
+const FADE_OUT_SEC = 0.45;
+const TEXT_CYCLE_DURATION = SLOT_DURATION * 3; // 13.05s exact uniform cycle
+const TEXT_WINDOWS = [
+  { stage: 1, start: 0.00, end: VISIBLE_DURATION, fadeIn: FADE_IN_SEC, fadeOut: FADE_OUT_SEC },
+  { stage: 2, start: SLOT_DURATION, end: SLOT_DURATION + VISIBLE_DURATION, fadeIn: FADE_IN_SEC, fadeOut: FADE_OUT_SEC },
+  { stage: 3, start: SLOT_DURATION * 2, end: SLOT_DURATION * 2 + VISIBLE_DURATION, fadeIn: FADE_IN_SEC, fadeOut: FADE_OUT_SEC }
 ];
 
 let textSyncRaf = 0;
 let textSyncActive = false;
-let fallbackClockStartMs = 0;
+let clockAnchorMs = 0;
+let clockElapsedSec = 0;
 let lastRenderedStage = -1;
 
 // Precomputed 3D depth stars & foreground passing satellites for the scroll portal
@@ -112,39 +117,30 @@ function smoothstep01(x) {
   return c * c * (3 - 2 * c);
 }
 
-function getEffectiveVideoDuration() {
-  return video && Number.isFinite(video.duration) && video.duration > 3
-    ? video.duration
-    : VIDEO_FALLBACK_DURATION;
-}
-
-function getStageEnvelope(t, win, maxEnd) {
-  const end = Math.min(win.end, maxEnd);
-  if (t < win.start || t >= end) return { opacity: 0, offsetY: 10 };
+function getStageEnvelope(t, win) {
+  if (t < win.start || t >= win.end) return { opacity: 0, offsetY: 10 };
   if (t < win.start + win.fadeIn) {
     const p = smoothstep01((t - win.start) / win.fadeIn);
     return { opacity: p, offsetY: (1 - p) * 10 };
   }
-  if (t > end - win.fadeOut) {
-    const p = smoothstep01((end - t) / win.fadeOut);
+  if (t > win.end - win.fadeOut) {
+    const p = smoothstep01((win.end - t) / win.fadeOut);
     return { opacity: p, offsetY: -(1 - p) * 8 };
   }
   return { opacity: 1, offsetY: 0 };
 }
 
-function renderTextAtTime(rawTime, duration = getEffectiveVideoDuration()) {
-  const dur = duration > 0 ? duration : VIDEO_FALLBACK_DURATION;
-  const t = ((rawTime % dur) + dur) % dur;
-  const maxEnd = Math.max(0, dur - 0.10);
+function renderTextAtTime(rawTime) {
+  const t = ((rawTime % TEXT_CYCLE_DURATION) + TEXT_CYCLE_DURATION) % TEXT_CYCLE_DURATION;
   const reduced = shouldUseReducedMotion();
 
   let activeStage = 0;
-  for (let i = 0; i < VIDEO_WINDOWS.length; i += 1) {
-    const win = VIDEO_WINDOWS[i];
+  for (let i = 0; i < TEXT_WINDOWS.length; i += 1) {
+    const win = TEXT_WINDOWS[i];
     const el = stageEls[i];
     if (!el) continue;
 
-    const { opacity, offsetY } = getStageEnvelope(t, win, maxEnd);
+    const { opacity, offsetY } = getStageEnvelope(t, win);
     const visible = opacity > 0.002;
     if (visible && opacity > 0.2) activeStage = win.stage;
 
@@ -165,53 +161,44 @@ function renderTextAtTime(rawTime, duration = getEffectiveVideoDuration()) {
   }
 }
 
-function readMasterTime() {
-  const state = hero?.dataset.state;
-  const useFallbackClock = state === 'fallback' || state === 'reduced';
-  const dur = getEffectiveVideoDuration();
-
-  if (useFallbackClock) {
-    if (!fallbackClockStartMs) fallbackClockStartMs = performance.now();
-    return { t: ((performance.now() - fallbackClockStartMs) / 1000) % dur, dur };
-  }
-
-  // Video is the single source of truth — stays hidden at 0.0s while loading/autoplay-blocked
-  fallbackClockStartMs = 0;
-  const current = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
-  return { t: current % dur, dur };
+function readCycleTime() {
+  if (!clockAnchorMs) return clockElapsedSec % TEXT_CYCLE_DURATION;
+  return (clockElapsedSec + (performance.now() - clockAnchorMs) / 1000) % TEXT_CYCLE_DURATION;
 }
 
-function tickVideoTextSync() {
+function tickTextCycle() {
   textSyncRaf = 0;
   if (!textSyncActive || document.hidden) return;
-  const { t, dur } = readMasterTime();
-  renderTextAtTime(t, dur);
-  textSyncRaf = requestAnimationFrame(tickVideoTextSync);
+  renderTextAtTime(readCycleTime());
+  textSyncRaf = requestAnimationFrame(tickTextCycle);
 }
 
-function syncTextNow() {
-  const { t, dur } = readMasterTime();
-  renderTextAtTime(t, dur);
-}
-
-function startVideoTextSync(resetFallbackClock = false) {
-  if (resetFallbackClock) fallbackClockStartMs = 0;
+function startTextCycle(resetClock = false) {
+  if (resetClock) {
+    clockElapsedSec = 0;
+    lastRenderedStage = -1;
+  }
   textSyncActive = true;
-  syncTextNow();
-  if (!textSyncRaf && !document.hidden) {
-    textSyncRaf = requestAnimationFrame(tickVideoTextSync);
+  if (!document.hidden) {
+    clockAnchorMs = performance.now();
+    renderTextAtTime(readCycleTime());
+    if (!textSyncRaf) textSyncRaf = requestAnimationFrame(tickTextCycle);
   }
 }
 
-function pauseVideoTextSync() {
+function pauseTextCycle() {
+  if (clockAnchorMs) {
+    clockElapsedSec = (clockElapsedSec + (performance.now() - clockAnchorMs) / 1000) % TEXT_CYCLE_DURATION;
+    clockAnchorMs = 0;
+  }
   if (textSyncRaf) {
     cancelAnimationFrame(textSyncRaf);
     textSyncRaf = 0;
   }
 }
 
-function stopVideoTextSync() {
-  pauseVideoTextSync();
+function stopTextCycle() {
+  pauseTextCycle();
   textSyncActive = false;
 }
 
@@ -429,7 +416,7 @@ function updateScrollPortal() {
   if (inPortal) loadEarthFallbackNow();
 
   // Seamless background video-to-Earth layer scale/crossfade during portal dive.
-  // Scrolling NEVER pauses the video so the video-master text timeline stays strictly uninterrupted.
+  // Scrolling NEVER pauses the video so the background loop continues smoothly uninterrupted.
   const handover = Math.min(1, Math.max(0, progress / 0.22));
   if (video) {
     const vOpacity = Math.max(0, 1 - handover);
@@ -479,30 +466,21 @@ function requestScrollUpdate() {
   if (!scrollRaf) scrollRaf = requestAnimationFrame(updateScrollPortal);
 }
 
-// Event bindings (video lifecycle snaps text sync immediately on seek/start/loop/error)
-const onVideoLifecycleSync = () => syncTextNow();
+// Event bindings for the background video loop (independent of text cycle)
 if (video) {
   video.addEventListener('playing', () => {
     clearWatchdog();
     setHeroState('playing');
     scheduleDeferredAssets();
-    syncTextNow();
   });
-  video.addEventListener('loadedmetadata', onVideoLifecycleSync);
-  video.addEventListener('play', onVideoLifecycleSync);
-  video.addEventListener('pause', onVideoLifecycleSync);
-  video.addEventListener('seeking', onVideoLifecycleSync);
-  video.addEventListener('seeked', onVideoLifecycleSync);
-  video.addEventListener('timeupdate', onVideoLifecycleSync);
   video.addEventListener('error', () => {
     setHeroState('fallback');
-    startVideoTextSync(true);
   });
 }
 
 const onVisibilityChange = () => {
   if (document.hidden) {
-    pauseVideoTextSync();
+    pauseTextCycle();
     if (video && !shouldUseReducedMotion() && hero?.dataset.state !== 'fallback' && !video.paused) {
       video.pause();
     }
@@ -510,7 +488,7 @@ const onVisibilityChange = () => {
     if (video && !shouldUseReducedMotion() && hero?.dataset.state === 'playing') {
       video.play().catch(() => {});
     }
-    startVideoTextSync(false);
+    startTextCycle(false);
   }
 };
 document.addEventListener('visibilitychange', onVisibilityChange);
@@ -524,11 +502,9 @@ if (playIntroBtn) {
       .then(() => {
         setHeroState('playing');
         scheduleDeferredAssets();
-        startVideoTextSync(true);
       })
       .catch(() => {
         setHeroState('fallback');
-        startVideoTextSync(true);
       });
   });
 }
@@ -555,7 +531,7 @@ const onReducedMotionChange = (event) => {
   } else {
     void startLoopingVideo();
   }
-  startVideoTextSync(true);
+  renderTextAtTime(readCycleTime());
 };
 if (reducedMotionQuery.addEventListener) reducedMotionQuery.addEventListener('change', onReducedMotionChange);
 else if (reducedMotionQuery.addListener) reducedMotionQuery.addListener(onReducedMotionChange);
@@ -569,14 +545,14 @@ window.addEventListener('resize', () => {
 initOrbitalTransitions({
   page: 'home',
   onRestore: () => {
-    // Coming back from /visualiser via Browser Back (bfcache): reset scroll & reattach video-master sync cleanly
+    // Coming back from /visualiser via Browser Back (bfcache): reset scroll & restart uniform text cycle cleanly
     portalHandoverDone = false;
     window.scrollTo(0, 0);
     updateScrollPortal();
     if (!shouldUseReducedMotion() && video && hero?.dataset.state !== 'fallback') {
       video.play().catch(() => {});
     }
-    startVideoTextSync(false);
+    startTextCycle(true);
   }
 });
 
@@ -596,23 +572,15 @@ if (shouldUseReducedMotion()) {
   setHeroState('initializing');
   void startLoopingVideo();
 }
-startVideoTextSync(true);
+startTextCycle(true);
 updateScrollPortal();
 
 window.addEventListener('pagehide', () => {
   clearWatchdog();
-  stopVideoTextSync();
+  stopTextCycle();
   if (scrollRaf) cancelAnimationFrame(scrollRaf);
   window.removeEventListener('scroll', requestScrollUpdate);
   document.removeEventListener('visibilitychange', onVisibilityChange);
-  if (video) {
-    video.removeEventListener('loadedmetadata', onVideoLifecycleSync);
-    video.removeEventListener('play', onVideoLifecycleSync);
-    video.removeEventListener('pause', onVideoLifecycleSync);
-    video.removeEventListener('seeking', onVideoLifecycleSync);
-    video.removeEventListener('seeked', onVideoLifecycleSync);
-    video.removeEventListener('timeupdate', onVideoLifecycleSync);
-  }
   if (reducedMotionQuery.removeEventListener) reducedMotionQuery.removeEventListener('change', onReducedMotionChange);
   else if (reducedMotionQuery.removeListener) reducedMotionQuery.removeListener(onReducedMotionChange);
 });

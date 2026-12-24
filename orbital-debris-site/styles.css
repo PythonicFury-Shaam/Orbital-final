@@ -97,10 +97,10 @@ body.cinematic-home{background:#02060e}
 .hero-play-btn:hover{border-color:var(--cyan);background:rgba(8,28,44,.95);transform:translate(-50%,-50%) scale(1.03)}
 .hero-play-icon{color:var(--cyan);font-size:12px}
 
-/* Three-stage text container strictly synchronised to the 7.25s video timeline — never driven by scroll */
+/* Three-stage text container running on a uniform 13.05s repeating cycle — never driven by scroll */
 .story-stages{position:absolute;z-index:4;left:5.5%;right:5.5%;bottom:clamp(112px,15.5vh,164px);max-width:600px;min-height:190px;display:flex;align-items:flex-end;pointer-events:none}
 
-/* Opacity & transform are driven directly per frame from video.currentTime (zero CSS transition drift) */
+/* Opacity & transform are driven directly per frame from a monotonic clock (zero CSS transition drift) */
 .intro-stage{position:absolute;left:0;bottom:0;width:100%;opacity:0;visibility:hidden;transform:translate3d(0,10px,0);will-change:opacity,transform}
 
 .hero-title{margin:0;font-size:clamp(50px,7.6vw,106px);line-height:.9;letter-spacing:-.058em;font-weight:500;color:#f5f9fc;text-shadow:0 4px 28px rgba(2,6,14,.68);text-wrap:balance}
@@ -117,7 +117,7 @@ body.cinematic-home{background:#02060e}
 .stage-capabilities li{position:relative;padding-left:18px;font:400 12px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:#eaf4fb;text-shadow:0 2px 14px rgba(2,6,14,.86)}
 .stage-capabilities li::before{content:'';position:absolute;left:0;top:.62em;width:9px;height:1px;background:var(--cyan)}
 
-/* Subtle passive 3-state progress hairlines in bottom-left (mirrors exact video-synchronised state) */
+/* Subtle passive 3-state progress hairlines in bottom-left (mirrors active text stage) */
 .stage-ticks{position:absolute;z-index:5;left:5.5%;bottom:clamp(28px,4.5vh,44px);display:flex;align-items:center;gap:8px;pointer-events:none;transition:opacity .28s ease}
 .stage-ticks span{display:block;width:18px;height:2px;background:rgba(214,230,245,.26);transition:background .22s ease,width .22s ease}
 .stage-ticks span.is-active{width:34px;background:var(--cyan)}
