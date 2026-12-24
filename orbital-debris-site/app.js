@@ -513,67 +513,13 @@ if (playIntroBtn) {
   });
 }
 
-// Primary CTA launches the cinematic transition directly into the 3D Visualiser
-const enterOrbitalBtn = $('enterOrbitalBtn');
-if (enterOrbitalBtn) {
-  enterOrbitalBtn.addEventListener('click', (event) => {
-    event.preventDefault();
-    navigateWithTransition('/visualiser', 'visualiser');
-  });
-}
-
-// Secondary overview button smoothly scrolls to the scientific platform overview
-const overviewLink = $('overviewLink');
-if (overviewLink) {
-  overviewLink.addEventListener('click', (event) => {
-    const target = $('platformOverview');
-    if (!target) return;
-    event.preventDefault();
-    target.scrollIntoView({ behavior: shouldUseReducedMotion() ? 'auto' : 'smooth' });
-  });
-}
-
-// Legacy scroll cue safeguard
+// Accessible fallback if a keyboard/pointer user activates the scroll cue directly
 if (heroScrollCue) {
   heroScrollCue.addEventListener('click', (event) => {
     event.preventDefault();
     navigateWithTransition('/visualiser', 'visualiser');
   });
 }
-
-// Hydrate live catalogue snapshot strip from /api/catalogue/status (never hardcoded)
-async function hydrateCatalogueSnapshot() {
-  const totalEl = $('snapTotal');
-  const ageEl = $('snapMedianAge');
-  const staleEl = $('snapStale');
-  const srcEl = $('snapSource');
-  const noteEl = $('snapNote');
-  if (!totalEl || !ageEl || !staleEl || !srcEl) return;
-  try {
-    const res = await fetch('/api/catalogue/status', { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const total = Number(data.totalObjects ?? data.summary?.totalObjects);
-    const medHours = Number(data.medianTleAgeHours ?? data.summary?.medianTleAgeHours);
-    const stale = Number(data.staleTleCount ?? data.summary?.staleTleCount);
-    totalEl.textContent = Number.isFinite(total) ? total.toLocaleString() : 'Unavailable';
-    ageEl.textContent = Number.isFinite(medHours)
-      ? (medHours < 48 ? `${medHours.toFixed(1)} h` : `${(medHours / 24).toFixed(1)} d`)
-      : 'Unavailable';
-    staleEl.textContent = Number.isFinite(stale) ? stale.toLocaleString() : 'Unavailable';
-    const src = data.source || 'unavailable';
-    srcEl.textContent = src === 'keeptrack' ? 'KeepTrack V4' : (src === 'celestrak-fallback' ? 'CelesTrak Fallback' : src);
-    if (noteEl && data.fetchedAt) {
-      noteEl.textContent = `Server snapshot retrieved ${data.fetchedAt}. Mean SGP4/SDP4 orbital elements (TEME / GMST / UTC) — not live telemetry or covariance.`;
-    }
-  } catch {
-    totalEl.textContent = 'Unavailable';
-    ageEl.textContent = '—';
-    staleEl.textContent = '—';
-    srcEl.textContent = 'Offline / Pending';
-  }
-}
-void hydrateCatalogueSnapshot();
 
 const onReducedMotionChange = (event) => {
   if (event.matches) {

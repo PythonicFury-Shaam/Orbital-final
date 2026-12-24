@@ -1520,9 +1520,43 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
 el('refreshBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
 el('loadingRetryBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
 
+// Hydrate relocated live catalogue snapshot strip from /api/catalogue/status
+async function hydrateCatalogueSnapshot() {
+  const totalEl = el('snapTotal');
+  const ageEl = el('snapMedianAge');
+  const staleEl = el('snapStale');
+  const srcEl = el('snapSource');
+  const noteEl = el('snapNote');
+  if (!totalEl || !ageEl || !staleEl || !srcEl) return;
+  try {
+    const res = await fetch('/api/catalogue/status', { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const total = Number(data.totalObjects ?? data.summary?.totalObjects);
+    const medHours = Number(data.medianTleAgeHours ?? data.summary?.medianTleAgeHours);
+    const stale = Number(data.staleTleCount ?? data.summary?.staleTleCount);
+    totalEl.textContent = Number.isFinite(total) ? total.toLocaleString() : 'Unavailable';
+    ageEl.textContent = Number.isFinite(medHours)
+      ? (medHours < 48 ? `${medHours.toFixed(1)} h` : `${(medHours / 24).toFixed(1)} d`)
+      : 'Unavailable';
+    staleEl.textContent = Number.isFinite(stale) ? stale.toLocaleString() : 'Unavailable';
+    const src = data.source || 'unavailable';
+    srcEl.textContent = src === 'keeptrack' ? 'KeepTrack V4' : (src === 'celestrak-fallback' ? 'CelesTrak Fallback' : src);
+    if (noteEl && data.fetchedAt) {
+      noteEl.textContent = `Server snapshot retrieved ${data.fetchedAt}. Mean SGP4/SDP4 orbital elements (TEME / GMST / UTC) — not live telemetry or covariance.`;
+    }
+  } catch {
+    totalEl.textContent = 'Unavailable';
+    ageEl.textContent = '—';
+    staleEl.textContent = '—';
+    srcEl.textContent = 'Offline / Pending';
+  }
+}
+
 // Boot Catalogue & start render loop immediately so Earth and progressive chunks display smoothly
 syncTzButtonUI();
 updateClockModeBadge();
 el('utcClock').textContent = formatClock(simDate);
 requestAnimationFrame(tick);
+void hydrateCatalogueSnapshot();
 loadCatalogueAndMount({ refresh: false });

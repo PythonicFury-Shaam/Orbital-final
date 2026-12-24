@@ -349,6 +349,100 @@
 
     <section class="cr-below-wrap">
       <div class="ai-analyst-wrap" id="aiAnalyst"></div>
+
+      <!-- Relocated Platform Overview & Live Catalogue Status (moved off the scroll-to-enter homepage) -->
+      <section class="ov-section" id="platformOverview" aria-label="ORBITAL platform overview and catalogue status">
+        <div class="ov-snap-strip" id="catalogueSnapshot" aria-label="Live server catalogue snapshot">
+          <div class="ov-snap-cell">
+            <span class="ov-snap-label">Tracked Objects</span>
+            <strong class="ov-snap-val" id="snapTotal">Loading…</strong>
+          </div>
+          <div class="ov-snap-cell">
+            <span class="ov-snap-label">Median Element Age</span>
+            <strong class="ov-snap-val" id="snapMedianAge">—</strong>
+          </div>
+          <div class="ov-snap-cell">
+            <span class="ov-snap-label">Stale Elements (&gt;14d)</span>
+            <strong class="ov-snap-val" id="snapStale">—</strong>
+          </div>
+          <div class="ov-snap-cell">
+            <span class="ov-snap-label">Active Data Source</span>
+            <strong class="ov-snap-val" id="snapSource">Checking…</strong>
+          </div>
+        </div>
+        <p class="ov-snap-note" id="snapNote">Live snapshot from <code>/api/catalogue/status</code>. Elements represent SGP4/SDP4 mean orbital sets in TEME / GMST / UTC — not live telemetry or covariance.</p>
+
+        <div class="ov-block">
+          <p class="ov-kicker">PLATFORM ARCHITECTURE</p>
+          <h2 class="ov-heading">Two distinct analytical environments.</h2>
+          <p class="ov-lead">ORBITAL strictly separates observed catalogue data from exploratory simulations so reported facts, local calculations, and hypothetical models are never mixed.</p>
+
+          <div class="ov-grid-2">
+            <article class="cr-card ov-card">
+              <div class="ov-card-top">
+                <span class="ov-tag observed">OBSERVED ORBITAL ENVIRONMENT</span>
+                <span class="ov-frame">TEME / GMST / UTC</span>
+              </div>
+              <h3>Tracked Catalogue &amp; Screening</h3>
+              <ul class="ov-list">
+                <li>KeepTrack API V4 &amp; CelesTrak GP fallback catalogues</li>
+                <li>Browser-side SGP4/SDP4 orbital propagation &amp; inspection</li>
+                <li>Population regime, altitude, inclination &amp; debris statistics</li>
+                <li>Provider-reported SOCRATES alerts compared with local geometric screening</li>
+              </ul>
+              <div class="ov-card-links">
+                <a href="/traffic-analysis">Traffic Analysis →</a>
+              </div>
+            </article>
+
+            <article class="cr-card ov-card">
+              <div class="ov-card-top">
+                <span class="ov-tag exploratory">EXPLORATORY MODELLING ENVIRONMENT</span>
+                <span class="ov-frame">Two-Body Keplerian</span>
+              </div>
+              <h3>Hypothetical Maneuvers &amp; Sandbox</h3>
+              <ul class="ov-list">
+                <li>User-defined classical orbital elements (a, e, i, Ω)</li>
+                <li>Impulsive RSW/RTN Δv maneuvers with exact delta comparison tables</li>
+                <li>Deterministic synthetic fragmentation cloud visualisations</li>
+                <li>Illustrative sustainability mitigation sensitivity indices</li>
+              </ul>
+              <div class="ov-card-links">
+                <a href="/trajectory-lab">Trajectory Lab →</a>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <div class="ov-block">
+          <p class="ov-kicker">INVESTIGATION WORKFLOW</p>
+          <h2 class="ov-heading">From global catalogue to exportable report.</h2>
+          <ol class="ov-workflow">
+            <li><span><strong>Explore population</strong> — Filter the full tracked catalogue in 3D by regime, type, altitude, or inclination.</span></li>
+            <li><span><strong>Inspect an object</strong> — Examine mean orbital elements, epoch age, representative geometry, and coordinate frame.</span></li>
+            <li><a href="/traffic-analysis"><strong>Examine congestion</strong> — Review LEO shell crowding, constellation share, and tracked debris distributions.</a></li>
+            <li><a href="/traffic-analysis"><strong>Compare screenings</strong> — Cross-check provider-reported SOCRATES events against local SGP4 closest-approach math.</a></li>
+            <li><a href="/trajectory-lab"><strong>Test maneuvers</strong> — Apply hypothetical RSW/RTN Δv impulses and inspect exact baseline-vs-modified element deltas.</a></li>
+            <li><a href="#aiAnalyst"><strong>Interpret with AI</strong> — Run the grounded analyst with an expandable evidence snapshot and provenance warnings.</a></li>
+            <li><span><strong>Export scientific report</strong> — Preview, print to PDF, or download a standalone HTML report with assumptions intact.</span></li>
+          </ol>
+        </div>
+
+        <div class="ov-block ov-grid-2">
+          <article class="cr-card ov-card">
+            <p class="ov-kicker">REAL-WORLD RELEVANCE</p>
+            <h3>Why transparent orbital literacy matters</h3>
+            <p>Rapidly expanding megaconstellations, legacy debris, and high-inclination shell crowding increase the frequency of conjunction investigations across Low Earth Orbit. Accessible, scientifically honest tools help students, researchers, and engineers understand both orbital dynamics and the limits of publicly available tracking data.</p>
+          </article>
+
+          <article class="cr-card ov-card ov-responsibility">
+            <p class="ov-kicker">SCIENTIFIC RESPONSIBILITY</p>
+            <h3>Educational &amp; exploratory — not operational</h3>
+            <p>ORBITAL does not compute covariance-backed collision probabilities (Pc), certified flight-dynamics guidance, or maneuver commands. All two-body maneuvers, fragmentation clouds, and sustainability indices are idealised models omitting J2 harmonics, drag, solar radiation pressure, and third-body forces.</p>
+          </article>
+        </div>
+      </section>
+
       <footer class="cr-footer-attr">
         <span id="footerSourceInfo">Estimated propagated positions · SGP4/SDP4 mean elements (TEME / GMST / UTC) — not live physical telemetry</span>
         <span>Orbital catalogue via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0, non-commercial use) &amp; <a href="https://celestrak.org/" target="_blank" rel="noopener noreferrer">CelesTrak</a>.</span>
