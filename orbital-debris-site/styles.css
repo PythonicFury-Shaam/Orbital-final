@@ -123,6 +123,15 @@ body.cinematic-home{background:#02060e}
 .stage-ticks span.is-active{width:34px;background:var(--cyan)}
 .hero[data-phase="portal"] .stage-ticks{opacity:0;visibility:hidden}
 
+/* Compact subordinate mission-control layer explaining ORBITAL's two environments inside the pinned hero */
+.hero-env-layer{position:absolute;z-index:4;right:5.5%;bottom:clamp(28px,4.5vh,44px);max-width:296px;display:flex;flex-direction:column;gap:12px;pointer-events:none;transition:opacity .28s ease,visibility .28s ease}
+.hero[data-phase="portal"] .hero-env-layer{opacity:0;visibility:hidden}
+.hero-env-item{padding-left:11px;border-left:1px solid rgba(119,216,232,.52)}
+.hero-env-exploratory{border-left-color:rgba(233,164,94,.56)}
+.hero-env-label{display:block;font:500 9px/1.25 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#a8e6f2;text-shadow:0 1px 12px rgba(2,6,14,.92)}
+.hero-env-exploratory .hero-env-label{color:#f0c28f}
+.hero-env-desc{margin:4px 0 0;font:300 11.5px/1.42 var(--sans);color:rgba(220,234,246,.82);text-shadow:0 1px 12px rgba(2,6,14,.94)}
+
 /* Restrained portal phase hairline shown only while scrolling into the Visualiser */
 .portal-status{position:absolute;z-index:7;left:50%;bottom:clamp(30px,5.5vh,52px);transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:10px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .24s ease,visibility .24s}
 .hero[data-phase="portal"] .portal-status{opacity:1;visibility:visible}
@@ -140,7 +149,11 @@ body.cinematic-home{background:#02060e}
 /* Accessible focus outlines */
 .hero a:focus-visible,.hero button:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
 
-/* Tablet */
+/* Tablet: move two-environment layer into a slim top hairline strip so bottom-center scroll cue stays completely unobstructed */
+@media(max-width:1060px){
+  .hero-env-layer{top:clamp(20px,3.2vh,32px);bottom:auto;left:5.5%;right:5.5%;max-width:740px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+}
+
 @media(max-width:980px){
   .story-stages{max-width:520px;bottom:clamp(112px,14vh,148px)}
 }
@@ -150,7 +163,11 @@ body.cinematic-home{background:#02060e}
   .journey-stage{height:165vh;height:165svh;height:165dvh;min-height:540px}
   .hero.journey-viewport{height:100vh;height:100svh;height:100dvh;min-height:540px}
   .hero-video,.hero-earth-layer{object-position:50% 45%}
-  .hero-scrim{background:linear-gradient(180deg,rgba(2,6,14,.35) 0%,rgba(2,6,14,.08) 26%,rgba(2,6,14,.42) 56%,rgba(2,6,14,.92) 100%)}
+  .hero-scrim{background:linear-gradient(180deg,rgba(2,6,14,.58) 0%,rgba(2,6,14,.14) 24%,rgba(2,6,14,.42) 56%,rgba(2,6,14,.92) 100%)}
+  .hero-env-layer{top:max(16px,env(safe-area-inset-top));left:6%;right:6%;max-width:none;gap:12px}
+  .hero-env-item{padding-left:8px}
+  .hero-env-label{font-size:8px;letter-spacing:.1em}
+  .hero-env-desc{margin-top:3px;font-size:10px;line-height:1.32;color:rgba(220,234,246,.76)}
   .story-stages{left:6%;right:6%;bottom:136px;max-width:none;min-height:210px}
   .hero-title{font-size:clamp(46px,13.5vw,64px)}
   .hero-tagline{font-size:17px;margin-top:10px}
@@ -163,11 +180,17 @@ body.cinematic-home{background:#02060e}
   .portal-status{bottom:28px}
 }
 
+/* Very short viewports: prioritise the looping animation and text cycle */
+@media(max-height:580px){
+  .hero-env-desc{display:none}
+}
+
 /* Under reduced motion: remove spatial movement, keep simpler pure-opacity transitions & independent text cycling */
 @media(prefers-reduced-motion:reduce){
   .journey-stage{height:auto}
   .hero.journey-viewport{position:relative;height:100vh;height:100svh;height:100dvh;min-height:520px}
   .portal-canvas,.portal-status{display:none}
+  .hero-env-layer{transition:none}
   .intro-stage,.intro-stage.is-exiting,.stage-desc-delayed,.stage-capabilities li{transform:none!important;transition:opacity .45s ease,visibility .45s!important;animation:none!important}
   .intro-stage.is-active .stage-capabilities li{transition-delay:0s!important}
   .hero-scroll-arrow{animation:none}
