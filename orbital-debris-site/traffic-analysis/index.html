@@ -39,8 +39,10 @@
 
     <nav class="cr-nav" id="crNav" aria-label="Primary modules">
       <a href="/visualiser">Visualiser</a>
-      <a href="/traffic-analysis" class="active" aria-current="page">Traffic Analysis</a>
+      <a href="/traffic-analysis" class="active" aria-current="page">Traffic</a>
       <a href="/trajectory-lab">Trajectory Lab</a>
+      <a href="/data-observatory">Data</a>
+      <a href="/sustainability-observatory">Sustainability</a>
       <a href="#aiAnalyst">AI Analyst</a>
     </nav>
 
@@ -134,8 +136,8 @@
       <article class="cr-card ta-socrates-card">
         <div class="ta-card-head">
           <div>
-            <h2 class="cr-card-title">⚠ SOCRATES Conjunctions</h2>
-            <span class="cr-card-sub" id="socSourceTag">Provider-reported (KeepTrack V4)</span>
+            <h2 class="cr-card-title">⚠ SOCRATES Proximity Alerts</h2>
+            <span class="cr-card-sub" id="socSourceTag">Provider-reported (KeepTrack V4) · Proximity alert ≠ confirmed collision</span>
           </div>
         </div>
         <div class="ta-socrates-list" id="socratesList">
@@ -271,7 +273,7 @@
       <h3 id="socModalTitle">SOCRATES Reported Conjunctions</h3>
       <button type="button" class="cr-btn cr-btn-sm" id="closeSocModalBtn">Close</button>
     </div>
-    <p class="field-note">Provider-reported screening metrics from KeepTrack API V4 (<code>/v4/socrates/latest</code>). Distinct from local browser SGP4 calculations.</p>
+    <p class="field-note">Provider-reported screening alerts from KeepTrack API V4 (<code>/v4/socrates/latest</code>). Proximity alerts ≠ confirmed collisions or operational covariance-backed Pc. Distinct from local browser SGP4 calculations. Inspect feed quality flags in <a href="/data-observatory" style="color:#7cdbf0">Data Observatory →</a></p>
     <div class="socrates-table-wrap">
       <table class="socrates-table">
         <thead>

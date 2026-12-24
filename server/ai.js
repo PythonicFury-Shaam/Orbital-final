@@ -32,6 +32,7 @@ const ALLOWED_MODES = new Set([
   'conjunction',
   'lab',
   'sustainability',
+  'observatory',
   'general'
 ]);
 
@@ -41,17 +42,19 @@ const CATALOGUE_SCOPED_MODES = new Set([
   'traffic',
   'conjunction',
   'sustainability',
+  'observatory',
   'general'
 ]);
 
 const MODE_GUIDANCE = {
   visualiser: 'Focus on the selected/visible orbital population, element freshness, SGP4 estimation limits, and regime distribution.',
   object: 'Focus on the selected catalogued object, its orbital parameters, regime, element epoch age, representative model caveat, and metadata limitations.',
-  traffic: 'Focus on orbital shell density, constellation share, debris/rocket body counts, and distinguishing SOCRATES reported events from local geometric screening.',
+  traffic: 'Focus on orbital shell density, constellation share, debris/rocket body counts, and distinguishing SOCRATES reported proximity alerts from confirmed collisions or operational Pc.',
   conjunction: 'Focus on close-approach geometry, relative velocity, element epoch ages, and why geometric separation alone is not covariance-backed collision probability.',
   trajectory: 'Focus on the idealised two-body impulsive maneuver, periapsis/apoapsis/inclination effects, and omitted perturbations (J2, drag, SRP, third-body).',
   lab: 'Focus on the two-body educational sandbox scenario and explicitly disclose model assumptions.',
-  sustainability: 'Focus on qualitative mitigation levers and clarify that illustrative indices are not certified multi-decade forecasts.',
+  sustainability: 'Focus on qualitative mitigation levers, live LEO/debris burden evidence, and clearly separate illustrative pressure comparisons from certified multi-decade debris count forecasts.',
+  observatory: 'Focus on explicitly distinguishing KNOWN (tracked catalogue counts), ESTIMATED (derived freshness/propagation metrics), and UNKNOWN (untracked debris, covariance, real-time maneuvers). Explain accounting exclusions and SOCRATES quality flags without inventing missing figures.',
   general: 'Provide a concise grounded overview using only the supplied platform context.'
 };
 
@@ -101,6 +104,11 @@ const ALLOWED_TOP_CONTEXT_KEYS = new Set([
   'modifiedScenario',
   'scenarioComparison',
   'sustainabilityScenario',
+  'sustainabilityComparison',
+  'dataObservatory',
+  'knownSummary',
+  'unknownGaps',
+  'socratesQuality',
   'activeTab',
   'dataWarnings'
 ]);
@@ -113,6 +121,7 @@ function getThinkingLevel(mode) {
     case 'traffic':
     case 'lab':
     case 'sustainability':
+    case 'observatory':
       return 'low';
     default:
       return 'minimal';
@@ -359,11 +368,22 @@ function buildScopedSummary(mode, summary, status) {
   if (mode === 'object') {
     return base;
   }
-  if (mode === 'traffic' || mode === 'conjunction' || mode === 'sustainability') {
+  if (mode === 'traffic' || mode === 'conjunction' || mode === 'sustainability' || mode === 'observatory') {
     return {
       ...base,
+      meanTleAgeHours: summary.meanTleAgeHours,
+      reportedDebrisCount: summary.reportedDebrisCount,
       objectTypes: summary.objectTypes,
+      statuses: summary.statuses,
+      sources: summary.sources,
       regimes: summary.regimes,
+      accounting: summary.accounting ? {
+        rawReturned: summary.accounting.rawReturned,
+        missingIdCount: summary.accounting.missingIdCount,
+        missingElementsCount: summary.accounting.missingElementsCount,
+        invalidElementsCount: summary.accounting.invalidElementsCount,
+        usableElements: summary.accounting.usableElements
+      } : undefined,
       topConstellations: summary.constellations?.slice(0, 6),
       topCategories: summary.categories?.slice(0, 6)
     };

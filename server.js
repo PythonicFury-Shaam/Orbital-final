@@ -6,6 +6,8 @@ const ommHandler = require('./orbital-debris-site/api/omm.js');
 const tleHandler = require('./orbital-debris-site/api/tle.js');
 const { ensureCatalogue, ensureSocrates, getStatus } = require('./server/keeptrack.js');
 const { handleAnalyze } = require('./server/ai.js');
+const { router: authRouter, isJwtSecretConfigured } = require('./server/auth.js');
+const { getPool } = require('./server/database.js');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -60,8 +62,8 @@ app.use('/api', (req, res, next) => {
     if (isSameOrigin || allowed.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, If-None-Match');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, If-None-Match');
       res.setHeader('Access-Control-Expose-Headers', 'ETag, X-Orbital-Source, X-Orbital-Cache, X-Orbital-Refresh-Cooldown, X-Orbital-Partial, X-Orbital-Total, X-Orbital-Fetch-Ms');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -88,6 +90,7 @@ app.use((req, res, next) => {
     lower === '/metadata.json' ||
     lower === '/server.js' ||
     lower.startsWith('/server/') ||
+    lower.startsWith('/database/') ||
     lower.startsWith('/.env') ||
     /\/\.[^/]+/.test(lower)
   ) {
@@ -110,6 +113,8 @@ app.get('/api/health', (_req, res) => {
     nodeVersion: process.version,
     keepTrackConfigured: st.keepTrackConfigured,
     geminiConfigured: st.geminiConfigured,
+    databaseConfigured: Boolean(getPool()),
+    authConfigured: Boolean(getPool() && isJwtSecretConfigured()),
     source: st.source,
     totalObjects: st.totalObjects,
     cacheAgeSeconds: st.cacheAgeSeconds,
@@ -246,6 +251,9 @@ app.get('/api/socrates', async (_req, res) => {
   }
 });
 
+// Account, profile and saved-scenario API (PostgreSQL-backed, optional).
+app.use('/api/auth', authRouter);
+
 // Simple sliding-window rate limiter for AI endpoint (20 req / 10 min per IP)
 const aiRateBuckets = new Map();
 const AI_WINDOW_MS = 10 * 60 * 1000;
@@ -313,7 +321,7 @@ app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });
 });
 
-for (const route of ['visualiser', 'traffic-analysis', 'trajectory-lab']) {
+for (const route of ['visualiser', 'traffic-analysis', 'trajectory-lab', 'data-observatory', 'sustainability-observatory']) {
   app.get([`/${route}`, `/${route}/`], (_req, res) => {
     res.sendFile(path.join(STATIC_DIR, route, 'index.html'));
   });

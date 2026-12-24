@@ -1,0 +1,25 @@
+{
+  "name": "orbital-debris-site",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ORBITAL - a cinematic orbital debris story with an interactive 3D visualiser, traffic analysis and trajectory lab.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check server/auth.js && node --check server/database.js && node --check api/index.js && node --check server/classify.js && node --check server/keeptrack.js && node --check server/ai.js && node --check orbital-debris-site/api/omm.js && node --check orbital-debris-site/api/tle.js",
+    "lint": "node --check server.js && node --check server/auth.js && node --check server/database.js && node --check api/index.js && node --check server/classify.js && node --check server/keeptrack.js && node --check server/ai.js && node --check orbital-debris-site/api/omm.js && node --check orbital-debris-site/api/tle.js",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "compression": "^1.8.2",
+    "express": "^5.3.0",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1"
+  }
+}
