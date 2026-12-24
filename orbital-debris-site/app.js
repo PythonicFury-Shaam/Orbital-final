@@ -36,12 +36,12 @@ let deferredAssetsLoaded = false;
 // Master video-synchronised foreground text timeline.
 // Measured asset duration: orbital-loop.mp4 & orbital-loop-mobile.mp4 = 7.250s (174 frames @ 24 fps).
 // 0.00s -> 2.60s: ALL foreground text hidden.
-// 2.60s -> 7.12s: all 3 states complete cleanly before the loop wraps at 7.25s.
+// 2.60s -> 7.02s: 3 states spaced on exact equal 1.50s intervals (1.42s visible + 0.08s gap each).
 const VIDEO_FALLBACK_DURATION = 7.25;
 const VIDEO_WINDOWS = [
-  { stage: 1, start: 2.60, fadeIn: 0.28, fadeOut: 0.26, end: 4.06 }, // ORBITAL intro
-  { stage: 2, start: 4.08, fadeIn: 0.28, fadeOut: 0.28, end: 5.64 }, // The Problem
-  { stage: 3, start: 5.66, fadeIn: 0.28, fadeOut: 0.26, end: 7.12 }  // How ORBITAL Works
+  { stage: 1, start: 2.60, fadeIn: 0.28, fadeOut: 0.28, end: 4.02 }, // ORBITAL intro
+  { stage: 2, start: 4.10, fadeIn: 0.28, fadeOut: 0.28, end: 5.52 }, // The Problem
+  { stage: 3, start: 5.60, fadeIn: 0.28, fadeOut: 0.28, end: 7.02 }  // How ORBITAL Works
 ];
 
 let textSyncRaf = 0;
