@@ -575,9 +575,34 @@ function drawComparisonChart() {
 el('compScenario').addEventListener('change', drawComparisonChart);
 el('compBand').addEventListener('change', drawComparisonChart);
 
+const SIM_DURATION_MIN = 120;
+const SIM_SPEED_MIN_PER_SEC = 4.5;
+const MAX_DT_SEC = 0.1;
+let lastFrameMs = null;
+
+function normalizeSimMinutes(value, { wrap = true } = {}) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  if (wrap) {
+    const wrapped = num % SIM_DURATION_MIN;
+    return wrapped < 0 ? wrapped + SIM_DURATION_MIN : wrapped;
+  }
+  return Math.max(0, Math.min(SIM_DURATION_MIN, num));
+}
+
+function syncSimClockUI() {
+  simMinutes = normalizeSimMinutes(simMinutes, { wrap: false });
+  const scrub = el('labScrub');
+  if (scrub) scrub.value = String(Math.round(simMinutes));
+  const out = el('labTimeOut');
+  if (out) out.textContent = `+${simMinutes.toFixed(0)} min`;
+}
+
 // Scene Toolbar & Animation
 el('labPlayBtn').addEventListener('click', () => {
   playing = !playing;
+  // Reset frame baseline on resume so paused wall-clock time never produces a dt jump
+  lastFrameMs = null;
   el('labPlayBtn').textContent = playing ? 'Pause' : 'Play';
   el('labPlayBtn').setAttribute('aria-pressed', String(playing));
 });
@@ -588,24 +613,53 @@ el('labPlaneBtn').addEventListener('click', () => {
 });
 el('labResetCamBtn').addEventListener('click', () => labScene.resetCamera());
 el('labScrub').addEventListener('input', (e) => {
-  simMinutes = Number(e.target.value) || 0;
-  el('labTimeOut').textContent = `+${simMinutes.toFixed(0)} min`;
+  const parsed = parseStrictInputNumber(e.target.value);
+  if (Number.isFinite(parsed)) {
+    simMinutes = normalizeSimMinutes(parsed, { wrap: false });
+  }
+  lastFrameMs = null;
+  syncSimClockUI();
   updateMarkers(simMinutes);
 });
 
-let lastMs = performance.now();
-(function tick(now) {
-  const dt = Math.min((now - lastMs) / 1000, 0.1);
-  lastMs = now;
-  if (playing) {
-    simMinutes = (simMinutes + dt * 4.5) % 120;
-    el('labScrub').value = String(Math.round(simMinutes));
-    el('labTimeOut').textContent = `+${simMinutes.toFixed(0)} min`;
+if (typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    // Discard elapsed time accrued while backgrounded
+    lastFrameMs = null;
+  });
+}
+
+function tick(now) {
+  const ts = Number.isFinite(now) ? now : null;
+  let dt = 0;
+  if (ts !== null && lastFrameMs !== null && Number.isFinite(lastFrameMs)) {
+    const rawDt = (ts - lastFrameMs) / 1000;
+    if (Number.isFinite(rawDt) && rawDt > 0) {
+      dt = Math.min(rawDt, MAX_DT_SEC);
+    }
+  }
+  if (ts !== null) {
+    lastFrameMs = ts;
+  }
+
+  simMinutes = normalizeSimMinutes(simMinutes, { wrap: false });
+  if (playing && dt > 0) {
+    simMinutes = normalizeSimMinutes(simMinutes + dt * SIM_SPEED_MIN_PER_SEC, { wrap: true });
+    syncSimClockUI();
     updateMarkers(simMinutes);
   }
-  labScene.render(new Date(baseEpoch.getTime() + simMinutes * 60 * 1000));
+
+  const epochMs = baseEpoch instanceof Date && Number.isFinite(baseEpoch.getTime()) ? baseEpoch.getTime() : Date.now();
+  labScene.render(new Date(epochMs + simMinutes * 60 * 1000));
   requestAnimationFrame(tick);
-})();
+}
+
+syncSimClockUI();
+{
+  const initialEpochMs = baseEpoch instanceof Date && Number.isFinite(baseEpoch.getTime()) ? baseEpoch.getTime() : Date.now();
+  labScene.render(new Date(initialEpochMs + simMinutes * 60 * 1000));
+}
+requestAnimationFrame(tick);
 
 // AI Lab Analyst (tab-aware multi-mode)
 function buildLabContext() {

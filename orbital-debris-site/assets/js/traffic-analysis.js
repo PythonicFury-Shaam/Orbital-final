@@ -895,6 +895,76 @@ function runClosestApproach() {
 
 el('computeCaBtn').addEventListener('click', runClosestApproach);
 
+const CLOSE_APPROACH_THRESHOLD_KM = 10;
+let lastSocratesSummary = {
+  feedUnavailable: false,
+  referenceIso: null,
+  total: 0,
+  upcoming: 0,
+  historical: 0,
+  invalidTimestamp: 0,
+  upcomingClose: 0,
+  historicalClose: 0,
+  invalidTimestampClose: 0
+};
+
+function parseSocratesTcaMs(ev) {
+  const raw = ev?.TOCA ?? ev?.TCA ?? ev?.tca;
+  if (raw === null || raw === undefined) return NaN;
+  const text = String(raw).trim();
+  if (!text) return NaN;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function parseSocratesRangeKm(ev) {
+  const raw = ev?.MIN_RNG ?? ev?.minRange;
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return NaN;
+  const val = Number(raw);
+  return Number.isFinite(val) && val >= 0 ? val : NaN;
+}
+
+function classifySocratesEvents(events, { referenceMs = Date.now(), distanceThresholdKm = CLOSE_APPROACH_THRESHOLD_KM, feedUnavailable = false } = {}) {
+  const safeRefMs = Number.isFinite(referenceMs) ? referenceMs : Date.now();
+  const list = Array.isArray(events) ? events : [];
+  const summary = {
+    feedUnavailable: Boolean(feedUnavailable),
+    referenceIso: new Date(safeRefMs).toISOString(),
+    distanceThresholdKm,
+    total: list.length,
+    upcoming: 0,
+    historical: 0,
+    invalidTimestamp: 0,
+    upcomingClose: 0,
+    historicalClose: 0,
+    invalidTimestampClose: 0,
+    classified: []
+  };
+
+  for (const ev of list) {
+    const tcaMs = parseSocratesTcaMs(ev);
+    const rangeKm = parseSocratesRangeKm(ev);
+    const isClose = Number.isFinite(rangeKm) && rangeKm < distanceThresholdKm;
+    let bucket;
+    if (!Number.isFinite(tcaMs)) {
+      bucket = 'invalid-timestamp';
+      summary.invalidTimestamp += 1;
+      if (isClose) summary.invalidTimestampClose += 1;
+    } else if (tcaMs >= safeRefMs) {
+      // Explicit inclusive boundary: TCA === referenceMs is classified as upcoming
+      bucket = 'upcoming';
+      summary.upcoming += 1;
+      if (isClose) summary.upcomingClose += 1;
+    } else {
+      bucket = 'historical';
+      summary.historical += 1;
+      if (isClose) summary.historicalClose += 1;
+    }
+    summary.classified.push({ ev, tcaMs, rangeKm, isClose, bucket });
+  }
+  return summary;
+}
+
 // SOCRATES Rendering
 function renderSocrates(payload) {
   const list = el('socratesList');
@@ -902,24 +972,69 @@ function renderSocrates(payload) {
   list.replaceChildren();
   modalBody.replaceChildren();
   socratesEvents = Array.isArray(payload?.events) ? payload.events : [];
+  const referenceMs = Number.isFinite(payload?.referenceMs) ? payload.referenceMs : Date.now();
+  const feedUnavailable = Boolean(
+    payload?.unavailable
+    || payload?.source === 'unavailable'
+    || (payload?.warning && !socratesEvents.length)
+  );
+  const summary = classifySocratesEvents(socratesEvents, { referenceMs, feedUnavailable });
+  lastSocratesSummary = {
+    feedUnavailable: summary.feedUnavailable,
+    referenceIso: summary.referenceIso,
+    total: summary.total,
+    upcoming: summary.upcoming,
+    historical: summary.historical,
+    invalidTimestamp: summary.invalidTimestamp,
+    upcomingClose: summary.upcomingClose,
+    historicalClose: summary.historicalClose,
+    invalidTimestampClose: summary.invalidTimestampClose
+  };
 
-  if (!socratesEvents.length) {
-    el('socSourceTag').textContent = payload?.warning ? 'Provider feed unavailable' : 'No events returned';
+  const kpiCloseLabel = el('kpiCloseLabel');
+  const kpiCloseBreakdown = el('kpiCloseBreakdown');
+
+  if (feedUnavailable) {
+    el('socSourceTag').textContent = 'Provider feed unavailable';
     const p = document.createElement('p');
     p.className = 'field-note';
-    p.textContent = payload?.warning || 'No SOCRATES conjunction events available. Configure KEEPTRACK_API_KEY in server secrets for live KeepTrack V4 conjunction alerts.';
+    p.textContent = payload?.warning || 'SOCRATES conjunction feed is currently unavailable.';
     list.append(p);
-    el('kpiClose').textContent = '0';
+    el('kpiClose').textContent = 'Unavailable';
+    if (kpiCloseLabel) kpiCloseLabel.textContent = `Upcoming (<${CLOSE_APPROACH_THRESHOLD_KM} km) · Feed unavailable`;
+    if (kpiCloseBreakdown) kpiCloseBreakdown.textContent = '';
     el('socViewAllBtn').hidden = true;
     return;
   }
 
-  const closeCount = socratesEvents.filter((e) => Number(e.MIN_RNG ?? e.minRange ?? 999) < 10).length;
-  el('kpiClose').textContent = closeCount.toLocaleString();
-  el('socSourceTag').textContent = `KeepTrack V4 SOCRATES · ${socratesEvents.length} events`;
+  if (!socratesEvents.length) {
+    el('socSourceTag').textContent = 'KeepTrack V4 SOCRATES · 0 events returned';
+    const p = document.createElement('p');
+    p.className = 'field-note';
+    p.textContent = 'Provider screening returned 0 SOCRATES conjunction events.';
+    list.append(p);
+    el('kpiClose').textContent = '0';
+    if (kpiCloseLabel) kpiCloseLabel.textContent = `Upcoming (<${CLOSE_APPROACH_THRESHOLD_KM} km) · Provider screening`;
+    if (kpiCloseBreakdown) kpiCloseBreakdown.textContent = '0 historical · 0 invalid TCA';
+    el('socViewAllBtn').hidden = true;
+    return;
+  }
 
-  const top3 = socratesEvents.slice(0, 3);
-  top3.forEach((ev) => {
+  el('kpiClose').textContent = summary.upcomingClose.toLocaleString();
+  if (kpiCloseLabel) kpiCloseLabel.textContent = `Upcoming (<${CLOSE_APPROACH_THRESHOLD_KM} km) · Provider screening`;
+  if (kpiCloseBreakdown) {
+    kpiCloseBreakdown.textContent = `${summary.historicalClose} historical (<${CLOSE_APPROACH_THRESHOLD_KM} km) · ${summary.invalidTimestamp} invalid TCA`;
+  }
+  const sourceParts = [
+    'KeepTrack V4 SOCRATES (unverified screening)',
+    `${summary.upcoming} upcoming`,
+    `${summary.historical} historical`
+  ];
+  if (summary.invalidTimestamp > 0) sourceParts.push(`${summary.invalidTimestamp} invalid TCA`);
+  el('socSourceTag').textContent = sourceParts.join(' · ');
+
+  const top3 = summary.classified.slice(0, 3);
+  top3.forEach(({ ev, tcaMs, rangeKm, bucket }) => {
     const row = document.createElement('div');
     row.className = 'ta-soc-row';
     const main = document.createElement('div');
@@ -927,9 +1042,12 @@ function renderSocrates(payload) {
     const tca = document.createElement('div');
     tca.className = 'ta-soc-tca';
     const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
-    const tcaMs = tcaRaw ? Date.parse(String(tcaRaw)) : NaN;
-    const pastSuffix = Number.isFinite(tcaMs) && tcaMs < Date.now() ? ' · Past' : '';
-    tca.textContent = `▲ TCA: ${tcaRaw ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : '—'}${pastSuffix}`;
+    const statusSuffix = bucket === 'historical'
+      ? ' · Historical'
+      : bucket === 'invalid-timestamp'
+        ? ' · Invalid TCA'
+        : ' · Upcoming';
+    tca.textContent = `▲ TCA: ${Number.isFinite(tcaMs) ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : 'Unavailable'}${statusSuffix}`;
     const objs = document.createElement('div');
     objs.className = 'ta-soc-objs';
     const n1 = ev.SAT1_NAME || ev.OBJECT_NAME_1 || ev.name1 || ev.SAT1 || 'Obj 1';
@@ -948,8 +1066,7 @@ function renderSocrates(payload) {
       : 'Reported';
     const rng = document.createElement('span');
     rng.className = 'ta-soc-range';
-    const rVal = Number(ev.MIN_RNG ?? ev.minRange);
-    rng.textContent = Number.isFinite(rVal) ? `${rVal.toFixed(2)} km` : '—';
+    rng.textContent = Number.isFinite(rangeKm) ? `${rangeKm.toFixed(2)} km` : '—';
     const cmpBtn = document.createElement('button');
     cmpBtn.type = 'button';
     cmpBtn.className = 'cr-btn cr-btn-sm ta-soc-load-btn';
@@ -1025,6 +1142,7 @@ function buildTrafficContext() {
     debrisCount: allObjects.filter((o) => o.objectType === 'DEBRIS').length,
     rocketBodyCount: allObjects.filter((o) => o.objectType === 'ROCKET BODY').length,
     socratesCount: socratesEvents.length,
+    socratesBreakdown: lastSocratesSummary,
     objectA: lastCaPair?.objA ? {
       id: lastCaPair.objA.id,
       name: lastCaPair.objA.name,
@@ -1282,13 +1400,15 @@ async function loadDataFeeds() {
   }
 
   if (socResult.status === 'fulfilled') {
-    renderSocrates(socResult.value);
+    const val = socResult.value;
+    const isUnavail = Boolean(val?.source === 'unavailable' || val?.unavailable || (val?.warning && (!Array.isArray(val?.events) || !val.events.length)));
+    renderSocrates(isUnavail ? { ...val, unavailable: true } : val);
   } else {
     const socMsg = 'SOCRATES endpoint unavailable. Click Retry to reload provider-reported conjunctions.';
     currentWarnings.push(socMsg);
     if (banner) banner.hidden = false;
     el('feedWarning').textContent = currentWarnings.join(' · ');
-    renderSocrates({ events: [], warning: socMsg });
+    renderSocrates({ events: [], source: 'unavailable', unavailable: true, warning: socMsg });
   }
 }
 

@@ -193,7 +193,6 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
       recordExclusion(id, raw.name, 'Missing usable TLE and OMM elements');
       continue;
     }
-    seen.add(id);
 
     const extra = debrisMetaMap?.get(id);
     const name = String(raw.name || extra?.name || raw.OBJECT_NAME || `OBJECT ${id}`).trim();
@@ -258,6 +257,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
       accounting.ommRecords += 1;
     }
 
+    seen.add(id);
     accounting.usableElements += 1;
     const regime = classifyRegime(elements);
     const country = normalizeCountry(raw.country || extra?.country || raw.COUNTRY_CODE);
