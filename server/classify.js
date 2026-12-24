@@ -14,35 +14,94 @@ function parseTleEpochIso(tle1) {
   return Number.isFinite(d.getTime()) ? d : null;
 }
 
-function parseTleMeanElements(tle2) {
-  if (typeof tle2 !== 'string' || tle2.length < 63) return null;
-  const incDeg = Number(tle2.slice(8, 16));
-  const raanDeg = Number(tle2.slice(17, 25));
-  const eccStr = tle2.slice(26, 33).trim();
-  const ecc = eccStr ? Number(`0.${eccStr}`) : NaN;
-  const argpDeg = Number(tle2.slice(34, 42));
-  const meanAnomalyDeg = Number(tle2.slice(43, 51));
-  const meanMotionRevDay = Number(tle2.slice(52, 63));
-  if (![incDeg, raanDeg, ecc, argpDeg, meanAnomalyDeg, meanMotionRevDay].every(Number.isFinite) || meanMotionRevDay <= 0) {
-    return null;
+function parseStrictNumber(value) {
+  if (value === null || value === undefined) return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+function validateOrbitalElements(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { valid: false, reasonCode: 'malformed-elements', reason: 'Missing or malformed orbital elements' };
   }
+  const incDeg = parseStrictNumber(raw.incDeg);
+  const raanDeg = parseStrictNumber(raw.raanDeg);
+  const ecc = parseStrictNumber(raw.ecc);
+  const argpDeg = parseStrictNumber(raw.argpDeg);
+  const meanAnomalyDeg = parseStrictNumber(raw.meanAnomalyDeg);
+  const meanMotionRevDay = parseStrictNumber(raw.meanMotionRevDay);
+
+  if (!Number.isFinite(incDeg) || incDeg < 0 || incDeg > 180) {
+    return { valid: false, reasonCode: 'invalid-inclination', reason: `Invalid or non-finite inclination (${raw.incDeg})` };
+  }
+  if (![raanDeg, argpDeg, meanAnomalyDeg].every(Number.isFinite)) {
+    return { valid: false, reasonCode: 'non-finite-angle', reason: 'Non-finite angular element (RAAN, arg. of perigee, or mean anomaly)' };
+  }
+  if (!Number.isFinite(ecc) || ecc < 0 || ecc >= 1) {
+    return { valid: false, reasonCode: 'invalid-eccentricity', reason: `Invalid or non-finite eccentricity (${raw.ecc})` };
+  }
+  if (!Number.isFinite(meanMotionRevDay) || meanMotionRevDay <= 0) {
+    return { valid: false, reasonCode: 'invalid-mean-motion', reason: `Invalid or non-finite mean motion (${raw.meanMotionRevDay})` };
+  }
+
   const nRadSec = (meanMotionRevDay * TWO_PI) / DAY_SECONDS;
   const semiMajorAxisKm = Math.cbrt(EARTH_MU_KM3_S2 / (nRadSec * nRadSec));
+  if (!Number.isFinite(semiMajorAxisKm) || semiMajorAxisKm <= EARTH_RADIUS_KM) {
+    return { valid: false, reasonCode: 'invalid-semi-major-axis', reason: `Invalid or non-finite semi-major axis (${Number.isFinite(semiMajorAxisKm) ? semiMajorAxisKm.toFixed(1) : semiMajorAxisKm} km)` };
+  }
+
   const perigeeAltKm = semiMajorAxisKm * (1 - ecc) - EARTH_RADIUS_KM;
   const apogeeAltKm = semiMajorAxisKm * (1 + ecc) - EARTH_RADIUS_KM;
   const meanAltKm = semiMajorAxisKm - EARTH_RADIUS_KM;
+  if (![perigeeAltKm, apogeeAltKm, meanAltKm].every(Number.isFinite)) {
+    return { valid: false, reasonCode: 'non-finite-derived', reason: 'Derived orbital altitudes are non-finite' };
+  }
+  if (perigeeAltKm <= 0) {
+    return { valid: false, reasonCode: 'earth-intersecting-perigee', reason: `Earth-intersecting perigee (${perigeeAltKm.toFixed(1)} km)` };
+  }
+
   return {
+    valid: true,
+    elements: {
+      incDeg,
+      raanDeg,
+      ecc,
+      argpDeg,
+      meanAnomalyDeg,
+      meanMotionRevDay,
+      semiMajorAxisKm,
+      perigeeAltKm,
+      apogeeAltKm,
+      meanAltKm
+    }
+  };
+}
+
+function parseTleMeanElementsDetailed(tle2) {
+  if (typeof tle2 !== 'string' || tle2.length < 63) {
+    return { valid: false, reasonCode: 'malformed-tle', reason: 'TLE line 2 missing or shorter than 63 characters' };
+  }
+  const incDeg = parseStrictNumber(tle2.slice(8, 16));
+  const raanDeg = parseStrictNumber(tle2.slice(17, 25));
+  const eccStr = tle2.slice(26, 33).trim();
+  const ecc = /^\d+$/.test(eccStr) ? Number(`0.${eccStr}`) : NaN;
+  const argpDeg = parseStrictNumber(tle2.slice(34, 42));
+  const meanAnomalyDeg = parseStrictNumber(tle2.slice(43, 51));
+  const meanMotionRevDay = parseStrictNumber(tle2.slice(52, 63));
+  return validateOrbitalElements({
     incDeg,
     raanDeg,
     ecc,
     argpDeg,
     meanAnomalyDeg,
-    meanMotionRevDay,
-    semiMajorAxisKm,
-    perigeeAltKm,
-    apogeeAltKm,
-    meanAltKm
-  };
+    meanMotionRevDay
+  });
+}
+
+function parseTleMeanElements(tle2) {
+  const result = parseTleMeanElementsDetailed(tle2);
+  return result.valid ? result.elements : null;
 }
 
 function normalizeCountry(raw) {
@@ -63,9 +122,35 @@ function normalizeCountry(raw) {
 }
 
 function classifyObjectType(rawType, name, source) {
+  // 1) Explicit numeric provider codes (KeepTrack / Space-Track)
   if (rawType === 1) return 'PAYLOAD';
   if (rawType === 2) return 'ROCKET BODY';
   if (rawType === 3) return 'DEBRIS';
+
+  // 2) Explicit provider metadata — do NOT override or guess from name when metadata is provided
+  if (rawType !== undefined && rawType !== null) {
+    const token = String(rawType).trim().toUpperCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+    if (token !== '') {
+      if (token === '1' || token === 'PAYLOAD' || token === 'PAY' || token === 'PL' || token === 'SATELLITE' || token === 'SAT') {
+        return 'PAYLOAD';
+      }
+      if (token === '2' || token === 'ROCKET BODY' || token === 'ROCKET' || token === 'R/B' || token === 'RB' || token === 'UPPER STAGE' || token === 'STAGE') {
+        return 'ROCKET BODY';
+      }
+      if (token === '3' || token === 'DEBRIS' || token === 'DEB' || token === 'SPACE DEBRIS' || token === 'FRAGMENT') {
+        return 'DEBRIS';
+      }
+      if (token === 'UNCLASSIFIED' || token === 'ANALYST' || token === 'UNC') {
+        return 'UNCLASSIFIED';
+      }
+      if (token === 'UNKNOWN' || token === 'UNK' || token === 'TBA' || token === 'TBD' || token === 'OTHER' || token === 'N/A' || token === 'NONE') {
+        return 'UNKNOWN';
+      }
+      return 'UNKNOWN';
+    }
+  }
+
+  // 3) No explicit provider metadata — infer conservatively from name / source
   const upper = String(name || '').toUpperCase();
   if (/\bR\/B\b|\bROCKET BODY\b|\bSTAGE\b|\bCENTAUR\b|\bBREEZE\b|\bFRIZ\b|\bFREGAT\b/.test(upper)) {
     return 'ROCKET BODY';
@@ -277,8 +362,11 @@ function computeSummary(records, meta) {
 }
 
 module.exports = {
+  parseStrictNumber,
+  validateOrbitalElements,
   parseTleEpochIso,
   parseTleMeanElements,
+  parseTleMeanElementsDetailed,
   normalizeCountry,
   classifyObjectType,
   classifyStatus,

@@ -1,7 +1,9 @@
 const zlib = require('node:zlib');
 const {
+  parseStrictNumber,
+  validateOrbitalElements,
   parseTleEpochIso,
-  parseTleMeanElements,
+  parseTleMeanElementsDetailed,
   normalizeCountry,
   classifyObjectType,
   classifyStatus,
@@ -144,10 +146,21 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     missingIdCount: 0,
     missingElementsCount: 0,
     invalidElementsCount: 0,
+    invalidReasonCounts: {},
     usableElements: 0,
     tleRecords: 0,
     ommRecords: 0,
     excludedSamples: []
+  };
+
+  const recordInvalid = (reasonCode, id, name, reason) => {
+    accounting.missingOrInvalidElements += 1;
+    accounting.invalidElementsCount += 1;
+    const code = reasonCode || 'invalid-elements';
+    accounting.invalidReasonCounts[code] = (accounting.invalidReasonCounts[code] || 0) + 1;
+    if (accounting.excludedSamples.length < 25) {
+      accounting.excludedSamples.push({ id: id || 'UNKNOWN', name: name || 'Unnamed', reason });
+    }
   };
 
   const recordExclusion = (id, name, reason) => {
@@ -158,9 +171,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
 
   for (const raw of briefRecords) {
     if (!raw || typeof raw !== 'object') {
-      accounting.missingOrInvalidElements += 1;
-      accounting.invalidElementsCount += 1;
-      recordExclusion('', '', 'Malformed null/non-object record');
+      recordInvalid('malformed-record', '', '', 'Malformed null/non-object record');
       continue;
     }
     const id = extractNoradId(raw);
@@ -201,53 +212,47 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     if (hasTle) {
       tle1 = raw.tle1;
       tle2 = raw.tle2;
-      elements = parseTleMeanElements(tle2);
-      epoch = parseTleEpochIso(tle1);
-      if (!elements) {
-        accounting.missingOrInvalidElements += 1;
-        accounting.invalidElementsCount += 1;
-        recordExclusion(id, name, 'Invalid TLE mean elements');
+      const tleCheck = parseTleMeanElementsDetailed(tle2);
+      if (!tleCheck.valid) {
+        recordInvalid(tleCheck.reasonCode, id, name, `TLE rejected: ${tleCheck.reason}`);
         continue;
       }
+      elements = tleCheck.elements;
+      epoch = parseTleEpochIso(tle1);
       accounting.tleRecords += 1;
     } else if (hasOmm) {
-      const nRevDay = Number(raw.MEAN_MOTION);
-      const ecc = Number(raw.ECCENTRICITY ?? 0);
-      const incDeg = Number(raw.INCLINATION);
-      if (!Number.isFinite(nRevDay) || nRevDay <= 0 || !Number.isFinite(incDeg)) {
-        accounting.missingOrInvalidElements += 1;
-        accounting.invalidElementsCount += 1;
-        recordExclusion(id, name, 'Invalid OMM mean elements');
+      const ommCheck = validateOrbitalElements({
+        incDeg: raw.INCLINATION,
+        raanDeg: raw.RA_OF_ASC_NODE,
+        ecc: raw.ECCENTRICITY,
+        argpDeg: raw.ARG_OF_PERICENTER,
+        meanAnomalyDeg: raw.MEAN_ANOMALY,
+        meanMotionRevDay: raw.MEAN_MOTION
+      });
+      if (!ommCheck.valid) {
+        recordInvalid(ommCheck.reasonCode, id, name, `OMM rejected: ${ommCheck.reason}`);
         continue;
       }
-      const nRadSec = (nRevDay * Math.PI * 2) / 86400;
-      const semiMajorAxisKm = Math.cbrt(398600.4418 / (nRadSec * nRadSec));
-      elements = {
-        incDeg,
-        raanDeg: Number(raw.RA_OF_ASC_NODE ?? 0),
-        ecc,
-        argpDeg: Number(raw.ARG_OF_PERICENTER ?? 0),
-        meanAnomalyDeg: Number(raw.MEAN_ANOMALY ?? 0),
-        meanMotionRevDay: nRevDay,
-        semiMajorAxisKm,
-        perigeeAltKm: semiMajorAxisKm * (1 - ecc) - 6378.137,
-        apogeeAltKm: semiMajorAxisKm * (1 + ecc) - 6378.137,
-        meanAltKm: semiMajorAxisKm - 6378.137
-      };
+      elements = ommCheck.elements;
       const parsedEpoch = new Date(raw.EPOCH);
-      epoch = Number.isFinite(parsedEpoch.getTime()) ? parsedEpoch : null;
+      if (!Number.isFinite(parsedEpoch.getTime())) {
+        recordInvalid('invalid-epoch', id, name, `OMM rejected: invalid epoch (${raw.EPOCH})`);
+        continue;
+      }
+      epoch = parsedEpoch;
+      const bstarVal = parseStrictNumber(raw.BSTAR);
       tle1 = 'OMM';
       tle2 = JSON.stringify({
         OBJECT_NAME: name,
         NORAD_CAT_ID: id,
         EPOCH: raw.EPOCH,
-        MEAN_MOTION: nRevDay,
-        ECCENTRICITY: ecc,
-        INCLINATION: incDeg,
+        MEAN_MOTION: elements.meanMotionRevDay,
+        ECCENTRICITY: elements.ecc,
+        INCLINATION: elements.incDeg,
         RA_OF_ASC_NODE: elements.raanDeg,
         ARG_OF_PERICENTER: elements.argpDeg,
         MEAN_ANOMALY: elements.meanAnomalyDeg,
-        BSTAR: Number(raw.BSTAR ?? 0),
+        BSTAR: Number.isFinite(bstarVal) ? bstarVal : null,
         TIME_SYSTEM: raw.TIME_SYSTEM || 'UTC'
       });
       accounting.ommRecords += 1;
@@ -306,6 +311,7 @@ function parseCelesTrakTleFallback(text) {
     missingIdCount: 0,
     missingElementsCount: 0,
     invalidElementsCount: 0,
+    invalidReasonCounts: {},
     usableElements: 0,
     tleRecords: 0,
     ommRecords: 0,
@@ -325,6 +331,9 @@ function parseCelesTrakTleFallback(text) {
     if (!id) {
       accounting.missingOrInvalidElements += 1;
       accounting.missingIdCount += 1;
+      if (accounting.excludedSamples.length < 25) {
+        accounting.excludedSamples.push({ id: 'UNKNOWN', name: name || 'Unnamed', reason: 'Missing catalogue identifier' });
+      }
       i += 3;
       continue;
     }
@@ -333,13 +342,19 @@ function parseCelesTrakTleFallback(text) {
       i += 3;
       continue;
     }
-    const elements = parseTleMeanElements(tle2);
-    if (!elements) {
+    const tleCheck = parseTleMeanElementsDetailed(tle2);
+    if (!tleCheck.valid) {
       accounting.missingOrInvalidElements += 1;
       accounting.invalidElementsCount += 1;
+      const code = tleCheck.reasonCode || 'invalid-elements';
+      accounting.invalidReasonCounts[code] = (accounting.invalidReasonCounts[code] || 0) + 1;
+      if (accounting.excludedSamples.length < 25) {
+        accounting.excludedSamples.push({ id, name: name || 'Unnamed', reason: `TLE rejected: ${tleCheck.reason}` });
+      }
       i += 3;
       continue;
     }
+    const elements = tleCheck.elements;
     seen.add(id);
     const objectType = classifyObjectType(1, name, 'celestrak');
     const status = 'Operational';
@@ -794,5 +809,7 @@ module.exports = {
   ensureSocrates,
   getStatus,
   getCachedSummary,
-  getObjectById
+  getObjectById,
+  normalizeKeepTrackRecords,
+  parseCelesTrakTleFallback
 };

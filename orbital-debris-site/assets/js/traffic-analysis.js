@@ -42,14 +42,23 @@ let pairLineGroup = null;
 let pairSeries = [];
 let pairCurrentDate = new Date();
 
-function renderPairScene(objA, objB, caResult) {
+function clearPairScene() {
   if (pairLineGroup) {
     pairScene.root.remove(pairLineGroup);
-    pairLineGroup.traverse?.((n) => { n.geometry?.dispose(); n.material?.dispose(); });
+    pairLineGroup.traverse?.((n) => {
+      n.geometry?.dispose();
+      if (Array.isArray(n.material)) n.material.forEach((m) => m.dispose());
+      else n.material?.dispose();
+    });
     pairLineGroup = null;
   }
   pairMarkers.forEach((m) => pairScene.root.remove(m));
   pairMarkers = [];
+  pairSeries = [];
+}
+
+function renderPairScene(objA, objB, caResult) {
+  clearPairScene();
 
   if (!caResult?.series?.length) return;
   pairSeries = caResult.series;
@@ -104,6 +113,7 @@ let lastIncBins = [];
 let lastCountryBins = [];
 let lastSepSeries = [];
 let activeSocratesEvent = null;
+let lastMissingSocratesIds = [];
 let lastAiAnalysis = null;
 let currentWarnings = [];
 
@@ -666,24 +676,71 @@ function renderSocratesComparison(ev, caResult, missingIds = []) {
   }
 }
 
+function clearComparisonState({ message = '', nameA = 'Object A', nameB = 'Object B' } = {}) {
+  lastCaResult = null;
+  lastCaPair = null;
+  lastSepSeries = [];
+  clearPairScene();
+
+  const sepCard = el('sepCard');
+  if (sepCard) sepCard.hidden = true;
+  const sepTooltip = el('sepTooltip');
+  if (sepTooltip) sepTooltip.hidden = true;
+  const sepReadout = el('sepReadout');
+  if (sepReadout) sepReadout.textContent = '—';
+  const sepScrub = el('sepScrub');
+  if (sepScrub) sepScrub.value = '0';
+  const sepScrubVal = el('sepScrubVal');
+  if (sepScrubVal) sepScrubVal.textContent = '—';
+  const sepCanvas = el('sepChart');
+  if (sepCanvas) {
+    const ctx = sepCanvas.getContext?.('2d');
+    ctx?.clearRect(0, 0, sepCanvas.width || 0, sepCanvas.height || 0);
+  }
+
+  const setText = (id, text) => {
+    const node = el(id);
+    if (node) node.textContent = text;
+  };
+  setText('caNameA', nameA);
+  setText('caNameB', nameB);
+  setText('caMinDist', '—');
+  setText('caRelSpeed', '—');
+  setText('caTca', '—');
+  setText('caEpochs', '—');
+  setText('caStatusMsg', message);
+
+  const openVisLink = el('caOpenVisLink');
+  if (openVisLink) {
+    openVisLink.removeAttribute('href');
+    openVisLink.setAttribute('aria-disabled', 'true');
+  }
+
+  renderPairMetadata(null, null);
+}
+
 el('clearSocCompareBtn')?.addEventListener('click', () => {
   activeSocratesEvent = null;
+  lastMissingSocratesIds = [];
   renderSocratesComparison(null, null);
 });
 
 function loadSocratesEvent(ev) {
-  const id1 = String(ev.SAT1 || ev.NORAD_CAT_ID_1 || ev.id1 || '').trim();
-  const id2 = String(ev.SAT2 || ev.NORAD_CAT_ID_2 || ev.id2 || '').trim();
+  const id1 = String(ev?.SAT1 || ev?.NORAD_CAT_ID_1 || ev?.id1 || '').trim();
+  const id2 = String(ev?.SAT2 || ev?.NORAD_CAT_ID_2 || ev?.id2 || '').trim();
   const missingIds = [];
-  const has1 = id1 && allObjects.some((o) => String(o.id) === id1);
-  const has2 = id2 && allObjects.some((o) => String(o.id) === id2);
+  if (!id1) missingIds.push('SAT1 (missing ID)');
+  if (!id2) missingIds.push('SAT2 (missing ID)');
+  const has1 = Boolean(id1) && allObjects.some((o) => String(o.id) === id1);
+  const has2 = Boolean(id2) && allObjects.some((o) => String(o.id) === id2);
   if (id1 && !has1) missingIds.push(id1);
   if (id2 && !has2) missingIds.push(id2);
 
   activeSocratesEvent = ev;
+  lastMissingSocratesIds = missingIds;
 
   // Center search window around event TOCA (-3h, 6h duration)
-  const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
+  const tcaRaw = ev?.TOCA || ev?.TCA || ev?.tca || '';
   const tcaMs = tcaRaw ? Date.parse(String(tcaRaw)) : NaN;
   if (Number.isFinite(tcaMs)) {
     const startCentered = new Date(tcaMs - 3 * 3600 * 1000);
@@ -695,16 +752,11 @@ function loadSocratesEvent(ev) {
   if (has2) populatePairSelect(el('selectB'), '', id2);
 
   if (missingIds.length) {
-    lastCaResult = null;
-    lastCaPair = null;
-    el('caNameA').textContent = ev.SAT1_NAME || id1 || 'Object A';
-    el('caNameB').textContent = ev.SAT2_NAME || id2 || 'Object B';
-    el('caMinDist').textContent = '—';
-    el('caRelSpeed').textContent = '—';
-    el('caTca').textContent = '—';
-    el('caEpochs').textContent = '—';
-    el('caStatusMsg').textContent = `Cannot run local SGP4 comparison: NORAD ID(s) ${missingIds.join(', ')} are not in the active catalogue snapshot.`;
-    renderPairMetadata(null, null);
+    clearComparisonState({
+      nameA: ev?.SAT1_NAME || id1 || 'Object A',
+      nameB: ev?.SAT2_NAME || id2 || 'Object B',
+      message: `Cannot run local SGP4 comparison: NORAD ID(s) ${missingIds.join(', ')} are not in the active catalogue snapshot.`
+    });
     renderSocratesComparison(ev, null, missingIds);
     el('socComparePanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
@@ -719,14 +771,26 @@ function runClosestApproach() {
   const idB = el('selectB').value;
   const objA = allObjects.find((o) => String(o.id) === String(idA));
   const objB = allObjects.find((o) => String(o.id) === String(idB));
-  if (!objA || !objB) return;
-  if (objA.id === objB.id) {
-    el('caStatusMsg').textContent = 'Select two distinct objects to compute separation.';
+
+  if (!objA || !objB) {
+    const missing = [];
+    if (!idA || !objA) missing.push(idA || 'Object A');
+    if (!idB || !objB) missing.push(idB || 'Object B');
+    lastMissingSocratesIds = missing;
+    if (activeSocratesEvent) {
+      const s1 = String(activeSocratesEvent.SAT1 || activeSocratesEvent.NORAD_CAT_ID_1 || '').trim();
+      const s2 = String(activeSocratesEvent.SAT2 || activeSocratesEvent.NORAD_CAT_ID_2 || '').trim();
+      const matchesPair = (String(idA) === s1 && String(idB) === s2) || (String(idA) === s2 && String(idB) === s1);
+      if (!matchesPair) activeSocratesEvent = null;
+    }
+    clearComparisonState({
+      nameA: objA?.name || idA || 'Object A',
+      nameB: objB?.name || idB || 'Object B',
+      message: `Cannot compute separation: missing or unavailable object ID(s) ${missing.join(', ')}.`
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, missing);
     return;
   }
-  const startRaw = el('caStart').value;
-  const start = startRaw ? parseUserDateTimeInput(startRaw, timeMode) : new Date();
-  const hours = Number(el('caHours').value) || 6;
 
   // Clear active SOCRATES context if user manually switched to a different pair
   if (activeSocratesEvent) {
@@ -735,36 +799,97 @@ function runClosestApproach() {
     const matchesPair = (String(objA.id) === s1 && String(objB.id) === s2) || (String(objA.id) === s2 && String(objB.id) === s1);
     if (!matchesPair) {
       activeSocratesEvent = null;
+      lastMissingSocratesIds = [];
       renderSocratesComparison(null, null);
     }
+  }
+
+  if (String(objA.id) === String(objB.id)) {
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: 'Select two distinct objects to compute separation.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
+    return;
+  }
+
+  const startRaw = el('caStart').value;
+  const start = startRaw ? parseUserDateTimeInput(startRaw, timeMode) : new Date();
+  const hours = Number(el('caHours').value) || 6;
+
+  if (!(start instanceof Date) || !Number.isFinite(start.getTime())) {
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: 'Invalid comparison start time.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
+    return;
+  }
+
+  if (!Number.isFinite(hours) || hours <= 0) {
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: 'Invalid comparison duration window.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
+    return;
   }
 
   try {
     // Adaptive sampling (null -> auto step from faster orbital period) + multi-minima refinement
     const result = closestApproach(objA, objB, start, hours * 3600, null);
+    const closest = result?.closest;
+    const validClosest = closest &&
+      Number.isFinite(closest.separationKm) &&
+      Number.isFinite(closest.relativeVelocityKmS) &&
+      closest.date instanceof Date &&
+      Number.isFinite(closest.date.getTime()) &&
+      Array.isArray(result?.series) &&
+      result.series.length > 0;
+    if (!validClosest) {
+      throw new Error('Closest-approach calculation returned incomplete or invalid data.');
+    }
+
+    lastMissingSocratesIds = [];
     lastCaResult = result;
     lastCaPair = { objA, objB };
     const meta = result.searchMeta || {};
     el('caNameA').textContent = objA.name;
     el('caNameB').textContent = objB.name;
-    el('caMinDist').textContent = `${result.closest.separationKm.toFixed(2)} km`;
-    el('caRelSpeed').textContent = `${result.closest.relativeVelocityKmS.toFixed(3)} km/s`;
-    el('caTca').textContent = formatDisplayDateTime(result.closest.date, { mode: timeMode });
+    el('caMinDist').textContent = `${closest.separationKm.toFixed(2)} km`;
+    el('caRelSpeed').textContent = `${closest.relativeVelocityKmS.toFixed(3)} km/s`;
+    el('caTca').textContent = formatDisplayDateTime(closest.date, { mode: timeMode });
     el('caFrame').textContent = REFERENCE_FRAME;
     el('caEpochs').textContent = `A: ${objA.epoch ? formatDisplayDateTime(objA.epoch, { mode: timeMode, includeSeconds: false }) : '—'} · B: ${objB.epoch ? formatDisplayDateTime(objB.epoch, { mode: timeMode, includeSeconds: false }) : '—'}`;
     el('caStatusMsg').textContent = `Adaptive grid: ${meta.sampleCount ?? '—'} samples (~${Number(meta.searchResolutionSeconds || 0).toFixed(0)}s step), ${meta.candidatesRefined ?? 1}/${meta.candidatesFound ?? 1} local minima refined${meta.propagationFailures ? `, ${meta.propagationFailures} skipped` : ''}. Geometric screening only — not covariance Pc.`;
-    el('caOpenVisLink').href = `/visualiser?select=${encodeURIComponent(objA.id)}`;
+    const openVisLink = el('caOpenVisLink');
+    if (openVisLink) {
+      openVisLink.href = `/visualiser?select=${encodeURIComponent(objA.id)}`;
+      openVisLink.removeAttribute('aria-disabled');
+    }
     renderPairMetadata(objA, objB);
     if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, result, []);
 
     lastSepSeries = result.series;
     el('sepCard').hidden = false;
-    el('sepReadout').textContent = `Min ${result.closest.separationKm.toFixed(2)} km at ${formatDisplayTimeOnly(result.closest.date, { mode: timeMode })}`;
+    el('sepReadout').textContent = `Min ${closest.separationKm.toFixed(2)} km at ${formatDisplayTimeOnly(closest.date, { mode: timeMode })}`;
     el('sepScrubVal').textContent = formatDisplayTimeOnly(result.series[0].date, { mode: timeMode });
     drawSepChart();
     renderPairScene(objA, objB, result);
   } catch (err) {
-    el('caStatusMsg').textContent = err?.message || 'Unable to propagate pair.';
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: err?.message || 'Unable to propagate pair.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
   }
 }
 
@@ -1064,7 +1189,7 @@ el('taTzToggleBtn')?.addEventListener('click', () => {
   }
   if (socratesEvents.length) renderSocrates({ events: socratesEvents });
   if (lastCaPair) renderPairMetadata(lastCaPair.objA, lastCaPair.objB);
-  if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, lastCaResult, []);
+  if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, lastCaResult, lastMissingSocratesIds);
   if (lastCaResult) runClosestApproach();
 });
 
@@ -1140,7 +1265,9 @@ async function loadDataFeeds() {
     populatePairSelect(el('selectA'), '', prefA);
     populatePairSelect(el('selectB'), '', prefB);
     if (missingUrl.length) {
-      el('caStatusMsg').textContent = `Requested URL object ID(s) not found in loaded catalogue: ${missingUrl.join(', ')}.`;
+      clearComparisonState({
+        message: `Requested URL object ID(s) not found in loaded catalogue: ${missingUrl.join(', ')}.`
+      });
     } else if (allObjects.length >= 2) {
       runClosestApproach();
     }

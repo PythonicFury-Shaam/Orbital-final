@@ -167,19 +167,98 @@ function updateMarkers(minutes) {
   });
 }
 
+function parseStrictInputNumber(raw) {
+  if (raw === null || raw === undefined) return NaN;
+  if (typeof raw === 'string' && raw.trim() === '') return NaN;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : NaN;
+}
+
+function validateEllipticElements(elements) {
+  if (!elements || typeof elements !== 'object') {
+    return { valid: false, error: 'Orbital elements are missing or malformed. Previous valid baseline preserved.' };
+  }
+  const { a, e, i, raan, argp, meanAnomaly } = elements;
+  if (![a, e, i, raan, argp, meanAnomaly].every(Number.isFinite)) {
+    return { valid: false, error: 'All orbital element inputs must be finite numbers. Previous valid baseline preserved.' };
+  }
+  if (a <= EARTH_RADIUS_KM) {
+    return {
+      valid: false,
+      error: `Semi-major axis (${a.toFixed(1)} km) must exceed Earth radius (${EARTH_RADIUS_KM.toFixed(1)} km). Previous valid baseline preserved.`
+    };
+  }
+  if (e < 0 || e >= 1) {
+    return {
+      valid: false,
+      error: `Eccentricity (${e.toFixed(4)}) must satisfy 0 ≤ e < 1 for a bound elliptic orbit. Previous valid baseline preserved.`
+    };
+  }
+  const incDeg = i / DEG;
+  if (!Number.isFinite(incDeg) || incDeg < 0 || incDeg > 180) {
+    return {
+      valid: false,
+      error: `Inclination (${Number.isFinite(incDeg) ? incDeg.toFixed(1) : 'non-finite'}°) must be between 0° and 180°. Previous valid baseline preserved.`
+    };
+  }
+  const peRadius = a * (1 - e);
+  const peAlt = peRadius - EARTH_RADIUS_KM;
+  const apAlt = a * (1 + e) - EARTH_RADIUS_KM;
+  if (!Number.isFinite(peRadius) || peRadius <= EARTH_RADIUS_KM) {
+    return {
+      valid: false,
+      error: `Perigee altitude (${Number.isFinite(peAlt) ? peAlt.toFixed(1) : 'non-finite'} km) intersects Earth (requires perigee > 0 km). Previous valid baseline preserved.`
+    };
+  }
+  const periodSec = orbitalPeriodSeconds(a);
+  const periodMin = periodSec / 60;
+  const energy = -MU_KM3_S2 / (2 * a);
+  if (![peAlt, apAlt, periodSec, periodMin, energy].every(Number.isFinite) || periodMin <= 0) {
+    return { valid: false, error: 'Derived orbital parameters are non-finite or invalid. Previous valid baseline preserved.' };
+  }
+  return { valid: true, peAlt, apAlt, periodMin, energy };
+}
+
+function setElementsNote(text, isError = false) {
+  const note = el('elementsNote');
+  if (!note) return;
+  if (!text) {
+    note.textContent = '';
+    note.hidden = true;
+    return;
+  }
+  note.textContent = text;
+  note.hidden = false;
+  note.style.color = isError ? '#fb923c' : '';
+}
+
+function fmtFinite(value, decimals = 1, unit = '') {
+  return Number.isFinite(value) ? `${value.toFixed(decimals)}${unit}` : '—';
+}
+
 function computeOrbitStats(elements) {
-  const pe = elements.a * (1 - elements.e) - EARTH_RADIUS_KM;
-  const ap = elements.a * (1 + elements.e) - EARTH_RADIUS_KM;
-  const periodMin = orbitalPeriodSeconds(elements.a) / 60;
-  const energy = -MU_KM3_S2 / (2 * elements.a);
+  const check = validateEllipticElements(elements);
+  if (!check.valid) {
+    return {
+      valid: false,
+      aKm: NaN,
+      peKm: NaN,
+      apKm: NaN,
+      e: NaN,
+      incDeg: NaN,
+      periodMin: NaN,
+      energyKm2S2: NaN
+    };
+  }
   return {
+    valid: true,
     aKm: elements.a,
-    peKm: pe,
-    apKm: ap,
+    peKm: check.peAlt,
+    apKm: check.apAlt,
     e: elements.e,
     incDeg: elements.i / DEG,
-    periodMin,
-    energyKm2S2: energy
+    periodMin: check.periodMin,
+    energyKm2S2: check.energy
   };
 }
 
@@ -192,25 +271,27 @@ function fmtSigned(delta, decimals = 1, unit = '') {
 function updateMetricsUI() {
   const baseStats = computeOrbitStats(baseElements);
   const modStats = computeOrbitStats(modElements);
-  const meanAlt = modStats.aKm - EARTH_RADIUS_KM;
+  const meanAlt = Number.isFinite(modStats.aKm) ? modStats.aKm - EARTH_RADIUS_KM : NaN;
 
-  el('metricAlt').textContent = Number.isFinite(modStats.apKm) ? `~ ${Math.round(modStats.apKm).toLocaleString()} km` : 'Escape';
-  el('metricApsides').textContent = Number.isFinite(modStats.peKm) && Number.isFinite(modStats.apKm)
+  el('metricAlt').textContent = Number.isFinite(modStats.apKm) ? `~ ${Math.round(modStats.apKm).toLocaleString()} km` : '—';
+  el('metricApsides').textContent = Number.isFinite(modStats.peKm) && Number.isFinite(modStats.apKm) && Number.isFinite(meanAlt)
     ? `Pe ${Math.round(modStats.peKm)} · Ap ${Math.round(modStats.apKm)} km · Mean ${Math.round(meanAlt)}`
-    : 'Hyperbolic trajectory';
-  el('metricPeriod').textContent = Number.isFinite(modStats.periodMin) ? `~ ${modStats.periodMin.toFixed(1)} min` : 'Unbound';
-  el('metricDeltaInc').textContent = `i = ${modStats.incDeg.toFixed(2)}° · e = ${modStats.e.toFixed(4)}`;
-  el('metricDv').textContent = `${lastAppliedDv.toFixed(0)} m/s`;
+    : 'Unavailable';
+  el('metricPeriod').textContent = Number.isFinite(modStats.periodMin) ? `~ ${modStats.periodMin.toFixed(1)} min` : '—';
+  el('metricDeltaInc').textContent = Number.isFinite(modStats.incDeg) && Number.isFinite(modStats.e)
+    ? `i = ${modStats.incDeg.toFixed(2)}° · e = ${modStats.e.toFixed(4)}`
+    : '—';
+  el('metricDv').textContent = Number.isFinite(lastAppliedDv) ? `${lastAppliedDv.toFixed(0)} m/s` : '—';
   el('metricDirLabel').textContent = lastAppliedDir;
 
   lastComparisonRows = [
-    ['Semi-major axis (a)', `${baseStats.aKm.toFixed(1)} km`, `${modStats.aKm.toFixed(1)} km`, fmtSigned(modStats.aKm - baseStats.aKm, 1, ' km')],
-    ['Perigee altitude (Pe)', `${baseStats.peKm.toFixed(1)} km`, `${modStats.peKm.toFixed(1)} km`, fmtSigned(modStats.peKm - baseStats.peKm, 1, ' km')],
-    ['Apoapsis altitude (Ap)', `${baseStats.apKm.toFixed(1)} km`, `${modStats.apKm.toFixed(1)} km`, fmtSigned(modStats.apKm - baseStats.apKm, 1, ' km')],
-    ['Eccentricity (e)', baseStats.e.toFixed(5), modStats.e.toFixed(5), fmtSigned(modStats.e - baseStats.e, 5, '')],
-    ['Inclination (i)', `${baseStats.incDeg.toFixed(2)}°`, `${modStats.incDeg.toFixed(2)}°`, fmtSigned(modStats.incDeg - baseStats.incDeg, 2, '°')],
-    ['Orbital period (T)', `${baseStats.periodMin.toFixed(2)} min`, `${modStats.periodMin.toFixed(2)} min`, fmtSigned(modStats.periodMin - baseStats.periodMin, 2, ' min')],
-    ['Specific energy (ε)', `${baseStats.energyKm2S2.toFixed(3)} km²/s²`, `${modStats.energyKm2S2.toFixed(3)} km²/s²`, fmtSigned(modStats.energyKm2S2 - baseStats.energyKm2S2, 3, ' km²/s²')]
+    ['Semi-major axis (a)', fmtFinite(baseStats.aKm, 1, ' km'), fmtFinite(modStats.aKm, 1, ' km'), fmtSigned(modStats.aKm - baseStats.aKm, 1, ' km')],
+    ['Perigee altitude (Pe)', fmtFinite(baseStats.peKm, 1, ' km'), fmtFinite(modStats.peKm, 1, ' km'), fmtSigned(modStats.peKm - baseStats.peKm, 1, ' km')],
+    ['Apoapsis altitude (Ap)', fmtFinite(baseStats.apKm, 1, ' km'), fmtFinite(modStats.apKm, 1, ' km'), fmtSigned(modStats.apKm - baseStats.apKm, 1, ' km')],
+    ['Eccentricity (e)', fmtFinite(baseStats.e, 5, ''), fmtFinite(modStats.e, 5, ''), fmtSigned(modStats.e - baseStats.e, 5, '')],
+    ['Inclination (i)', fmtFinite(baseStats.incDeg, 2, '°'), fmtFinite(modStats.incDeg, 2, '°'), fmtSigned(modStats.incDeg - baseStats.incDeg, 2, '°')],
+    ['Orbital period (T)', fmtFinite(baseStats.periodMin, 2, ' min'), fmtFinite(modStats.periodMin, 2, ' min'), fmtSigned(modStats.periodMin - baseStats.periodMin, 2, ' min')],
+    ['Specific energy (ε)', fmtFinite(baseStats.energyKm2S2, 3, ' km²/s²'), fmtFinite(modStats.energyKm2S2, 3, ' km²/s²'), fmtSigned(modStats.energyKm2S2 - baseStats.energyKm2S2, 3, ' km²/s²')]
   ];
 
   const deltaBody = el('labDeltaTableBody');
@@ -234,25 +315,41 @@ el('dvRange').addEventListener('input', (e) => {
 });
 
 function runManeuver() {
-  const dv = Number(el('dvRange').value) || 0;
+  const dv = parseStrictInputNumber(el('dvRange').value);
   const dir = el('dvDir').value;
+  if (!Number.isFinite(dv) || dv < 0) {
+    el('maneuverNote').textContent = 'Δv magnitude must be a finite non-negative number.';
+    return false;
+  }
+  const baseCheck = validateEllipticElements(baseElements);
+  if (!baseCheck.valid) {
+    el('maneuverNote').textContent = baseCheck.error;
+    return false;
+  }
   try {
     const res = applyDeltaV(baseElements, dv, dir, baseEpoch);
     if (res.hyperbolic) {
       el('maneuverNote').textContent = 'Maneuver produces a hyperbolic escape trajectory; lower Δv to remain bound.';
-      return;
+      return false;
+    }
+    const modCheck = validateEllipticElements(res.newElements);
+    if (!modCheck.valid) {
+      el('maneuverNote').textContent = modCheck.error;
+      return false;
     }
     modElements = res.newElements;
-    lastAppliedDv = res.deltaVAppliedMps;
+    lastAppliedDv = Number.isFinite(res.deltaVAppliedMps) ? res.deltaVAppliedMps : dv;
     lastAppliedDir = dir.charAt(0).toUpperCase() + dir.slice(1);
-    const pe = modElements.a * (1 - modElements.e) - EARTH_RADIUS_KM;
-    const ap = modElements.a * (1 + modElements.e) - EARTH_RADIUS_KM;
+    const pe = modCheck.peAlt;
+    const ap = modCheck.apAlt;
     el('maneuverNote').textContent = pe < 120
       ? `Note: idealised perigee drops to ${Math.round(pe)} km. This two-body model omits atmospheric drag and does not simulate re-entry or predict de-orbit lifetime.`
       : `Applied ${lastAppliedDv} m/s ${lastAppliedDir} in RSW frame. New Pe ${Math.round(pe)} km / Ap ${Math.round(ap)} km.`;
     rebuildOrbits();
+    return true;
   } catch (err) {
     el('maneuverNote').textContent = err?.message || 'Maneuver failed.';
+    return false;
   }
 }
 el('runManeuverBtn').addEventListener('click', runManeuver);
@@ -269,23 +366,52 @@ document.querySelectorAll('.lab-preset-btn').forEach((btn) => {
 
 // Classical Element Sliders (Impulse tab)
 const syncElOuts = () => {
-  el('elAltOut').textContent = `${el('elAlt').value} km`;
-  el('elIncOut').textContent = `${Number(el('elInc').value).toFixed(1)}°`;
-  el('elRaanOut').textContent = `${el('elRaan').value}°`;
-  el('elEccOut').textContent = Number(el('elEcc').value).toFixed(3);
+  const alt = parseStrictInputNumber(el('elAlt').value);
+  const inc = parseStrictInputNumber(el('elInc').value);
+  const raan = parseStrictInputNumber(el('elRaan').value);
+  const ecc = parseStrictInputNumber(el('elEcc').value);
+  el('elAltOut').textContent = Number.isFinite(alt) ? `${alt} km` : '—';
+  el('elIncOut').textContent = Number.isFinite(inc) ? `${inc.toFixed(1)}°` : '—';
+  el('elRaanOut').textContent = Number.isFinite(raan) ? `${raan}°` : '—';
+  el('elEccOut').textContent = Number.isFinite(ecc) ? ecc.toFixed(3) : '—';
 };
 ['elAlt', 'elInc', 'elRaan', 'elEcc'].forEach((id) => el(id).addEventListener('input', syncElOuts));
 
 el('applyElementsBtn').addEventListener('click', () => {
-  baseElements = {
-    a: EARTH_RADIUS_KM + Number(el('elAlt').value),
-    e: Number(el('elEcc').value),
-    i: Number(el('elInc').value) * DEG,
-    raan: Number(el('elRaan').value) * DEG,
+  const alt = parseStrictInputNumber(el('elAlt').value);
+  const ecc = parseStrictInputNumber(el('elEcc').value);
+  const incDeg = parseStrictInputNumber(el('elInc').value);
+  const raanDeg = parseStrictInputNumber(el('elRaan').value);
+  if (![alt, ecc, incDeg, raanDeg].every(Number.isFinite)) {
+    const msg = 'All orbital element inputs must be finite numbers. Previous valid baseline preserved.';
+    el('maneuverNote').textContent = msg;
+    setElementsNote(msg, true);
+    return;
+  }
+  const candidate = {
+    a: EARTH_RADIUS_KM + alt,
+    e: ecc,
+    i: incDeg * DEG,
+    raan: raanDeg * DEG,
     argp: 20 * DEG,
     meanAnomaly: 0
   };
-  runManeuver();
+  const check = validateEllipticElements(candidate);
+  if (!check.valid) {
+    el('maneuverNote').textContent = check.error;
+    setElementsNote(check.error, true);
+    return;
+  }
+  const prevBase = baseElements;
+  baseElements = candidate;
+  const ok = runManeuver();
+  if (ok) {
+    setElementsNote(`Applied baseline: Pe ${Math.round(check.peAlt)} km · Ap ${Math.round(check.apAlt)} km · T ${check.periodMin.toFixed(1)} min.`, false);
+  } else {
+    // Restore previous valid baseline if applying the maneuver against the candidate failed
+    baseElements = prevBase;
+    setElementsNote(el('maneuverNote').textContent || 'Maneuver failed for candidate baseline. Previous valid baseline preserved.', true);
+  }
 });
 el('resetElementsBtn').addEventListener('click', () => {
   el('elAlt').value = '550';
@@ -304,6 +430,7 @@ el('resetElementsBtn').addEventListener('click', () => {
     argp: 20 * DEG,
     meanAnomaly: 0
   };
+  setElementsNote('', false);
   runManeuver();
 });
 
@@ -484,45 +611,46 @@ let lastMs = performance.now();
 function buildLabContext() {
   const b = computeOrbitStats(baseElements);
   const m = computeOrbitStats(modElements);
+  const numOrNull = (val, decimals) => Number.isFinite(val) ? Number(val.toFixed(decimals)) : null;
   return {
     syntheticModel: true,
     activeTab,
     referenceFrame: 'Idealised Earth-centered two-body frame (RSW/RTN maneuver)',
     modelAssumptions: 'Idealised two-body Keplerian (omits J2, atmospheric drag, SRP, third-body perturbations)',
-    deltaVMps: lastAppliedDv,
+    deltaVMps: Number.isFinite(lastAppliedDv) ? lastAppliedDv : null,
     direction: lastAppliedDir,
-    baseAltitudeKm: Number((baseElements.a - EARTH_RADIUS_KM).toFixed(1)),
-    modSemiMajorAxisKm: Number(m.aKm.toFixed(1)),
-    modPerigeeAltKm: Number(m.peKm.toFixed(1)),
-    modApogeeAltKm: Number(m.apKm.toFixed(1)),
-    modPeriodMin: Number(m.periodMin.toFixed(2)),
-    modEccentricity: Number(m.e.toFixed(5)),
-    modInclinationDeg: Number(m.incDeg.toFixed(2)),
+    baseAltitudeKm: numOrNull(b.aKm - EARTH_RADIUS_KM, 1),
+    modSemiMajorAxisKm: numOrNull(m.aKm, 1),
+    modPerigeeAltKm: numOrNull(m.peKm, 1),
+    modApogeeAltKm: numOrNull(m.apKm, 1),
+    modPeriodMin: numOrNull(m.periodMin, 2),
+    modEccentricity: numOrNull(m.e, 5),
+    modInclinationDeg: numOrNull(m.incDeg, 2),
     baselineScenario: {
-      aKm: Number(b.aKm.toFixed(1)),
-      peKm: Number(b.peKm.toFixed(1)),
-      apKm: Number(b.apKm.toFixed(1)),
-      e: Number(b.e.toFixed(5)),
-      incDeg: Number(b.incDeg.toFixed(2)),
-      periodMin: Number(b.periodMin.toFixed(2)),
-      energyKm2S2: Number(b.energyKm2S2.toFixed(3))
+      aKm: numOrNull(b.aKm, 1),
+      peKm: numOrNull(b.peKm, 1),
+      apKm: numOrNull(b.apKm, 1),
+      e: numOrNull(b.e, 5),
+      incDeg: numOrNull(b.incDeg, 2),
+      periodMin: numOrNull(b.periodMin, 2),
+      energyKm2S2: numOrNull(b.energyKm2S2, 3)
     },
     modifiedScenario: {
-      aKm: Number(m.aKm.toFixed(1)),
-      peKm: Number(m.peKm.toFixed(1)),
-      apKm: Number(m.apKm.toFixed(1)),
-      e: Number(m.e.toFixed(5)),
-      incDeg: Number(m.incDeg.toFixed(2)),
-      periodMin: Number(m.periodMin.toFixed(2)),
-      energyKm2S2: Number(m.energyKm2S2.toFixed(3))
+      aKm: numOrNull(m.aKm, 1),
+      peKm: numOrNull(m.peKm, 1),
+      apKm: numOrNull(m.apKm, 1),
+      e: numOrNull(m.e, 5),
+      incDeg: numOrNull(m.incDeg, 2),
+      periodMin: numOrNull(m.periodMin, 2),
+      energyKm2S2: numOrNull(m.energyKm2S2, 3)
     },
     scenarioComparison: {
-      deltaAKm: Number((m.aKm - b.aKm).toFixed(2)),
-      deltaPeKm: Number((m.peKm - b.peKm).toFixed(2)),
-      deltaApKm: Number((m.apKm - b.apKm).toFixed(2)),
-      deltaIncDeg: Number((m.incDeg - b.incDeg).toFixed(3)),
-      deltaPeriodMin: Number((m.periodMin - b.periodMin).toFixed(3)),
-      deltaEnergyKm2S2: Number((m.energyKm2S2 - b.energyKm2S2).toFixed(4))
+      deltaAKm: numOrNull(m.aKm - b.aKm, 2),
+      deltaPeKm: numOrNull(m.peKm - b.peKm, 2),
+      deltaApKm: numOrNull(m.apKm - b.apKm, 2),
+      deltaIncDeg: numOrNull(m.incDeg - b.incDeg, 3),
+      deltaPeriodMin: numOrNull(m.periodMin - b.periodMin, 3),
+      deltaEnergyKm2S2: numOrNull(m.energyKm2S2 - b.energyKm2S2, 4)
     },
     sustainabilityScenario: lastSustainabilitySnap,
     fragmentCount: fragments.length,
@@ -577,9 +705,9 @@ el('labExportReportBtn')?.addEventListener('click', () => {
   const b = computeOrbitStats(baseElements);
   const m = computeOrbitStats(modElements);
   const results = [
-    { label: 'Applied Δv', value: `${lastAppliedDv.toFixed(0)} m/s (${lastAppliedDir})`, tag: 'Synthetic Model' },
-    { label: 'Modified Apogee / Perigee', value: `${Math.round(m.apKm)} km / ${Math.round(m.peKm)} km`, tag: 'Synthetic Model' },
-    { label: 'Modified Period', value: `${m.periodMin.toFixed(2)} min`, tag: 'Synthetic Model' },
+    { label: 'Applied Δv', value: Number.isFinite(lastAppliedDv) ? `${lastAppliedDv.toFixed(0)} m/s (${lastAppliedDir})` : '—', tag: 'Synthetic Model' },
+    { label: 'Modified Apogee / Perigee', value: Number.isFinite(m.apKm) && Number.isFinite(m.peKm) ? `${Math.round(m.apKm)} km / ${Math.round(m.peKm)} km` : '—', tag: 'Synthetic Model' },
+    { label: 'Modified Period', value: fmtFinite(m.periodMin, 2, ' min'), tag: 'Synthetic Model' },
     { label: 'Active Synthetic Fragments', value: String(fragments.length), tag: 'Synthetic Model' }
   ];
   if (lastSustainabilitySnap) {
@@ -607,9 +735,9 @@ el('labExportReportBtn')?.addEventListener('click', () => {
       rows: lastComparisonRows
     },
     parameters: [
-      { label: 'Baseline Mean Altitude', value: `${(b.aKm - EARTH_RADIUS_KM).toFixed(1)} km` },
-      { label: 'Baseline Inclination', value: `${b.incDeg.toFixed(2)}°` },
-      { label: 'Δv Magnitude / Direction', value: `${lastAppliedDv.toFixed(0)} m/s · ${lastAppliedDir}` },
+      { label: 'Baseline Mean Altitude', value: fmtFinite(b.aKm - EARTH_RADIUS_KM, 1, ' km') },
+      { label: 'Baseline Inclination', value: fmtFinite(b.incDeg, 2, '°') },
+      { label: 'Δv Magnitude / Direction', value: Number.isFinite(lastAppliedDv) ? `${lastAppliedDv.toFixed(0)} m/s · ${lastAppliedDir}` : '—' },
       { label: 'Fragmentation Cloud', value: `${fragments.length} fragments · spread ${el('fragSpread').value} m/s` }
     ],
     aiAnalysis: lastAiAnalysis,
