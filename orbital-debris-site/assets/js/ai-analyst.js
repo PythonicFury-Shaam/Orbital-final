@@ -52,29 +52,65 @@ function appendFormattedText(container, text) {
   }
 }
 
+function envBadgeMeta(env) {
+  if (env === 'exploratory') return { label: 'EXPLORATORY MODEL', cls: 'env-exploratory' };
+  if (env === 'mixed') return { label: 'MIXED EVIDENCE', cls: 'env-mixed' };
+  return { label: 'OBSERVED DATA', cls: 'env-observed' };
+}
+
 export function mountAiAnalyst(container, {
   title = 'AI Orbital Analyst',
   subtitle = 'GROUNDED IN CURRENT DATA',
   mode = 'general',
+  modes = null,
+  environment = 'observed',
   presets = [],
-  getContext = () => null
+  getContext = () => null,
+  onAnalysisComplete = null
 } = {}) {
   if (!container) return null;
   container.classList.add('ai-analyst-card');
   container.replaceChildren();
 
+  const normalizedModes = Array.isArray(modes) && modes.length
+    ? modes.map((m) => ({
+      key: m.key || mode,
+      label: m.label || m.key || mode,
+      env: m.env || environment,
+      presets: Array.isArray(m.presets) ? m.presets : presets
+    }))
+    : [{ key: mode, label: subtitle, env: environment, presets }];
+
+  let activeModeObj = normalizedModes[0];
+
   const header = document.createElement('div');
-  header.className = 'card-heading';
+  header.className = 'card-heading ai-card-heading';
   const h2 = document.createElement('h2');
   h2.textContent = title;
+  const tagGroup = document.createElement('div');
+  tagGroup.className = 'ai-tag-group';
+  const envBadge = document.createElement('span');
   const tag = document.createElement('span');
   tag.className = 'small-status';
   tag.textContent = subtitle;
-  header.append(h2, tag);
+  tagGroup.append(envBadge, tag);
+  header.append(h2, tagGroup);
+
+  const syncEnvBadge = (envKey) => {
+    const meta = envBadgeMeta(envKey);
+    envBadge.className = `ai-env-badge ${meta.cls}`;
+    envBadge.textContent = meta.label;
+  };
+  syncEnvBadge(activeModeObj.env || environment);
 
   const disclaimer = document.createElement('p');
   disclaimer.className = 'field-note ai-disclaimer';
-  disclaimer.textContent = 'Interprets only the catalogue records and simulation metrics shown here. Never computes or replaces SGP4 ephemerides, covariance, or collision probabilities.';
+  disclaimer.textContent = 'Interprets only the catalogue records, reported screenings, and simulation metrics shown here. Never computes or replaces SGP4 ephemerides, covariance, or collision probabilities.';
+
+  const modeBar = document.createElement('div');
+  modeBar.className = 'ai-mode-bar';
+  modeBar.setAttribute('role', 'tablist');
+  modeBar.setAttribute('aria-label', 'AI analysis mode');
 
   const presetRow = document.createElement('div');
   presetRow.className = 'ai-presets';
@@ -109,22 +145,93 @@ export function mountAiAnalyst(container, {
   statusLine.setAttribute('role', 'status');
   statusLine.setAttribute('aria-live', 'polite');
 
+  const actionGroup = document.createElement('div');
+  actionGroup.className = 'ai-action-group';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'cr-btn cr-btn-sm ai-copy-btn';
+  copyBtn.textContent = 'Copy Analysis';
+  copyBtn.hidden = true;
+
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
   retryBtn.className = 'cr-btn cr-btn-sm ai-retry-btn';
   retryBtn.textContent = 'Retry';
   retryBtn.hidden = true;
 
-  statusRow.append(statusLine, retryBtn);
+  actionGroup.append(copyBtn, retryBtn);
+  statusRow.append(statusLine, actionGroup);
 
   const output = document.createElement('div');
   output.className = 'ai-output';
   output.setAttribute('aria-live', 'polite');
   output.hidden = true;
 
+  const evidenceDetails = document.createElement('details');
+  evidenceDetails.className = 'ai-evidence';
+  evidenceDetails.hidden = true;
+  const evidenceSummary = document.createElement('summary');
+  evidenceSummary.textContent = 'Evidence Snapshot Sent to Analyst';
+  const evidenceNote = document.createElement('p');
+  evidenceNote.className = 'field-note ai-evidence-note';
+  evidenceNote.textContent = 'Exact input context and server provenance flags passed into the analyst prompt. This is an input transparency view, not an independent external fact-check.';
+  const evidencePre = document.createElement('pre');
+  evidencePre.className = 'ai-evidence-pre';
+  evidenceDetails.append(evidenceSummary, evidenceNote, evidencePre);
+
   let busy = false;
   let activeController = null;
   let lastRequest = null;
+  let lastAnalysis = null;
+
+  function renderPresets(list) {
+    presetRow.replaceChildren();
+    const items = Array.isArray(list) ? list : [];
+    presetRow.hidden = items.length === 0;
+    items.forEach((preset) => {
+      const item = typeof preset === 'string'
+        ? { label: preset, question: preset, mode: activeModeObj.key }
+        : preset;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ai-preset-btn';
+      btn.textContent = item.label;
+      btn.disabled = busy;
+      btn.addEventListener('click', () => {
+        input.value = item.question;
+        runQuestion(item.question, item.mode || activeModeObj.key);
+      });
+      presetRow.append(btn);
+    });
+  }
+
+  function renderModeTabs() {
+    modeBar.replaceChildren();
+    if (normalizedModes.length <= 1) {
+      modeBar.hidden = true;
+      return;
+    }
+    modeBar.hidden = false;
+    normalizedModes.forEach((m) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ai-mode-btn';
+      btn.setAttribute('role', 'tab');
+      const isSelected = m.key === activeModeObj.key;
+      btn.setAttribute('aria-selected', String(isSelected));
+      if (isSelected) btn.classList.add('is-active');
+      btn.textContent = m.label;
+      btn.disabled = busy;
+      btn.addEventListener('click', () => {
+        activeModeObj = m;
+        syncEnvBadge(m.env || environment);
+        renderModeTabs();
+        renderPresets(m.presets);
+      });
+      modeBar.append(btn);
+    });
+  }
 
   function setBusyState(isBusy) {
     busy = isBusy;
@@ -133,18 +240,31 @@ export function mountAiAnalyst(container, {
     output.setAttribute('aria-busy', String(isBusy));
     cancelBtn.hidden = !isBusy;
     presetRow.querySelectorAll('button').forEach((b) => { b.disabled = isBusy; });
+    modeBar.querySelectorAll('button').forEach((b) => { b.disabled = isBusy; });
   }
 
   function formatSec(ms) {
     return Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : '—';
   }
 
-  async function runQuestion(questionText, overrideMode = mode) {
+  function updateEvidenceView(context, modeKey, provenance) {
+    const payload = {
+      mode: modeKey,
+      environment: provenance?.environment || activeModeObj.env || environment,
+      serverProvenance: provenance || 'Not yet returned by server (request pending or unavailable).',
+      clientContext: context || null
+    };
+    evidencePre.textContent = JSON.stringify(payload, null, 2);
+    evidenceDetails.hidden = false;
+  }
+
+  async function runQuestion(questionText, overrideMode = activeModeObj.key) {
     const q = String(questionText || '').trim();
     if (!q || busy) return;
 
     lastRequest = { question: q, mode: overrideMode };
     retryBtn.hidden = true;
+    copyBtn.hidden = true;
     setBusyState(true);
     statusLine.setAttribute('role', 'status');
     statusLine.classList.remove('error');
@@ -155,9 +275,10 @@ export function mountAiAnalyst(container, {
     activeController = new AbortController();
     let streamMeta = null;
     let receivedAny = false;
+    const context = typeof getContext === 'function' ? getContext() : null;
+    updateEvidenceView(context, overrideMode, null);
 
     try {
-      const context = typeof getContext === 'function' ? getContext() : null;
       const result = await askOrbitalAnalystStream({
         mode: overrideMode,
         question: q,
@@ -165,6 +286,9 @@ export function mountAiAnalyst(container, {
         signal: activeController.signal,
         onMeta: (meta) => {
           streamMeta = meta || {};
+          if (streamMeta.provenance) {
+            updateEvidenceView(context, overrideMode, streamMeta.provenance);
+          }
           if (!receivedAny) {
             statusLine.textContent = `Generating response (${streamMeta.model || 'analyst'})…`;
           }
@@ -183,18 +307,36 @@ export function mountAiAnalyst(container, {
         }
       });
 
+      const finalProvenance = result.provenance || streamMeta?.provenance || null;
+      updateEvidenceView(context, overrideMode, finalProvenance);
+
       output.hidden = false;
       appendFormattedText(output, result.answer);
-      const stamp = result.generatedAt ? result.generatedAt.slice(11, 16) + ' UTC' : '';
+      copyBtn.hidden = false;
+
+      lastAnalysis = {
+        question: q,
+        mode: overrideMode,
+        answer: result.answer,
+        model: result.model || streamMeta?.model || 'analyst',
+        source: result.source || streamMeta?.source || 'platform',
+        dataState: result.dataState || streamMeta?.dataState || null,
+        provenance: finalProvenance,
+        generatedAt: result.generatedAt || new Date().toISOString()
+      };
+      if (typeof onAnalysisComplete === 'function') {
+        onAnalysisComplete(lastAnalysis);
+      }
+
+      const stamp = lastAnalysis.generatedAt ? lastAnalysis.generatedAt.slice(11, 16) + ' UTC' : '';
       const timings = [];
       if (Number.isFinite(result.firstTokenMs)) timings.push(`First token ${formatSec(result.firstTokenMs)}`);
       if (Number.isFinite(result.totalMs)) timings.push(`Total ${formatSec(result.totalMs)}`);
-      const sourceLabel = result.source || streamMeta?.source || 'platform';
       const parts = [
-        `Grounded in ${sourceLabel} data`,
+        `Grounded in ${lastAnalysis.source} data`,
         result.streamed === false ? 'Standard response' : null,
         ...timings,
-        result.model || streamMeta?.model || null,
+        lastAnalysis.model,
         stamp || null
       ].filter(Boolean);
       statusLine.textContent = parts.join(' · ');
@@ -210,7 +352,11 @@ export function mountAiAnalyst(container, {
         if (!receivedAny) output.hidden = true;
         statusLine.setAttribute('role', 'alert');
         statusLine.classList.add('error');
-        statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
+        if (error?.code === 'KEY_MISSING') {
+          statusLine.textContent = 'AI Orbital Analyst is currently unavailable: GEMINI_API_KEY is not configured on the server. All orbital data, screening, and modelling tools remain active.';
+        } else {
+          statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
+        }
         if (error?.retryable !== false) {
           retryBtn.hidden = false;
         }
@@ -221,42 +367,49 @@ export function mountAiAnalyst(container, {
     }
   }
 
-  cancelBtn.addEventListener('click', () => {
-    if (activeController) {
-      activeController.abort();
+  copyBtn.addEventListener('click', async () => {
+    if (!lastAnalysis?.answer) return;
+    try {
+      await navigator.clipboard.writeText(lastAnalysis.answer);
+      const prev = copyBtn.textContent;
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => { copyBtn.textContent = prev; }, 1600);
+    } catch {
+      statusLine.textContent = 'Clipboard unavailable in this browser context.';
     }
+  });
+
+  cancelBtn.addEventListener('click', () => {
+    if (activeController) activeController.abort();
   });
 
   retryBtn.addEventListener('click', () => {
-    if (lastRequest) {
-      runQuestion(lastRequest.question, lastRequest.mode);
-    }
-  });
-
-  presets.forEach((preset) => {
-    const item = typeof preset === 'string' ? { label: preset, question: preset, mode } : preset;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ai-preset-btn';
-    btn.textContent = item.label;
-    btn.addEventListener('click', () => {
-      input.value = item.question;
-      runQuestion(item.question, item.mode || mode);
-    });
-    presetRow.append(btn);
+    if (lastRequest) runQuestion(lastRequest.question, lastRequest.mode);
   });
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    runQuestion(input.value, mode);
+    runQuestion(input.value, activeModeObj.key);
   });
 
+  renderModeTabs();
+  renderPresets(activeModeObj.presets);
+
   container.append(header, disclaimer);
-  if (presets.length) container.append(presetRow);
-  container.append(form, statusRow, output);
+  if (normalizedModes.length > 1) container.append(modeBar);
+  container.append(presetRow, form, statusRow, output, evidenceDetails);
 
   return {
     runQuestion,
+    setMode: (key) => {
+      const found = normalizedModes.find((m) => m.key === key);
+      if (!found) return;
+      activeModeObj = found;
+      syncEnvBadge(found.env || environment);
+      renderModeTabs();
+      renderPresets(found.presets);
+    },
+    getLastAnalysis: () => lastAnalysis,
     cancel: () => activeController?.abort()
   };
 }

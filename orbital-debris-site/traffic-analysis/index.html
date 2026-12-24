@@ -56,7 +56,10 @@
   </header>
 
   <main class="ta-main">
-    <p class="field-note" id="feedWarning" role="alert" hidden style="margin:0 0 12px;color:#fcd38d"></p>
+    <div class="ta-alert-banner" id="feedWarningBanner" role="alert" hidden>
+      <p class="field-note" id="feedWarning" style="margin:0;color:#fcd38d"></p>
+      <button type="button" class="cr-btn cr-btn-sm" id="retryFeedBtn">Retry</button>
+    </div>
 
     <!-- Top Bento Row -->
     <section class="ta-bento-top" aria-label="Catalogue overview metrics and distributions">
@@ -148,7 +151,10 @@
             <h2 class="cr-card-title">Closest Approach Analysis</h2>
             <span class="cr-card-sub" id="caModelTag">Local SGP4 geometric screening · not covariance Pc</span>
           </div>
-          <a class="cr-btn cr-btn-sm" id="caOpenVisLink" href="/visualiser">Open in 3D ↗</a>
+          <div class="ta-ca-actions">
+            <button type="button" class="cr-btn cr-btn-sm" id="taExportReportBtn">Export Report</button>
+            <a class="cr-btn cr-btn-sm" id="caOpenVisLink" href="/visualiser">Open in 3D ↗</a>
+          </div>
         </div>
 
         <div class="ta-ca-body">
@@ -158,13 +164,24 @@
               <div>Min Distance: <strong id="caMinDist">—</strong></div>
               <div>Relative Speed: <strong id="caRelSpeed">—</strong></div>
               <div>TCA: <strong id="caTca">—</strong></div>
-              <div>Epochs: <strong id="caEpochs" style="font-size:11px;color:#9cb7cf">—</strong></div>
+              <div>Coord. Frame: <strong id="caFrame" style="font-size:11px;color:#9cb7cf">TEME / GMST / UTC</strong></div>
+              <div style="grid-column:1 / -1">Epochs: <strong id="caEpochs" style="font-size:11px;color:#9cb7cf">—</strong></div>
             </div>
             <p class="field-note" id="caStatusMsg" style="margin-top:6px"></p>
+            <div class="ta-pair-meta" id="pairMetaGrid" aria-label="Selected pair metadata and data quality" hidden></div>
           </div>
           <div class="ta-ca-mini-scene">
             <canvas id="pairCanvas" aria-label="Mini 3D orbital pair view"></canvas>
           </div>
+        </div>
+
+        <div class="ta-soc-compare" id="socComparePanel" hidden aria-label="SOCRATES provider data versus local SGP4 comparison">
+          <div class="ta-soc-compare-head">
+            <strong>Provider-Reported (SOCRATES) vs Local SGP4 Screening</strong>
+            <button type="button" class="cr-btn cr-btn-sm" id="clearSocCompareBtn">Dismiss</button>
+          </div>
+          <p class="field-note ta-soc-warn" id="socCompareWarn" hidden></p>
+          <div class="ta-compare-grid" id="socCompareGrid"></div>
         </div>
 
         <div class="ta-ca-controls">

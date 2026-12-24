@@ -96,6 +96,12 @@
             </select>
           </div>
 
+          <div class="lab-preset-row" aria-label="Quick educational maneuver presets">
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="50" data-dir="prograde">LEO Raise +50 m/s</button>
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="120" data-dir="retrograde">De-orbit −120 m/s</button>
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="150" data-dir="normal">Plane Change +150 m/s</button>
+          </div>
+
           <button type="button" class="cr-btn cr-btn-primary lab-run-btn" id="runManeuverBtn">
             <span>Run Simulation</span>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.5l9 5.5-9 5.5V2.5z"/></svg>
@@ -185,6 +191,7 @@
             <button type="button" class="cr-btn cr-btn-sm" id="labPlayBtn" aria-pressed="true">Pause</button>
             <button type="button" class="cr-btn cr-btn-sm" id="labPlaneBtn" aria-pressed="true">Plane</button>
             <button type="button" class="cr-btn cr-btn-sm" id="labResetCamBtn">Reset View</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="labExportReportBtn">Export Report</button>
           </div>
 
           <div class="lab-scene-legend" aria-label="Orbit legend">
@@ -216,6 +223,21 @@
           <input type="range" id="labScrub" class="cr-range" min="0" max="120" value="0" aria-label="Scrub simulation minutes" />
           <strong id="labTimeOut">+0 min</strong>
         </div>
+
+        <section class="cr-card lab-delta-card" aria-label="Baseline versus modified orbital parameters">
+          <div class="ta-card-head" style="margin-bottom:8px">
+            <div>
+              <h2 class="cr-card-title">Baseline vs Modified Comparison</h2>
+              <span class="cr-card-sub">Exact two-body RSW/RTN impulsive outputs &amp; deltas (synthetic model)</span>
+            </div>
+          </div>
+          <div class="lab-comp-table-wrap">
+            <table class="lab-comp-table lab-delta-table">
+              <thead><tr><th>Parameter</th><th>Baseline</th><th>Modified</th><th>Delta (Δ)</th></tr></thead>
+              <tbody id="labDeltaTableBody"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
     </section>
 

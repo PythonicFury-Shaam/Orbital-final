@@ -18,6 +18,10 @@ import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
 import { classifySpacecraftModel } from './spacecraft-models.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
+import { openReportPreview } from './report-export.js';
+
+const REFERENCE_FRAME = 'TEME / GMST / UTC';
+let lastAiAnalysis = null;
 
 // Mutually exclusive categories: precedence ensures every parsed object belongs to EXACTLY one bucket
 function getCategoryKey(o) {
@@ -1129,51 +1133,139 @@ function tick(nowMs) {
   requestAnimationFrame(tick);
 }
 
-// Mount AI Analyst
+// Mount AI Analyst (multi-mode with full orbital element grounding)
+function buildSelectedObjectContext() {
+  if (!selectedObject) return null;
+  const m = selectedObject.meanElements;
+  const normDeg = (v) => (Number.isFinite(v) ? Number((((v % 360) + 360) % 360).toFixed(2)) : null);
+  const st = propagateObject(selectedObject, simDate);
+  const osc = st ? stateToElements(st) : null;
+  const periodSec = osc ? orbitalPeriodSeconds(osc.a) : NaN;
+  const peKm = osc && Number.isFinite(osc.a) && Number.isFinite(osc.e) ? Math.round(osc.a * (1 - osc.e) - EARTH_RADIUS_KM) : null;
+  const apKm = osc && Number.isFinite(osc.a) && Number.isFinite(osc.e) ? Math.round(osc.a * (1 + osc.e) - EARTH_RADIUS_KM) : null;
+  const ageObj = selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate) : null;
+  return {
+    id: selectedObject.id,
+    name: selectedObject.name,
+    type: selectedObject.objectType,
+    constellation: selectedObject.constellation,
+    status: selectedObject.status,
+    regime: selectedObject.regime,
+    country: selectedObject.country,
+    referenceFrame: REFERENCE_FRAME,
+    meanAltKm: Number.isFinite(m?.meanAltKm) ? Math.round(m.meanAltKm) : null,
+    semiMajorAxisKm: osc && Number.isFinite(osc.a) ? Number(osc.a.toFixed(1)) : null,
+    perigeeAltKm: peKm,
+    apogeeAltKm: apKm,
+    eccentricity: osc && Number.isFinite(osc.e) ? Number(osc.e.toFixed(5)) : (Number.isFinite(m?.eccentricity) ? Number(m.eccentricity.toFixed(5)) : null),
+    inclinationDeg: Number.isFinite(m?.inclinationDeg) ? Number(m.inclinationDeg.toFixed(2)) : null,
+    raanDeg: m ? normDeg(m.raanDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.raan * 180) / Math.PI) : null),
+    argpDeg: m ? normDeg(m.argPericenterDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.argp * 180) / Math.PI) : null),
+    meanAnomalyDeg: m ? normDeg(m.meanAnomalyDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.meanAnomaly * 180) / Math.PI) : null),
+    meanMotionRevDay: Number.isFinite(m?.meanMotionRevPerDay) ? Number(m.meanMotionRevPerDay.toFixed(4)) : null,
+    periodMin: Number.isFinite(periodSec) ? Number((periodSec / 60).toFixed(2)) : null,
+    modelClass: classifySpacecraftModel(selectedObject).label,
+    epoch: selectedObject.epoch?.toISOString?.() || null,
+    elementAge: ageObj?.text || null,
+    propStatus: el('objPropStatus')?.textContent || null
+  };
+}
+
 mountAiAnalyst(el('aiAnalyst'), {
   title: 'AI Orbital Analyst',
-  mode: 'visualiser',
-  presets: [
-    'Summarise the selected object and orbital regime',
-    'Explain why LEO hosts the densest constellation traffic',
-    'What are the limitations of SGP4 TLE propagation?'
-  ],
-  getContext: () => {
-    let selAlt = null;
-    let selInc = null;
-    let selModel = null;
-    if (selectedObject) {
-      const m = selectedObject.meanElements;
-      selAlt = Number.isFinite(m?.meanAltKm) ? Math.round(m.meanAltKm) : null;
-      selInc = Number.isFinite(m?.inclinationDeg) ? Number(m.inclinationDeg.toFixed(1)) : null;
-      selModel = classifySpacecraftModel(selectedObject).label;
+  environment: 'observed',
+  modes: [
+    {
+      key: 'visualiser',
+      label: 'Population',
+      env: 'observed',
+      presets: [
+        'Explain why LEO hosts the densest constellation traffic',
+        'What are the limitations of SGP4 TLE propagation?'
+      ]
+    },
+    {
+      key: 'object',
+      label: 'Selected Object',
+      env: 'observed',
+      presets: [
+        'Summarise the selected object and orbital regime',
+        'Assess the element freshness and caveats for this object'
+      ]
+    },
+    {
+      key: 'general',
+      label: 'Overview',
+      env: 'observed',
+      presets: [
+        'What can and cannot be concluded from mean-element catalogues?'
+      ]
     }
-    return {
-      source: catalogData?.format || 'unknown',
-      dataState: catalogData?.partial ? 'partial' : deriveDataStatusLabel(catalogData).toLowerCase(),
-      fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
-      simulationTimeUtc: simDate.toISOString(),
-      simulationSpeed: speed,
-      clockMode,
-      totalLoaded: allObjects.length,
-      visibleCount: sceneApi.getPopulationStats().visible,
-      enabledCategories: Array.from(enabledCategories),
-      selectedObject: selectedObject ? {
-        id: selectedObject.id,
-        name: selectedObject.name,
-        type: selectedObject.objectType,
-        constellation: selectedObject.constellation,
-        status: selectedObject.status,
-        regime: selectedObject.regime,
-        country: selectedObject.country,
-        meanAltKm: selAlt,
-        inclinationDeg: selInc,
-        modelClass: selModel,
-        epoch: selectedObject.epoch?.toISOString?.() || null,
-        elementAge: selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate).text : null
-      } : null
-    };
+  ],
+  getContext: () => ({
+    source: catalogData?.format || 'unknown',
+    dataState: catalogData?.partial ? 'partial' : deriveDataStatusLabel(catalogData).toLowerCase(),
+    referenceFrame: REFERENCE_FRAME,
+    fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
+    simulationTimeUtc: simDate.toISOString(),
+    simulationSpeed: speed,
+    clockMode,
+    totalLoaded: allObjects.length,
+    visibleCount: sceneApi.getPopulationStats().visible,
+    enabledCategories: Array.from(enabledCategories),
+    selectedObject: buildSelectedObjectContext()
+  }),
+  onAnalysisComplete: (analysis) => { lastAiAnalysis = analysis; }
+});
+
+// Export Scientific Analysis Report
+el('visExportReportBtn')?.addEventListener('click', () => {
+  const sel = buildSelectedObjectContext();
+  const warnings = [];
+  const summary = catalogData?.summary || {};
+  if (sel && selectedObject?.epoch) {
+    const age = formatElementAge(selectedObject.epoch, simDate);
+    if (age.stale) warnings.push(`Selected object ${sel.name} (${sel.id}) has stale orbital elements (${age.text}).`);
   }
+  if (catalogData?.source === 'celestrak-fallback') {
+    warnings.push('Using CelesTrak GP Stations fallback dataset rather than the full KeepTrack V4 catalogue.');
+  }
+  const objects = sel ? [{
+    id: sel.id,
+    name: sel.name,
+    fields: [
+      { label: 'Category / Type', value: `${sel.constellation || sel.type || '—'} (${sel.type || '—'})` },
+      { label: 'Regime / Status', value: `${sel.regime || '—'} · ${sel.status || '—'}` },
+      { label: 'Semi-major Axis / Mean Alt', value: `${sel.semiMajorAxisKm ?? '—'} km / ${sel.meanAltKm ?? '—'} km` },
+      { label: 'Perigee / Apogee', value: `${sel.perigeeAltKm ?? '—'} / ${sel.apogeeAltKm ?? '—'} km` },
+      { label: 'Eccentricity / Inclination', value: `${sel.eccentricity ?? '—'} · ${sel.inclinationDeg ?? '—'}°` },
+      { label: 'RAAN (Ω) / Arg. Perigee (ω) / M', value: `${sel.raanDeg ?? '—'}° / ${sel.argpDeg ?? '—'}° / ${sel.meanAnomalyDeg ?? '—'}°` },
+      { label: 'Mean Motion / Period', value: `${sel.meanMotionRevDay ?? '—'} rev/d · ${sel.periodMin ?? '—'} min` },
+      { label: 'Element Epoch / Age', value: `${sel.epoch || '—'} (${sel.elementAge || '—'})` }
+    ]
+  }] : [];
+
+  openReportPreview({
+    title: sel ? `Object Telemetry Report — ${sel.name}` : '3D Orbital Population Report',
+    analysisType: sel ? 'Object Inspection (Visualiser)' : 'Population Overview (Visualiser)',
+    environment: 'observed',
+    referenceFrame: REFERENCE_FRAME,
+    provenance: [
+      { label: 'Catalogue Source', value: catalogData?.format || 'Unavailable' },
+      { label: 'Data State', value: deriveDataStatusLabel(catalogData) },
+      { label: 'Retrieved At (UTC)', value: catalogData?.fetchedAt?.toISOString?.() || 'Unavailable' },
+      { label: 'Median Element Age', value: Number.isFinite(summary.medianTleAgeHours) ? `${summary.medianTleAgeHours.toFixed(1)} hours` : 'Unavailable' },
+      { label: 'Stale Elements (>14d)', value: Number.isFinite(summary.staleTleCount) ? summary.staleTleCount.toLocaleString() : 'Unavailable' }
+    ],
+    warnings,
+    objects,
+    results: [
+      { label: 'Simulation Time (UTC)', value: simDate.toISOString(), tag: 'Locally Calculated' },
+      { label: 'Catalogue Loaded / Visible', value: `${allObjects.length.toLocaleString()} / ${sceneApi.getPopulationStats().visible.toLocaleString()}`, tag: 'Provider-Reported' },
+      { label: 'Selected Object Propagation', value: sel?.propStatus || 'No object selected', tag: 'Locally Calculated' }
+    ],
+    aiAnalysis: lastAiAnalysis
+  });
 });
 
 function updateStatusBadge(data) {

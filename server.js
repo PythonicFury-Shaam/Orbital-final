@@ -83,6 +83,8 @@ app.use((req, res, next) => {
     lower === '/package-lock.json' ||
     lower === '/bun.lock' ||
     lower === '/readme.md' ||
+    lower === '/deployment.md' ||
+    lower === '/vercel.json' ||
     lower === '/metadata.json' ||
     lower === '/server.js' ||
     lower.startsWith('/server/') ||

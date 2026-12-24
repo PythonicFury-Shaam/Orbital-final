@@ -519,6 +519,8 @@ async function fetchKeepTrackCatalogue() {
 
   const nextIndex = new Map();
   for (const rec of classified) {
+    const nRevDay = rec.elements?.meanMotionRevDay;
+    const periodMin = Number.isFinite(nRevDay) && nRevDay > 0 ? Number((1440 / nRevDay).toFixed(2)) : null;
     nextIndex.set(String(rec.id), {
       id: rec.id,
       name: rec.name,
@@ -529,13 +531,21 @@ async function fetchKeepTrackCatalogue() {
       regime: rec.regime,
       country: rec.country,
       source: rec.source,
+      elementType: 'SGP4/SDP4 mean elements (not osculating)',
+      referenceFrame: 'TEME / GMST / UTC',
       epochIso: rec.epochMs ? new Date(rec.epochMs).toISOString() : null,
+      epochMs: rec.epochMs || null,
+      semiMajorAxisKm: Number.isFinite(rec.elements?.semiMajorAxisKm) ? Number(rec.elements.semiMajorAxisKm.toFixed(1)) : null,
       meanAltKm: Number.isFinite(rec.elements?.meanAltKm) ? Math.round(rec.elements.meanAltKm) : null,
       perigeeAltKm: Number.isFinite(rec.elements?.perigeeAltKm) ? Math.round(rec.elements.perigeeAltKm) : null,
       apogeeAltKm: Number.isFinite(rec.elements?.apogeeAltKm) ? Math.round(rec.elements.apogeeAltKm) : null,
       inclinationDeg: Number.isFinite(rec.elements?.incDeg) ? Number(rec.elements.incDeg.toFixed(2)) : null,
+      raanDeg: Number.isFinite(rec.elements?.raanDeg) ? Number(rec.elements.raanDeg.toFixed(2)) : null,
+      argpDeg: Number.isFinite(rec.elements?.argpDeg) ? Number(rec.elements.argpDeg.toFixed(2)) : null,
+      meanAnomalyDeg: Number.isFinite(rec.elements?.meanAnomalyDeg) ? Number(rec.elements.meanAnomalyDeg.toFixed(2)) : null,
       eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null,
-      meanMotionRevDay: Number.isFinite(rec.elements?.meanMotionRevDay) ? Number(rec.elements.meanMotionRevDay.toFixed(4)) : null
+      meanMotionRevDay: Number.isFinite(nRevDay) ? Number(nRevDay.toFixed(4)) : null,
+      periodMin
     });
   }
 
@@ -597,6 +607,8 @@ async function fetchFallbackCatalogue(reason) {
   });
   const nextIndex = new Map();
   for (const rec of classified) {
+    const nRevDay = rec.elements?.meanMotionRevDay;
+    const periodMin = Number.isFinite(nRevDay) && nRevDay > 0 ? Number((1440 / nRevDay).toFixed(2)) : null;
     nextIndex.set(String(rec.id), {
       id: rec.id,
       name: rec.name,
@@ -607,10 +619,21 @@ async function fetchFallbackCatalogue(reason) {
       regime: rec.regime,
       country: rec.country,
       source: rec.source,
+      elementType: 'SGP4/SDP4 mean elements (not osculating)',
+      referenceFrame: 'TEME / GMST / UTC',
       epochIso: rec.epochMs ? new Date(rec.epochMs).toISOString() : null,
+      epochMs: rec.epochMs || null,
+      semiMajorAxisKm: Number.isFinite(rec.elements?.semiMajorAxisKm) ? Number(rec.elements.semiMajorAxisKm.toFixed(1)) : null,
       meanAltKm: Number.isFinite(rec.elements?.meanAltKm) ? Math.round(rec.elements.meanAltKm) : null,
+      perigeeAltKm: Number.isFinite(rec.elements?.perigeeAltKm) ? Math.round(rec.elements.perigeeAltKm) : null,
+      apogeeAltKm: Number.isFinite(rec.elements?.apogeeAltKm) ? Math.round(rec.elements.apogeeAltKm) : null,
       inclinationDeg: Number.isFinite(rec.elements?.incDeg) ? Number(rec.elements.incDeg.toFixed(2)) : null,
-      eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null
+      raanDeg: Number.isFinite(rec.elements?.raanDeg) ? Number(rec.elements.raanDeg.toFixed(2)) : null,
+      argpDeg: Number.isFinite(rec.elements?.argpDeg) ? Number(rec.elements.argpDeg.toFixed(2)) : null,
+      meanAnomalyDeg: Number.isFinite(rec.elements?.meanAnomalyDeg) ? Number(rec.elements.meanAnomalyDeg.toFixed(2)) : null,
+      eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null,
+      meanMotionRevDay: Number.isFinite(nRevDay) ? Number(nRevDay.toFixed(4)) : null,
+      periodMin
     });
   }
   cache.cataloguePayload = fallbackStr;
