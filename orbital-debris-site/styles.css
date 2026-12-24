@@ -97,12 +97,11 @@ body.cinematic-home{background:#02060e}
 .hero-play-btn:hover{border-color:var(--cyan);background:rgba(8,28,44,.95);transform:translate(-50%,-50%) scale(1.03)}
 .hero-play-icon{color:var(--cyan);font-size:12px}
 
-/* Three-stage independent editorial storytelling container — never driven by scroll */
-.story-stages{position:absolute;z-index:4;left:5.5%;right:5.5%;bottom:clamp(112px,15.5vh,164px);max-width:600px;min-height:220px;display:flex;align-items:flex-end;pointer-events:none}
+/* Three-stage text container strictly synchronised to the 7.25s video timeline — never driven by scroll */
+.story-stages{position:absolute;z-index:4;left:5.5%;right:5.5%;bottom:clamp(112px,15.5vh,164px);max-width:600px;min-height:190px;display:flex;align-items:flex-end;pointer-events:none}
 
-.intro-stage{position:absolute;left:0;bottom:0;width:100%;opacity:0;visibility:hidden;transform:translate3d(0,16px,0);transition:opacity 1s cubic-bezier(.22,.61,.36,1),transform 1.05s cubic-bezier(.22,.61,.36,1),visibility 1s}
-.intro-stage.is-active{opacity:1;visibility:visible;transform:translate3d(0,0,0)}
-.intro-stage.is-exiting{opacity:0;visibility:hidden;transform:translate3d(0,-12px,0);transition:opacity .88s cubic-bezier(.4,0,.2,1),transform .92s cubic-bezier(.4,0,.2,1),visibility .88s}
+/* Opacity & transform are driven directly per frame from video.currentTime (zero CSS transition drift) */
+.intro-stage{position:absolute;left:0;bottom:0;width:100%;opacity:0;visibility:hidden;transform:translate3d(0,10px,0);will-change:opacity,transform}
 
 .hero-title{margin:0;font-size:clamp(50px,7.6vw,106px);line-height:.9;letter-spacing:-.058em;font-weight:500;color:#f5f9fc;text-shadow:0 4px 28px rgba(2,6,14,.68);text-wrap:balance}
 .hero-tagline{margin:14px 0 0;font-size:clamp(18px,1.9vw,25px);font-weight:300;font-style:italic;color:#dff1fa;letter-spacing:-.01em;text-shadow:0 2px 18px rgba(2,6,14,.74)}
@@ -111,25 +110,16 @@ body.cinematic-home{background:#02060e}
 .stage-headline{margin:0;font-size:clamp(34px,4.8vw,64px);line-height:1.02;letter-spacing:-.048em;font-weight:400;color:#f4f9fd;text-shadow:0 4px 26px rgba(2,6,14,.72);text-wrap:balance}
 .stage-headline em{font-style:normal;color:var(--cyan)}
 
-.stage-desc{margin:18px 0 0;max-width:520px;font-size:clamp(14px,1.18vw,17px);line-height:1.68;font-weight:300;color:#d6e4f0;text-shadow:0 2px 18px rgba(2,6,14,.82)}
+.stage-desc{margin:14px 0 0;max-width:520px;font-size:clamp(15px,1.25vw,18px);line-height:1.6;font-weight:300;color:#d6e4f0;text-shadow:0 2px 18px rgba(2,6,14,.82)}
 
-/* Stage 1 description gentle reveal inside its dwell window */
-.stage-desc-delayed{opacity:0;transform:translate3d(0,8px,0);transition:opacity .85s cubic-bezier(.22,.61,.36,1),transform .9s cubic-bezier(.22,.61,.36,1)}
-.stage-desc-delayed.is-revealed{opacity:1;transform:translate3d(0,0,0)}
-
-/* Stage 3 borderless typographic capability list (no cards, no links, no duplicate nav) */
-.stage-capabilities{margin:20px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,max-content));gap:11px 30px}
-.stage-capabilities li{position:relative;padding-left:18px;font:400 11.5px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:#dfecf6;text-shadow:0 2px 14px rgba(2,6,14,.84);opacity:0;transform:translate3d(0,10px,0);transition:opacity .65s cubic-bezier(.22,.61,.36,1),transform .7s cubic-bezier(.22,.61,.36,1)}
+/* Stage 3 borderless typographic capability list — all 4 visible immediately inside the fade-in window */
+.stage-capabilities{margin:16px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,max-content));gap:13px 32px}
+.stage-capabilities li{position:relative;padding-left:18px;font:400 12px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:#eaf4fb;text-shadow:0 2px 14px rgba(2,6,14,.86)}
 .stage-capabilities li::before{content:'';position:absolute;left:0;top:.62em;width:9px;height:1px;background:var(--cyan)}
-.intro-stage.is-active .stage-capabilities li{opacity:1;transform:translate3d(0,0,0)}
-.intro-stage.is-active .stage-capabilities li:nth-child(1){transition-delay:.24s}
-.intro-stage.is-active .stage-capabilities li:nth-child(2){transition-delay:.38s}
-.intro-stage.is-active .stage-capabilities li:nth-child(3){transition-delay:.52s}
-.intro-stage.is-active .stage-capabilities li:nth-child(4){transition-delay:.66s}
 
-/* Subtle passive 3-state progress hairlines in bottom-left (reflects independent text loop) */
+/* Subtle passive 3-state progress hairlines in bottom-left (mirrors exact video-synchronised state) */
 .stage-ticks{position:absolute;z-index:5;left:5.5%;bottom:clamp(28px,4.5vh,44px);display:flex;align-items:center;gap:8px;pointer-events:none;transition:opacity .28s ease}
-.stage-ticks span{display:block;width:18px;height:2px;background:rgba(214,230,245,.26);transition:background .42s ease,width .42s cubic-bezier(.22,.61,.36,1)}
+.stage-ticks span{display:block;width:18px;height:2px;background:rgba(214,230,245,.26);transition:background .22s ease,width .22s ease}
 .stage-ticks span.is-active{width:34px;background:var(--cyan)}
 .hero[data-phase="portal"] .stage-ticks{opacity:0;visibility:hidden}
 

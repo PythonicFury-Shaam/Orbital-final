@@ -19,7 +19,7 @@
   <main>
     <!-- Full-viewport looping cinematic introduction with scroll-driven portal into the actual 3D Visualiser -->
     <div class="journey-stage" id="journeyStage">
-      <section class="hero journey-viewport" id="home" data-state="initializing" data-phase="loop" data-intro-stage="1" data-cue="visible" aria-label="ORBITAL cinematic space introduction">
+      <section class="hero journey-viewport" id="home" data-state="initializing" data-phase="loop" data-intro-stage="0" data-cue="visible" aria-label="ORBITAL cinematic space introduction">
         <div class="hero-media" aria-hidden="true">
           <!-- Static wide Earth frame deferred until video starts (or immediately on scroll/fallback/reduced-motion) -->
           <img
@@ -80,39 +80,36 @@
           <span>PLAY VIDEO</span>
         </button>
 
-        <!-- Three-stage independently looping cinematic text sequence (completely decoupled from video loop & scroll) -->
+        <!-- Three-stage text sequence strictly synchronised to the 7.25s video loop (hidden 0.0–2.6s, completes by 7.12s) -->
         <div class="story-stages" id="heroContent" aria-live="off">
-          <!-- Text State 1 — ORBITAL Introduction -->
-          <div class="intro-stage is-active" id="stage1" data-stage="1" aria-hidden="false">
+          <!-- Text State 1 — ORBITAL Introduction (2.60s–4.06s) -->
+          <div class="intro-stage" id="stage1" data-stage="1" aria-hidden="true">
             <h1 class="hero-title">ORBITAL</h1>
             <p class="hero-tagline">Understanding the space around us.</p>
-            <p class="stage-desc stage-desc-delayed is-revealed" id="stage1Desc">An interactive platform for exploring satellite activity, orbital congestion, and the environment above Earth.</p>
           </div>
 
-          <!-- Text State 2 — The Problem -->
+          <!-- Text State 2 — The Problem (4.08s–5.64s) -->
           <div class="intro-stage" id="stage2" data-stage="2" aria-hidden="true">
             <p class="stage-kicker">A CHANGING ORBITAL ENVIRONMENT</p>
             <h2 class="stage-headline">Earth’s orbit is<br>not <em>empty.</em></h2>
-            <p class="stage-desc">Active satellites share crowded orbital regions with defunct spacecraft, spent rocket stages, and fragments left behind by past missions. At high speeds, even a small fragment poses risk — and a collision can create debris that compounds future danger.</p>
+            <p class="stage-desc">Active satellites, defunct spacecraft, and debris share crowded orbits.</p>
           </div>
 
-          <!-- Text State 3 — How ORBITAL Works -->
+          <!-- Text State 3 — How ORBITAL Works (5.66s–7.12s) -->
           <div class="intro-stage" id="stage3" data-stage="3" aria-hidden="true">
             <p class="stage-kicker">UNDERSTANDING ORBITAL ACTIVITY</p>
-            <h2 class="stage-headline">One view of a<br><em>crowded</em> sky.</h2>
-            <p class="stage-desc">ORBITAL brings together the tools needed to monitor and explore Earth’s orbital environment.</p>
             <ul class="stage-capabilities" aria-label="Platform capabilities">
               <li>3D orbital visualisation</li>
-              <li>Satellite traffic analysis</li>
+              <li>Traffic analysis</li>
               <li>Trajectory investigation</li>
-              <li>AI-assisted orbital analysis</li>
+              <li>AI-assisted analysis</li>
             </ul>
           </div>
         </div>
 
-        <!-- Subtle passive stage progress ticks (not interactive navigation) -->
+        <!-- Subtle passive stage progress ticks (mirrors exact video-synchronised state) -->
         <div class="stage-ticks" id="stageTicks" aria-hidden="true">
-          <span class="is-active" data-tick="1"></span>
+          <span data-tick="1"></span>
           <span data-tick="2"></span>
           <span data-tick="3"></span>
         </div>
