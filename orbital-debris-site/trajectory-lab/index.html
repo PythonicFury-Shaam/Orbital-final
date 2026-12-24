@@ -62,7 +62,7 @@
       <div class="lab-cr-left">
         <div class="lab-heading-block">
           <h1>Trajectory Lab</h1>
-          <p>Experiment with orbital mechanics and test scenarios in a clean two-body sandbox.</p>
+          <p>Computational experimentation environment for idealised two-body mechanics — not a real-time orbital prediction service.</p>
           <span class="lab-synth-badge">SYNTHETIC SCENARIO · IDEALISED TWO-BODY MODEL</span>
         </div>
 
@@ -81,7 +81,7 @@
               <output class="lab-field-val" id="dvOut">100 m/s</output>
             </div>
             <input type="range" id="dvRange" class="cr-range" min="0" max="500" step="5" value="100" />
-            <div class="lab-help-text" id="tipDv" hidden>Impulsive velocity change applied instantaneously at the spacecraft's current position in the RSW/RTN frame. Prograde raises apoapsis; retrograde lowers periapsis.</div>
+            <div class="lab-help-text" id="tipDv" hidden>Impulsive velocity change applied instantaneously at the spacecraft's current position in the RSW/RTN frame. Prograde raises apoapsis; retrograde lowers periapsis. This idealised two-body model omits atmospheric drag and does not simulate atmospheric re-entry or predict de-orbit lifetime.</div>
           </div>
 
           <div class="lab-field">
@@ -100,7 +100,7 @@
 
           <div class="lab-preset-row" aria-label="Quick educational maneuver presets">
             <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="50" data-dir="prograde">LEO Raise +50 m/s</button>
-            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="120" data-dir="retrograde">De-orbit −120 m/s</button>
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="120" data-dir="retrograde">Perigee-lowering impulse</button>
             <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="150" data-dir="normal">Plane Change +150 m/s</button>
           </div>
 

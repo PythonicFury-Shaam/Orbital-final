@@ -248,7 +248,7 @@ function runManeuver() {
     const pe = modElements.a * (1 - modElements.e) - EARTH_RADIUS_KM;
     const ap = modElements.a * (1 + modElements.e) - EARTH_RADIUS_KM;
     el('maneuverNote').textContent = pe < 120
-      ? `Warning: periapsis drops to ${Math.round(pe)} km (sub-orbital / rapid reentry).`
+      ? `Note: idealised perigee drops to ${Math.round(pe)} km. This two-body model omits atmospheric drag and does not simulate re-entry or predict de-orbit lifetime.`
       : `Applied ${lastAppliedDv} m/s ${lastAppliedDir} in RSW frame. New Pe ${Math.round(pe)} km / Ap ${Math.round(ap)} km.`;
     rebuildOrbits();
   } catch (err) {
