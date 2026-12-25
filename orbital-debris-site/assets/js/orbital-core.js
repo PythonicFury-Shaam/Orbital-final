@@ -878,8 +878,17 @@ export async function askOrbitalAnalystStream({
     'EMPTY_QUESTION',
     'INVALID_REQUEST',
     'MODEL_UNAVAILABLE',
-    'PAYLOAD_TOO_LARGE'
+    'PAYLOAD_TOO_LARGE',
+    'TIMEOUT',
+    'SERVICE_UNAVAILABLE',
+    'UPSTREAM_INTERNAL',
+    'CONNECTION_ERROR',
+    'UPSTREAM_ERROR',
+    'INCOMPLETE_RESPONSE',
+    'BUDGET_EXCEEDED',
+    'STREAM_CANCELLED'
   ]);
+  const EARLY_FALLBACK_MAX_MS = 10000;
 
   const tryNonStreamingFallback = async (reasonErr) => {
     if (signal?.aborted || reasonErr?.name === 'AbortError') throw reasonErr;
@@ -925,14 +934,21 @@ export async function askOrbitalAnalystStream({
         const err = new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
         err.code = json.code || `HTTP_${response.status}`;
         err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
-        // If streaming route is specifically unsupported/misrouted (404/502/504), try non-streaming once
-        if (response.status === 404 || response.status === 502 || response.status === 504) {
+        err.requestId = json.requestId || response.headers.get('x-request-id') || null;
+        // Only fall back when the streaming route itself is missing (404) or returned an unstructured 502/504 gateway error.
+        if (response.status === 404 || (!json.code && (response.status === 502 || response.status === 504))) {
           return await tryNonStreamingFallback(err);
         }
         throw err;
       }
       const answer = typeof json.answer === 'string' ? json.answer : '';
-      if (!answer) return await tryNonStreamingFallback(new Error('AI service returned an empty response.'));
+      if (!answer) {
+        const err = new Error('AI service returned an empty response. Please retry.');
+        err.code = 'EMPTY_RESPONSE';
+        err.retryable = true;
+        err.requestId = json.requestId || response.headers.get('x-request-id') || null;
+        throw err;
+      }
       if (onMeta) onMeta(json);
       if (onDelta) onDelta(answer, answer);
       return {
@@ -987,6 +1003,8 @@ export async function askOrbitalAnalystStream({
         const err = new Error(parsed?.error || 'AI stream interrupted.');
         err.code = parsed?.code || 'STREAM_ERROR';
         err.retryable = Boolean(parsed?.retryable ?? true);
+        err.requestId = parsed?.requestId || metaInfo.requestId || response.headers.get('x-request-id') || null;
+        err.fromServerEvent = true;
         throw err;
       }
     };
@@ -1007,7 +1025,13 @@ export async function askOrbitalAnalystStream({
       const err = new Error('The AI model returned an empty stream. Please retry.');
       err.code = 'EMPTY_RESPONSE';
       err.retryable = true;
-      return await tryNonStreamingFallback(err);
+      err.requestId = doneInfo.requestId || metaInfo.requestId || response.headers.get('x-request-id') || null;
+      const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart;
+      // Only fall back on an early unexpected EOF before an explicit server `done` event.
+      if (!Object.keys(doneInfo).length && elapsedMs < EARLY_FALLBACK_MAX_MS) {
+        return await tryNonStreamingFallback(err);
+      }
+      throw err;
     }
 
     return {
@@ -1019,14 +1043,13 @@ export async function askOrbitalAnalystStream({
       totalMs: doneInfo.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
     };
   } catch (err) {
-    if (!receivedAnyDelta && !signal?.aborted && err?.name !== 'AbortError' && !NON_FALLBACK_CODES.has(err?.code)) {
-      if (err?.code === 'EMPTY_RESPONSE' || err?.code === 'STREAM_ERROR') {
-        try {
-          return await tryNonStreamingFallback(err);
-        } catch {
-          throw err;
-        }
-      }
+    // Never issue a redundant non-streaming request after an explicit server SSE error event.
+    if (err?.fromServerEvent || receivedAnyDelta || signal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
+    const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart;
+    if (!NON_FALLBACK_CODES.has(err?.code) && err?.code === 'STREAM_ERROR' && elapsedMs < EARLY_FALLBACK_MAX_MS) {
+      return await tryNonStreamingFallback(err);
     }
     throw err;
   } finally {

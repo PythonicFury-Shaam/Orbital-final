@@ -443,7 +443,9 @@ function extractUpstreamStatus(error) {
 function sanitizeLogMessage(value, maxLen = 240) {
   const raw = value instanceof Error
     ? value.message
-    : (typeof value === 'string' ? value : String(value ?? ''));
+    : (typeof value?.message === 'string'
+      ? value.message
+      : (typeof value === 'string' ? value : String(value ?? '')));
   const redacted = raw
     .replace(/[\r\n\t\u0000-\u001F\u007F]+/g, ' ')
     .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_KEY]')
@@ -472,6 +474,72 @@ function isConnectionError(error, message) {
   if (name === 'APIConnectionError' || name === 'ConnectionError') return true;
   if (code && CONNECTION_ERROR_CODES.has(code)) return true;
   return /ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed/i.test(message);
+}
+
+const UNSUCCESSFUL_TERMINAL_STATUSES = {
+  failed: {
+    statusCode: 502,
+    code: 'UPSTREAM_ERROR',
+    retryable: true,
+    message: 'AI analysis failed upstream before producing a complete response. Please retry.',
+    logMessage: 'Stream ended with terminal status: failed'
+  },
+  incomplete: {
+    statusCode: 502,
+    code: 'INCOMPLETE_RESPONSE',
+    retryable: true,
+    message: 'AI analysis ended before generating a complete response. Please retry or shorten your question.',
+    logMessage: 'Stream ended with terminal status: incomplete'
+  },
+  cancelled: {
+    statusCode: 502,
+    code: 'STREAM_CANCELLED',
+    retryable: true,
+    message: 'AI analysis was cancelled upstream before producing a complete response. Please retry.',
+    logMessage: 'Stream ended with terminal status: cancelled'
+  },
+  budget_exceeded: {
+    statusCode: 429,
+    code: 'BUDGET_EXCEEDED',
+    retryable: false,
+    message: 'AI analysis exceeded its generation budget before producing a complete response. Please shorten your question.',
+    logMessage: 'Stream ended with terminal status: budget_exceeded'
+  }
+};
+
+function extractUsageSummary(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const out = {};
+  for (const key of ['total_input_tokens', 'total_output_tokens', 'total_thought_tokens', 'total_cached_tokens', 'total_tokens']) {
+    if (typeof usage[key] === 'number' && Number.isFinite(usage[key])) {
+      out[key] = usage[key];
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function parseStreamErrorEvent(event) {
+  const rawErr = event?.error && typeof event.error === 'object' ? event.error : {};
+  const rawCode = typeof rawErr.code === 'string' || typeof rawErr.code === 'number'
+    ? String(rawErr.code).trim()
+    : '';
+  const rawMsg = typeof rawErr.message === 'string' ? rawErr.message.trim() : '';
+  const numericCode = /^\d{3}$/.test(rawCode) ? parseHttpStatus(Number(rawCode)) : null;
+  const status = numericCode ?? parseHttpStatus(rawErr.status) ?? parseHttpStatus(rawErr.statusCode);
+  return {
+    name: 'InteractionStreamError',
+    code: rawCode || undefined,
+    status: status ?? undefined,
+    message: [rawCode, rawMsg].filter(Boolean).join(': ') || 'Upstream AI stream error'
+  };
+}
+
+function classifyTerminalStatus(status) {
+  if (typeof status !== 'string') return null;
+  const key = status.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(UNSUCCESSFUL_TERMINAL_STATUSES, key)
+    ? UNSUCCESSFUL_TERMINAL_STATUSES[key]
+    : null;
 }
 
 function classifyUpstreamError(error) {
@@ -727,6 +795,25 @@ async function handleAnalyze(req, res) {
     let emittedAny = false;
     let attempt = 0;
     const upstreamStartMs = Date.now();
+    const eventCounts = Object.create(null);
+    let eventCountKeys = 0;
+    let lastInteractionStatus = null;
+    let streamError = null;
+    let thoughtSummaryCount = 0;
+    let nonTextDeltaCount = 0;
+    let usageSummary = null;
+
+    const buildStreamDiagnostics = () => {
+      const diag = {
+        eventCounts: { ...eventCounts },
+        lastStatus: lastInteractionStatus,
+        hasText: emittedAny,
+        thoughtSummaryCount,
+        nonTextDeltaCount
+      };
+      if (usageSummary) diag.usage = usageSummary;
+      return diag;
+    };
 
     try {
       let stream;
@@ -777,14 +864,48 @@ async function handleAnalyze(req, res) {
 
       for await (const event of stream) {
         if (clientClosed || abortController.signal.aborted) break;
-        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
-          if (firstTokenMs === null) firstTokenMs = Date.now() - reqStartMs;
-          emittedAny = true;
-          writeSse(res, 'delta', { text: event.delta.text });
+        if (!event || typeof event !== 'object') continue;
+        const eventType = typeof event.event_type === 'string' && event.event_type
+          ? event.event_type.slice(0, 48)
+          : 'unknown';
+        if (Object.prototype.hasOwnProperty.call(eventCounts, eventType)) {
+          eventCounts[eventType] += 1;
+        } else if (eventCountKeys < 16) {
+          eventCounts[eventType] = 1;
+          eventCountKeys += 1;
+        }
+
+        if (eventType === 'step.delta') {
+          if (event.delta?.type === 'text' && event.delta.text) {
+            if (firstTokenMs === null) firstTokenMs = Date.now() - reqStartMs;
+            emittedAny = true;
+            writeSse(res, 'delta', { text: event.delta.text });
+          } else if (event.delta?.type === 'thought_summary') {
+            thoughtSummaryCount += 1;
+            nonTextDeltaCount += 1;
+          } else if (event.delta?.type) {
+            nonTextDeltaCount += 1;
+          }
+        } else if (eventType === 'interaction.status_update') {
+          if (typeof event.status === 'string' && event.status) {
+            lastInteractionStatus = event.status.slice(0, 48);
+          }
+          const u = extractUsageSummary(event.usage);
+          if (u) usageSummary = u;
+        } else if (eventType === 'interaction.completed') {
+          if (typeof event.interaction?.status === 'string' && event.interaction.status) {
+            lastInteractionStatus = event.interaction.status.slice(0, 48);
+          }
+          const u = extractUsageSummary(event.interaction?.usage);
+          if (u) usageSummary = u;
+        } else if (eventType === 'error') {
+          streamError = parseStreamErrorEvent(event);
+          break;
         }
       }
 
       if (!clientClosed) {
+        const terminalFailure = classifyTerminalStatus(lastInteractionStatus);
         if (abortController.signal.aborted) {
           const abortReason = abortController.signal.reason || new Error('Upstream AI stream timeout');
           const info = classifyUpstreamError(abortReason);
@@ -807,12 +928,74 @@ async function handleAnalyze(req, res) {
             errorName: sanitizeLogMessage(abortReason?.name || '', 64) || null,
             errorMessage: sanitizeLogMessage(abortReason),
             retryable: info.retryable,
-            aborted: true
+            aborted: true,
+            streamDiagnostics: buildStreamDiagnostics()
           });
           writeSse(res, 'error', {
             error: info.message,
             code: info.code,
             retryable: info.retryable,
+            mode,
+            requestId
+          });
+        } else if (streamError) {
+          const info = classifyUpstreamError(streamError);
+          logAiEvent('error', {
+            event: 'ai_analyst_error',
+            requestId,
+            route: '/api/ai/stream',
+            stream: true,
+            model: DEFAULT_MODEL,
+            mode,
+            thinkingLevel,
+            dataState,
+            attempt: attempt,
+            warmMs,
+            upstreamMs: Date.now() - upstreamStartMs,
+            totalMs: Date.now() - reqStartMs,
+            errorCode: info.code,
+            httpStatus: info.statusCode,
+            upstreamStatus: info.upstreamStatus,
+            errorName: sanitizeLogMessage(streamError.name || '', 64) || null,
+            errorMessage: sanitizeLogMessage(streamError),
+            retryable: info.retryable,
+            aborted: false,
+            streamDiagnostics: buildStreamDiagnostics()
+          });
+          writeSse(res, 'error', {
+            error: info.message,
+            code: info.code,
+            retryable: info.retryable,
+            mode,
+            requestId
+          });
+        } else if (terminalFailure) {
+          logAiEvent('error', {
+            event: 'ai_analyst_error',
+            requestId,
+            route: '/api/ai/stream',
+            stream: true,
+            model: DEFAULT_MODEL,
+            mode,
+            thinkingLevel,
+            dataState,
+            attempt: attempt,
+            warmMs,
+            upstreamMs: Date.now() - upstreamStartMs,
+            totalMs: Date.now() - reqStartMs,
+            errorCode: terminalFailure.code,
+            httpStatus: terminalFailure.statusCode,
+            upstreamStatus: null,
+            errorName: 'InteractionTerminalStatus',
+            errorMessage: terminalFailure.logMessage,
+            retryable: terminalFailure.retryable,
+            aborted: false,
+            streamDiagnostics: buildStreamDiagnostics()
+          });
+          writeSse(res, 'error', {
+            error: terminalFailure.message,
+            code: terminalFailure.code,
+            retryable: terminalFailure.retryable,
             mode,
             requestId
           });
@@ -834,9 +1017,12 @@ async function handleAnalyze(req, res) {
             httpStatus: 502,
             upstreamStatus: null,
             errorName: null,
-            errorMessage: 'Stream completed without text delta',
+            errorMessage: thoughtSummaryCount > 0 || nonTextDeltaCount > 0
+              ? 'Stream completed with non-text events only'
+              : 'Stream completed without text delta',
             retryable: true,
-            aborted: false
+            aborted: false,
+            streamDiagnostics: buildStreamDiagnostics()
           });
           writeSse(res, 'error', {
             error: 'The AI model returned an empty response. Please retry.',
@@ -881,7 +1067,8 @@ async function handleAnalyze(req, res) {
           errorName: sanitizeLogMessage(error?.name || '', 64) || null,
           errorMessage: sanitizeLogMessage(error),
           retryable: info.retryable,
-          aborted: abortController.signal.aborted
+          aborted: abortController.signal.aborted,
+          streamDiagnostics: buildStreamDiagnostics()
         });
         writeSse(res, 'error', {
           error: info.message,
@@ -1031,5 +1218,7 @@ module.exports = {
   extractUpstreamStatus,
   isTransientError,
   sanitizeLogMessage,
-  resolveRequestId
+  resolveRequestId,
+  parseStreamErrorEvent,
+  classifyTerminalStatus
 };

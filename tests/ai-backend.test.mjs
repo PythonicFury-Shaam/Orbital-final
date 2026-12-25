@@ -607,3 +607,283 @@ describe('Stage 3.6 observability, status extraction, classification & correlati
     }
   });
 });
+
+describe('Stage 3.9 streaming event handling & frontend fallback regression checks', () => {
+  test('server/ai.js handles in-stream errors, terminal statuses, thought-only streams, empty completed streams, and happy streams', async () => {
+    const aiModulePath = require.resolve('../server/ai.js');
+    const genaiPath = require.resolve('@google/genai');
+    const origAiEntry = require.cache[aiModulePath];
+    const origGenaiEntry = require.cache[genaiPath];
+    const prevKey = process.env.GEMINI_API_KEY;
+    const origWarn = console.warn;
+    const origError = console.error;
+    process.env.GEMINI_API_KEY = 'test-only-key';
+
+    const warnLogs = [];
+    const errorLogs = [];
+    console.warn = (line) => { warnLogs.push(JSON.parse(String(line))); };
+    console.error = (line) => { errorLogs.push(JSON.parse(String(line))); };
+
+    let streamEvents = [];
+    function makeMockRes() {
+      const chunks = [];
+      const headers = {};
+      return {
+        statusCode: 200,
+        writableEnded: false,
+        destroyed: false,
+        headers,
+        status(code) { this.statusCode = code; return this; },
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+        flushHeaders() {},
+        on() {},
+        off() {},
+        write(chunk) { chunks.push(String(chunk)); },
+        end(chunk) { if (chunk) chunks.push(String(chunk)); this.writableEnded = true; },
+        text() { return chunks.join(''); }
+      };
+    }
+
+    function parseSse(raw) {
+      return raw.split('\n\n').filter(Boolean).map((block) => {
+        const ev = (block.match(/^event: (\S+)/m) || [])[1];
+        const dataStr = (block.match(/^data: (.+)$/m) || [])[1];
+        return { ev, data: dataStr ? JSON.parse(dataStr) : null };
+      });
+    }
+
+    class MockGoogleGenAI {
+      constructor() {
+        this.interactions = {
+          create: async () => (async function* () {
+            for (const ev of streamEvents) yield ev;
+          })()
+        };
+      }
+    }
+
+    try {
+      require.cache[genaiPath] = { id: genaiPath, filename: genaiPath, loaded: true, exports: { GoogleGenAI: MockGoogleGenAI } };
+      delete require.cache[aiModulePath];
+      const mockedAi = require('../server/ai.js');
+
+      const runCase = async (reqId, events) => {
+        streamEvents = events;
+        warnLogs.length = 0;
+        errorLogs.length = 0;
+        const res = makeMockRes();
+        await mockedAi.handleAnalyze(
+          { body: { mode: 'trajectory', question: 'Test stream case', stream: true }, headers: { accept: 'text/event-stream', 'x-request-id': reqId } },
+          res
+        );
+        return { res, sse: parseSse(res.text()), errors: [...errorLogs], warns: [...warnLogs] };
+      };
+
+      // 1. In-stream 503 error event
+      const c1 = await runCase('st39-err-503-01', [
+        { event_type: 'interaction.created' },
+        { event_type: 'error', error: { code: '503', message: 'Overloaded AIzaSySecretStreamKey1234' } },
+        { event_type: 'step.delta', delta: { type: 'text', text: 'Should not emit' } }
+      ]);
+      const e1 = c1.sse.find((x) => x.ev === 'error');
+      assert.equal(c1.sse.filter((x) => x.ev === 'delta').length, 0);
+      assert.equal(e1.data.code, 'SERVICE_UNAVAILABLE');
+      assert.equal(e1.data.requestId, 'st39-err-503-01');
+      assert.equal(c1.errors.length, 1);
+      assert.equal(c1.errors[0].upstreamStatus, 503);
+      assert.equal(c1.errors[0].streamDiagnostics.eventCounts.error, 1);
+      assert.ok(!c1.errors[0].errorMessage.includes('AIzaSySecretStreamKey1234'));
+      assert.match(c1.errors[0].errorMessage, /\[REDACTED_KEY\]/);
+
+      // 2. In-stream RESOURCE_EXHAUSTED error event
+      const c2 = await runCase('st39-err-429-02', [
+        { event_type: 'interaction.created' },
+        { event_type: 'error', error: { code: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' } }
+      ]);
+      assert.equal(c2.sse.find((x) => x.ev === 'error').data.code, 'RATE_LIMIT');
+      assert.equal(c2.errors[0].requestId, 'st39-err-429-02');
+      assert.equal(c2.errors[0].errorCode, 'RATE_LIMIT');
+
+      // 3. interaction.completed with failed status
+      const c3 = await runCase('st39-failed-03', [
+        { event_type: 'interaction.created' },
+        { event_type: 'interaction.completed', interaction: { id: 'i1', status: 'failed' } }
+      ]);
+      assert.equal(c3.sse.find((x) => x.ev === 'error').data.code, 'UPSTREAM_ERROR');
+      assert.equal(c3.errors[0].streamDiagnostics.lastStatus, 'failed');
+      assert.equal(c3.errors[0].requestId, 'st39-failed-03');
+
+      // 4. interaction.completed with incomplete status
+      const c4 = await runCase('st39-incomplete-04', [
+        { event_type: 'interaction.created' },
+        { event_type: 'interaction.completed', interaction: { id: 'i2', status: 'incomplete' } }
+      ]);
+      assert.equal(c4.sse.find((x) => x.ev === 'error').data.code, 'INCOMPLETE_RESPONSE');
+      assert.equal(c4.errors[0].streamDiagnostics.lastStatus, 'incomplete');
+      assert.equal(c4.errors[0].requestId, 'st39-incomplete-04');
+
+      // 5. interaction.completed with cancelled status
+      const c5 = await runCase('st39-cancelled-05', [
+        { event_type: 'interaction.created' },
+        { event_type: 'interaction.completed', interaction: { id: 'i3', status: 'cancelled' } }
+      ]);
+      assert.equal(c5.sse.find((x) => x.ev === 'error').data.code, 'STREAM_CANCELLED');
+      assert.equal(c5.errors[0].streamDiagnostics.lastStatus, 'cancelled');
+
+      // 6. budget_exceeded terminal status (via status_update + usage)
+      const c6 = await runCase('st39-budget-06', [
+        { event_type: 'interaction.created' },
+        { event_type: 'interaction.status_update', interaction_id: 'i4', status: 'budget_exceeded', usage: { total_input_tokens: 120, total_thought_tokens: 800 } },
+        { event_type: 'interaction.completed', interaction: { id: 'i4', status: 'budget_exceeded' } }
+      ]);
+      const e6 = c6.sse.find((x) => x.ev === 'error');
+      assert.equal(e6.data.code, 'BUDGET_EXCEEDED');
+      assert.equal(e6.data.retryable, false);
+      assert.equal(c6.errors[0].streamDiagnostics.usage.total_thought_tokens, 800);
+
+      // 7. Thought-only / non-text stream
+      const c7 = await runCase('st39-thought-only-07', [
+        { event_type: 'interaction.created' },
+        { event_type: 'step.delta', index: 0, delta: { type: 'thought_summary', content: { type: 'text', text: 'internal reasoning' } } },
+        { event_type: 'step.delta', index: 0, delta: { type: 'thought_signature' } },
+        { event_type: 'interaction.completed', interaction: { id: 'i5', status: 'completed' } }
+      ]);
+      assert.equal(c7.sse.find((x) => x.ev === 'error').data.code, 'EMPTY_RESPONSE');
+      assert.equal(c7.errors[0].errorMessage, 'Stream completed with non-text events only');
+      assert.equal(c7.errors[0].streamDiagnostics.thoughtSummaryCount, 1);
+      assert.equal(c7.errors[0].streamDiagnostics.nonTextDeltaCount, 2);
+      assert.equal(c7.errors[0].streamDiagnostics.hasText, false);
+      assert.ok(!JSON.stringify(c7.errors[0]).includes('internal reasoning'));
+
+      // 8. Genuinely empty completed stream
+      const c8 = await runCase('st39-empty-done-08', [
+        { event_type: 'interaction.created' },
+        { event_type: 'interaction.completed', interaction: { id: 'i6', status: 'completed' } }
+      ]);
+      assert.equal(c8.sse.find((x) => x.ev === 'error').data.code, 'EMPTY_RESPONSE');
+      assert.equal(c8.errors[0].errorMessage, 'Stream completed without text delta');
+      assert.equal(c8.errors[0].streamDiagnostics.lastStatus, 'completed');
+      assert.equal(c8.errors[0].streamDiagnostics.eventCounts['interaction.completed'], 1);
+
+      // 9. Normal successful stream with text deltas + completed status
+      const c9 = await runCase('st39-happy-ok-09', [
+        { event_type: 'interaction.created' },
+        { event_type: 'step.delta', index: 0, delta: { type: 'text', text: 'Raises ' } },
+        { event_type: 'step.delta', index: 0, delta: { type: 'text', text: 'apoapsis.' } },
+        { event_type: 'interaction.completed', interaction: { id: 'i7', status: 'completed' } }
+      ]);
+      assert.equal(c9.errors.length, 0);
+      assert.equal(c9.sse.find((x) => x.ev === 'meta').data.requestId, 'st39-happy-ok-09');
+      assert.equal(c9.sse.filter((x) => x.ev === 'delta').map((x) => x.data.text).join(''), 'Raises apoapsis.');
+      assert.equal(c9.sse.find((x) => x.ev === 'done').data.requestId, 'st39-happy-ok-09');
+    } finally {
+      console.warn = origWarn;
+      console.error = origError;
+      if (origGenaiEntry) require.cache[genaiPath] = origGenaiEntry;
+      else delete require.cache[genaiPath];
+      if (origAiEntry) require.cache[aiModulePath] = origAiEntry;
+      else delete require.cache[aiModulePath];
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+      else delete process.env.GEMINI_API_KEY;
+    }
+  });
+
+  test('frontend askOrbitalAnalystStream does not fire a second request after explicit server streaming error', async () => {
+    const path = require('node:path');
+    const { pathToFileURL } = await import('node:url');
+    const { register } = await import('node:module');
+    const vendorSatUrl = pathToFileURL(
+      path.resolve(process.cwd(), 'orbital-debris-site/assets/vendor/satellite.es.js')
+    ).href;
+    const hookSource = `
+      export async function resolve(specifier, context, nextResolve) {
+        if (specifier === 'satellite.js') {
+          return { url: ${JSON.stringify(vendorSatUrl)}, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      }
+    `;
+    register(`data:text/javascript;base64,${Buffer.from(hookSource).toString('base64')}`);
+    const { askOrbitalAnalystStream } = await import(
+      pathToFileURL(path.resolve(process.cwd(), 'orbital-debris-site/assets/js/orbital-core.js')).href
+    );
+    const origFetch = globalThis.fetch;
+
+    const sseResponse = (chunks, requestId = 'fe-req-01') => new Response(
+      new ReadableStream({
+        start(ctrl) {
+          const enc = new TextEncoder();
+          for (const c of chunks) ctrl.enqueue(enc.encode(c));
+          ctrl.close();
+        }
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream', 'X-Request-Id': requestId } }
+    );
+
+    try {
+      // 1. Explicit SSE EMPTY_RESPONSE -> exactly 1 fetch, original error preserved
+      let urls = [];
+      globalThis.fetch = async (url) => {
+        urls.push(String(url));
+        return sseResponse([
+          'event: meta\ndata: {"requestId":"fe-empty-01"}\n\n',
+          'event: error\ndata: {"error":"The AI model returned an empty response. Please retry.","code":"EMPTY_RESPONSE","retryable":true,"requestId":"fe-empty-01"}\n\n'
+        ], 'fe-empty-01');
+      };
+      await assert.rejects(
+        () => askOrbitalAnalystStream({ mode: 'trajectory', question: 'Q?' }),
+        (err) => err.code === 'EMPTY_RESPONSE' && err.requestId === 'fe-empty-01'
+      );
+      assert.deepEqual(urls, ['/api/ai/stream']);
+
+      // 2. Explicit SSE SERVICE_UNAVAILABLE -> exactly 1 fetch
+      urls = [];
+      globalThis.fetch = async (url) => {
+        urls.push(String(url));
+        return sseResponse([
+          'event: error\ndata: {"error":"Unavailable","code":"SERVICE_UNAVAILABLE","retryable":true,"requestId":"fe-503-01"}\n\n'
+        ], 'fe-503-01');
+      };
+      await assert.rejects(
+        () => askOrbitalAnalystStream({ mode: 'trajectory', question: 'Q?' }),
+        (err) => err.code === 'SERVICE_UNAVAILABLE'
+      );
+      assert.deepEqual(urls, ['/api/ai/stream']);
+
+      // 3. Structured non-SSE 504 TIMEOUT -> exactly 1 fetch
+      urls = [];
+      globalThis.fetch = async (url) => {
+        urls.push(String(url));
+        return new Response(
+          JSON.stringify({ error: 'Timed out', code: 'TIMEOUT', retryable: true, requestId: 'fe-504-01' }),
+          { status: 504, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+      await assert.rejects(
+        () => askOrbitalAnalystStream({ mode: 'trajectory', question: 'Q?' }),
+        (err) => err.code === 'TIMEOUT'
+      );
+      assert.deepEqual(urls, ['/api/ai/stream']);
+
+      // 4. Early unexpected EOF (no error, no done) falls back once; fallback failure is surfaced (not swallowed)
+      urls = [];
+      globalThis.fetch = async (url) => {
+        urls.push(String(url));
+        if (String(url).includes('/api/ai/stream')) {
+          return sseResponse(['event: meta\ndata: {"requestId":"fe-eof-01"}\n\n'], 'fe-eof-01');
+        }
+        return new Response(
+          JSON.stringify({ error: 'Upstream unavailable', code: 'SERVICE_UNAVAILABLE', retryable: true }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+      await assert.rejects(
+        () => askOrbitalAnalystStream({ mode: 'trajectory', question: 'Q?' }),
+        (err) => err.code === 'SERVICE_UNAVAILABLE'
+      );
+      assert.deepEqual(urls, ['/api/ai/stream', '/api/ai/analyze']);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
