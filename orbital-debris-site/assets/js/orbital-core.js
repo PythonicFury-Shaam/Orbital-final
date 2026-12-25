@@ -373,6 +373,32 @@ export function parseTle(text) {
   return objects;
 }
 
+const VERIFIED_STATION_IDS = new Set([
+  '25544', // ISS (ZARYA)
+  '48274', // CSS (TIANHE)
+  '53239', // WENTIAN
+  '54216'  // MENGTIAN
+]);
+const NON_STATION_IDS = new Set([
+  '8709' // UME (ISS) — JAXA Ionosphere Sounding Satellite, NOT the International Space Station
+]);
+const NON_STATION_TOKEN_RE = /\b(?:DEB|DEBRIS|R\/B|ROCKET BODY|FRAG|ADAPTER|SHROUD|TOOLBAG|COVER|PANEL)\b/i;
+const EXACT_STATION_NAME_RE = /^(?:INTERNATIONAL\s+SPACE\s+STATION(?:\s*\(ISS\))?|ISS(?:\s*\((?:ZARYA|NAUKA|PIRS|POISK|RASSVET)\))?|ZARYA|TIANGONG(?:[- ]?\d+)?|TIANHE|WENTIAN|MENGTIAN|CSS\s*\((?:TIANHE|WENTIAN|MENGTIAN)\))$/i;
+
+export function isSpaceStationObject(object) {
+  const type = String(object?.objectType || '').toUpperCase();
+  if (type === 'DEBRIS' || type === 'ROCKET BODY' || type === 'UNCLASSIFIED') return false;
+  const name = String(object?.name || '').trim();
+  const idNorm = String(object?.id ?? '').trim().replace(/^0+(?=\d)/, '');
+  if (idNorm && NON_STATION_IDS.has(idNorm)) return false;
+  if (idNorm && VERIFIED_STATION_IDS.has(idNorm)) return true;
+  if (NON_STATION_TOKEN_RE.test(name)) return false;
+  if (EXACT_STATION_NAME_RE.test(name)) return true;
+  const constellation = String(object?.constellation || '').trim();
+  if (constellation === 'Space Stations' && !/\bUME\b/i.test(name)) return true;
+  return false;
+}
+
 export function parseOmm(records) {
   if (!Array.isArray(records)) throw new Error('The CelesTrak OMM response was not a JSON array.');
   return records.flatMap((record) => {
@@ -403,16 +429,18 @@ export function parseOmm(records) {
     const satrec = satellite.json2satrec({ ...record, TIME_SYSTEM: 'UTC', EPOCH: epoch.toISOString() });
     if (!satrec || satrec.error !== 0) return [];
     const name = String(record.OBJECT_NAME ?? record.OBJECT_ID ?? 'Unnamed tracked object');
+    const objectType = String(record.OBJECT_TYPE ?? 'PAYLOAD').toUpperCase();
+    const isStation = isSpaceStationObject({ id, name, objectType });
     const regime = ecc >= 0.25 ? 'HEO' : nRevDay >= 0.9 && nRevDay <= 1.12 ? 'GEO' : meanAltKm < 2000 ? 'LEO' : 'MEO';
     return [{
       id,
       name,
       kind: 'sgp4',
       source: 'CelesTrak GP OMM JSON',
-      objectType: String(record.OBJECT_TYPE ?? 'PAYLOAD').toUpperCase(),
+      objectType,
       status: 'Operational',
-      constellation: /ISS|ZARYA|TIANGONG|TIANHE|MENGTIAN|WENTIAN/i.test(name) ? 'Space Stations' : 'Other',
-      category: /ISS|ZARYA|TIANGONG|TIANHE/i.test(name) ? 'Space Station' : 'Active / Other Payload',
+      constellation: isStation ? 'Space Stations' : 'Other',
+      category: isStation ? 'Space Station' : 'Active / Other Payload',
       regime,
       country: String(record.COUNTRY_CODE || 'INTL'),
       purpose: '',

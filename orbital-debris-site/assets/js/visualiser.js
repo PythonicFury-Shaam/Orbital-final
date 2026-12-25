@@ -12,7 +12,8 @@ import {
   getTimeDisplayMode,
   setTimeDisplayMode,
   formatDisplayDateTime,
-  formatElementAge
+  formatElementAge,
+  isSpaceStationObject
 } from './orbital-core.js';
 import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
 import { classifySpacecraftModel } from './spacecraft-models.js';
@@ -1370,7 +1371,8 @@ async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageT
   const defaultPick =
     keepSelected ||
     (initialSelectId && allObjects.find((o) => String(o.id) === initialSelectId)) ||
-    allObjects.find((o) => /ISS \(ZARYA\)|ISS|ZARYA/i.test(o.name) && isObjVisible(o)) ||
+    allObjects.find((o) => String(o.id ?? '').trim().replace(/^0+(?=\d)/, '') === '25544' && isObjVisible(o)) ||
+    allObjects.find((o) => isSpaceStationObject(o) && isObjVisible(o)) ||
     allObjects.find((o) => isObjVisible(o) && o.constellation === 'Starlink') ||
     allObjects.find(isObjVisible) ||
     allObjects[0];

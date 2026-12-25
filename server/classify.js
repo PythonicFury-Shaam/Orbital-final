@@ -185,7 +185,13 @@ function classifyConstellation(name, altName) {
   if (/\bGLONASS\b|\bURAGAN\b/.test(text)) return 'GLONASS';
   if (/\bBEIDOU\b|\bCOMPASS\b/.test(text)) return 'BeiDou';
   if (/\bIRIDIUM\b/.test(text)) return 'Iridium';
-  if (/^ISS\b|\bZARYA\b|\bTIANGONG\b|\bTIANHE\b|\bMENGTIAN\b|\bWENTIAN\b/.test(text)) return 'Space Stations';
+  const nameTrim = String(name || '').trim();
+  const altTrim = String(altName || '').trim();
+  const nonStationTokenRe = /\b(?:DEB|DEBRIS|R\/B|ROCKET BODY|FRAG|ADAPTER|SHROUD|TOOLBAG|COVER|PANEL|UME)\b/i;
+  const exactStationRe = /^(?:INTERNATIONAL\s+SPACE\s+STATION(?:\s*\(ISS\))?|ISS(?:\s*\((?:ZARYA|NAUKA|PIRS|POISK|RASSVET)\))?|ZARYA|TIANGONG(?:[- ]?\d+)?|TIANHE|WENTIAN|MENGTIAN|CSS\s*\((?:TIANHE|WENTIAN|MENGTIAN)\))$/i;
+  if (!nonStationTokenRe.test(nameTrim) && (exactStationRe.test(nameTrim) || (altTrim && !nonStationTokenRe.test(altTrim) && exactStationRe.test(altTrim)))) {
+    return 'Space Stations';
+  }
   if (/\bKUIPER\b/.test(text)) return 'Kuiper';
   if (/\bGLOBALSTAR\b/.test(text)) return 'Globalstar';
   if (/\bSPIRE\b|\bLEMUR\b/.test(text)) return 'Spire / Lemur';

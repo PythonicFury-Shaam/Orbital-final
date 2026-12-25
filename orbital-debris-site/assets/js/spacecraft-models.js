@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isSpaceStationObject } from './orbital-core.js';
 
 /**
  * Procedural aerospace PBR spacecraft models & honest classification metadata.
@@ -73,32 +74,6 @@ function formatDimsText(dims) {
     parts.push(Number.isFinite(m) && m > 0 ? `${Math.round(m).toLocaleString()} kg` : `${dims.mass}`);
   }
   return parts.length ? parts.join(' · ') : null;
-}
-
-const VERIFIED_STATION_IDS = new Set([
-  '25544', // ISS (ZARYA)
-  '48274', // CSS (TIANHE)
-  '53239', // WENTIAN
-  '54216'  // MENGTIAN
-]);
-const NON_STATION_IDS = new Set([
-  '8709' // UME (ISS) — JAXA Ionosphere Sounding Satellite, NOT the International Space Station
-]);
-const NON_STATION_TOKEN_RE = /\b(?:DEB|DEBRIS|R\/B|ROCKET BODY|FRAG|ADAPTER|SHROUD|TOOLBAG|COVER|PANEL)\b/i;
-const EXACT_STATION_NAME_RE = /^(?:INTERNATIONAL\s+SPACE\s+STATION(?:\s*\(ISS\))?|ISS(?:\s*\((?:ZARYA|NAUKA|PIRS|POISK|RASSVET)\))?|ZARYA|TIANGONG(?:[- ]?\d+)?|TIANHE|WENTIAN|MENGTIAN|CSS\s*\((?:TIANHE|WENTIAN|MENGTIAN)\))$/i;
-
-function isSpaceStationObject(object) {
-  const type = String(object?.objectType || '').toUpperCase();
-  if (type === 'DEBRIS' || type === 'ROCKET BODY' || type === 'UNCLASSIFIED') return false;
-  const name = String(object?.name || '').trim();
-  const idNorm = String(object?.id ?? '').trim().replace(/^0+(?=\d)/, '');
-  if (idNorm && NON_STATION_IDS.has(idNorm)) return false;
-  if (idNorm && VERIFIED_STATION_IDS.has(idNorm)) return true;
-  if (NON_STATION_TOKEN_RE.test(name)) return false;
-  if (EXACT_STATION_NAME_RE.test(name)) return true;
-  const constellation = String(object?.constellation || '').trim();
-  if (constellation === 'Space Stations' && !/\bUME\b/i.test(name)) return true;
-  return false;
 }
 
 export function classifySpacecraftModel(object) {
