@@ -194,31 +194,61 @@ test('Data Observatory status resolver handles live, cached, cold-start race, pa
     '../orbital-debris-site/assets/js/observatory-status.js'
   );
 
+  const fixedNowMs = Date.parse('2026-12-24T17:00:00Z');
   const baseSummary = {
     source: 'keeptrack',
     totalObjects: 35820,
     cacheHit: false,
+    fetchedAt: '2026-12-24T16:55:00Z',
+    sourceUpdatedAt: '2026-12-24T15:00:00Z',
+    medianTleAgeHours: 12,
+    staleTleCount: 1500,
     objectTypes: { DEBRIS: 12314, PAYLOAD: 19957 },
     statuses: { Operational: 16587 },
     sources: { celestrak: 33303 },
     warning: null
   };
-  const validStatus = { source: 'keeptrack', totalObjects: 35820, cacheHit: false, warning: null };
+  const validStatus = {
+    source: 'keeptrack',
+    totalObjects: 35820,
+    cacheHit: false,
+    fetchedAt: '2026-12-24T16:55:00Z',
+    sourceUpdatedAt: '2026-12-24T15:00:00Z',
+    medianTleAgeHours: 12,
+    staleTleCount: 1500,
+    warning: null
+  };
   const validSocrates = { source: 'keeptrack-socrates', warning: null, events: [] };
 
-  // 1. Live snapshot (including cold-start where /status returned pending-keeptrack)
+  // 1. Live snapshot (genuinely fresh sourceUpdatedAt + non-stale elements, including cold-start race)
   const live = resolveObservatoryStatus({
     summary: baseSummary,
     status: { source: 'pending-keeptrack', totalObjects: null },
     socrates: validSocrates,
     summaryOk: true,
     statusOk: true,
-    socratesOk: true
+    socratesOk: true,
+    nowMs: fixedNowMs
   });
   assert.equal(live.state, 'live');
   assert.equal(live.label, 'LIVE SNAPSHOT AVAILABLE');
   assert.equal(live.source, 'keeptrack');
   assert.equal(live.totalObjects, 35820);
+  assert.equal(live.freshness.state, 'LIVE');
+
+  // 1b. Missing upstream sourceUpdatedAt must NEVER report LIVE SNAPSHOT AVAILABLE
+  const unknownFreshness = resolveObservatoryStatus({
+    summary: { ...baseSummary, sourceUpdatedAt: null },
+    status: { ...validStatus, sourceUpdatedAt: null },
+    socrates: validSocrates,
+    summaryOk: true,
+    statusOk: true,
+    socratesOk: true,
+    nowMs: fixedNowMs
+  });
+  assert.equal(unknownFreshness.state, 'unknown');
+  assert.equal(unknownFreshness.label, 'FRESHNESS UNKNOWN');
+  assert.equal(unknownFreshness.freshness.state, 'UNKNOWN');
 
   // 2. Cached snapshot (summary cacheHit: true even if status cacheHit was false)
   const cached = resolveObservatoryStatus({
@@ -227,7 +257,8 @@ test('Data Observatory status resolver handles live, cached, cold-start race, pa
     socrates: validSocrates,
     summaryOk: true,
     statusOk: true,
-    socratesOk: true
+    socratesOk: true,
+    nowMs: fixedNowMs
   });
   assert.equal(cached.state, 'cached');
   assert.equal(cached.label, 'CACHED SNAPSHOT AVAILABLE');

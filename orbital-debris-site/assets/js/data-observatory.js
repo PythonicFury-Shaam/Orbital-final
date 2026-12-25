@@ -4,7 +4,9 @@ import { openReportPreview } from './report-export.js';
 import {
   resolveObservatoryStatus,
   computeSocratesQuality,
-  fmtPctOf
+  fmtPctOf,
+  formatUtcTimestamp,
+  FRESHNESS_DEFINITIONS
 } from './observatory-status.js';
 
 initOrbitalTransitions({ page: 'observatory' });
@@ -134,10 +136,22 @@ function render() {
 
   // Live provenance strip
   const activeSource = resolvedStatus.source || (summaryData?.source !== 'pending-keeptrack' ? summaryData?.source : null) || null;
+  const sourceUpdatedAt = sum.sourceUpdatedAt || st.sourceUpdatedAt || null;
+  const sourceUpdatedSource = sum.sourceUpdatedAtSource || st.sourceUpdatedAtSource || null;
+  const sourceUpdatedLabel = sourceUpdatedAt
+    ? `${formatUtcTimestamp(sourceUpdatedAt)}${sourceUpdatedSource === 'http-last-modified' ? ' (HTTP Last-Modified)' : sourceUpdatedSource === 'api-metadata' ? ' (API metadata)' : ''}`
+    : 'Unavailable (not reported by upstream)';
+  const freshness = resolvedStatus.freshness;
+
   el('doSource').textContent = fmtSourceName(activeSource);
   el('doRaw').textContent = fmtNum(rawReturned);
   el('doUsable').textContent = fmtNum(totalUsable);
-  el('doFetched').textContent = fetchedAt ? fetchedAt.replace('T', ' ').slice(0, 19) + 'Z' : 'Unavailable';
+  el('doFetched').textContent = formatUtcTimestamp(fetchedAt);
+  if (el('doSourceUpdated')) el('doSourceUpdated').textContent = formatUtcTimestamp(sourceUpdatedAt);
+  if (el('doFreshness')) {
+    el('doFreshness').textContent = freshness.state;
+    el('doFreshness').title = freshness.definition;
+  }
 
   // KNOWN pillar
   appendDlRows(el('knownDl'), [
@@ -148,11 +162,13 @@ function render() {
     { label: 'TLE / OMM format counts', value: `${fmtNum(acc.tleRecords)} TLE · ${fmtNum(acc.ommRecords)} OMM` },
     { label: 'Provider-reported debris (/metrics)', value: fmtNum(reportedDebris) },
     { label: 'SOCRATES records mirrored', value: socratesQuality ? `${fmtNum(socratesQuality.totalEvents)} (${socratesQuality.upcomingTocaCount} upcoming, ${socratesQuality.pastTocaCount} historical)` : 'Unavailable' },
-    { label: 'Source updated (UTC)', value: (sum.sourceUpdatedAt || st.sourceUpdatedAt || 'Unavailable').replace('T', ' ').slice(0, 19) }
+    { label: 'Retrieved by server (UTC)', value: formatUtcTimestamp(fetchedAt) },
+    { label: 'Upstream source updated (UTC)', value: sourceUpdatedLabel, tone: !sourceUpdatedAt ? 'obs-warn-text' : '' }
   ]);
 
   // ESTIMATED pillar
   appendDlRows(el('estimatedDl'), [
+    { label: 'Data freshness state', value: `${freshness.state} (source: ${freshness.sourceFreshness}, elements: ${freshness.elementFreshness}, retrieval: ${freshness.retrievalFreshness})`, tone: (freshness.state === 'STALE' || freshness.state === 'UNKNOWN') ? 'obs-warn-text' : '' },
     { label: 'Median element age', value: fmtAge(medianAge) },
     { label: 'Mean element age', value: fmtAge(meanAge), tone: (Number.isFinite(meanAge) && Number.isFinite(medianAge) && meanAge > medianAge * 10) ? 'obs-warn-text' : '' },
     { label: 'Stale elements (>14d)', value: Number.isFinite(staleCount) ? `${staleCount.toLocaleString()} (${fmtPctOf(staleCount, totalUsable, 'usable')})` : 'Unavailable', tone: staleCount > 0 ? 'obs-warn-text' : '' },
@@ -161,6 +177,9 @@ function render() {
     { label: 'Propagation frame', value: 'TEME / GMST / UTC (SGP4/SDP4)' },
     { label: 'LEO / MEO / GEO / HEO', value: sum.regimes ? `${fmtNum(sum.regimes.LEO)} / ${fmtNum(sum.regimes.MEO)} / ${fmtNum(sum.regimes.GEO)} / ${fmtNum(sum.regimes.HEO)}` : 'Unavailable' }
   ]);
+  if (el('freshnessLegend')) {
+    el('freshnessLegend').textContent = `Freshness rules — LIVE: ${FRESHNESS_DEFINITIONS.LIVE} RECENT: ${FRESHNESS_DEFINITIONS.RECENT} STALE: ${FRESHNESS_DEFINITIONS.STALE} UNKNOWN: ${FRESHNESS_DEFINITIONS.UNKNOWN}`;
+  }
 
   // UNKNOWN pillar — strictly honest, zero invented figures
   appendDlRows(el('unknownDl'), [
@@ -413,9 +432,10 @@ el('obsExportBtn')?.addEventListener('click', () => {
     referenceFrame: 'TEME / GMST / UTC',
     provenance: [
       { label: 'Overall Snapshot Status', value: resolved.label },
+      { label: 'Freshness Classification', value: `${resolved.freshness.state} (source: ${resolved.freshness.sourceFreshness}, elements: ${resolved.freshness.elementFreshness}, retrieval: ${resolved.freshness.retrievalFreshness})` },
       { label: 'Active Source', value: fmtSourceName(resolved.source) },
-      { label: 'Retrieved At (UTC)', value: sum.fetchedAt || statusData?.fetchedAt || 'Unavailable' },
-      { label: 'Source Updated At (UTC)', value: sum.sourceUpdatedAt || statusData?.sourceUpdatedAt || 'Unavailable' },
+      { label: 'Retrieved At (UTC)', value: formatUtcTimestamp(sum.fetchedAt || statusData?.fetchedAt) },
+      { label: 'Upstream Source Updated At (UTC)', value: formatUtcTimestamp(sum.sourceUpdatedAt || statusData?.sourceUpdatedAt) },
       { label: 'Median / Mean Element Age', value: `${fmtAge(sum.medianTleAgeHours)} / ${fmtAge(sum.meanTleAgeHours)}` }
     ],
     warnings,

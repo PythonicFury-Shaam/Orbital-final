@@ -79,7 +79,7 @@
             <div class="ta-kpi-icon" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="8" width="6" height="8" rx="1"/><rect x="2" y="10" width="6" height="4"/><rect x="16" y="10" width="6" height="4"/></svg>
             </div>
-            <div><strong id="kpiActive">—</strong><span>Active Payloads</span></div>
+            <div><strong id="kpiActive">—</strong><span id="kpiActiveLabel">Operational Payloads</span><small id="kpiActiveBreakdown" style="display:block;font-size:0.68rem;color:#94a3b8;margin-top:2px"></small></div>
           </div>
           <div class="ta-kpi-item">
             <div class="ta-kpi-icon amber" aria-hidden="true">
@@ -184,6 +184,7 @@
           </div>
           <p class="field-note ta-soc-warn" id="socCompareWarn" hidden></p>
           <div class="ta-compare-grid" id="socCompareGrid"></div>
+          <p class="field-note" id="socCompareNote" style="margin-top:8px;color:#94a3b8"></p>
         </div>
 
         <div class="ta-ca-controls">
@@ -277,7 +278,7 @@
     <div class="socrates-table-wrap">
       <table class="socrates-table">
         <thead>
-          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob</th><th>Action</th></tr>
+          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob (unitless, non-Pc)</th><th>Action</th></tr>
         </thead>
         <tbody id="socModalBody"></tbody>
       </table>

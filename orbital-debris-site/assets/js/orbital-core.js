@@ -641,7 +641,10 @@ function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSec
   const objects = payload.objects.map(expandTuple);
   const expandMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tExpStart;
   const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
-  const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+  const parsedSourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : null;
+  const sourceUpdatedAt = parsedSourceUpdatedAt && Number.isFinite(parsedSourceUpdatedAt.getTime())
+    ? parsedSourceUpdatedAt
+    : null;
   const accounting = payload.accounting || payload.summary?.accounting || {
     rawReturned: objects.length,
     duplicatesRemoved: 0,
@@ -1097,7 +1100,7 @@ export async function loadCatalog() {
       format,
       attribution: 'Orbital elements via CelesTrak public GP feed (limited stations subset).',
       fetchedAt,
-      sourceUpdatedAt: fetchedAt,
+      sourceUpdatedAt: null,
       accounting: {
         rawReturned: objects.length,
         duplicatesRemoved: 0,

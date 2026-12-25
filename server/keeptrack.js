@@ -29,6 +29,7 @@ const cache = {
   etag: null,
   fetchedAt: null,
   sourceUpdatedAt: null,
+  sourceUpdatedAtSource: 'unavailable',
   source: null, // 'keeptrack' | 'celestrak-fallback'
   warning: null,
   lastError: null,
@@ -45,6 +46,23 @@ const cache = {
 };
 
 const PREVIEW_MAX_OBJECTS = 3000;
+
+function parseValidIsoTimestamp(value) {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function resolveSourceUpdatedAt({ remoteUpdatedAt = null, lastModifiedHeader = null } = {}) {
+  const fromMeta = parseValidIsoTimestamp(remoteUpdatedAt);
+  if (fromMeta) return { sourceUpdatedAt: fromMeta, sourceUpdatedAtSource: 'api-metadata' };
+  const fromHeader = parseValidIsoTimestamp(lastModifiedHeader);
+  if (fromHeader) return { sourceUpdatedAt: fromHeader, sourceUpdatedAtSource: 'http-last-modified' };
+  return { sourceUpdatedAt: null, sourceUpdatedAtSource: 'unavailable' };
+}
 
 function compactPurpose(rawPurpose) {
   if (!rawPurpose) return '';
@@ -390,12 +408,20 @@ async function fetchKeepTrackCatalogue() {
     captureRateLimit(metaRes.headers);
     if (metaRes.ok) {
       const meta = await metaRes.json();
-      remoteUpdatedAt = meta.updatedAt || null;
+      remoteUpdatedAt = parseValidIsoTimestamp(meta?.updatedAt);
       remoteEtag = meta.etag || null;
       if (cache.source === 'keeptrack' && cache.etag && remoteEtag &&
           remoteEtag.replace(/^W\//, '') === cache.etag.replace(/^W\//, '') &&
           cache.cataloguePayload) {
         cache.fetchedAt = new Date().toISOString();
+        if (remoteUpdatedAt) {
+          cache.sourceUpdatedAt = remoteUpdatedAt;
+          cache.sourceUpdatedAtSource = 'api-metadata';
+          if (cache.summary) {
+            cache.summary.sourceUpdatedAt = remoteUpdatedAt;
+            cache.summary.sourceUpdatedAtSource = 'api-metadata';
+          }
+        }
         cache.lastFetchDurationMs = Date.now() - tStart;
         return;
       }
@@ -465,6 +491,18 @@ async function fetchKeepTrackCatalogue() {
 
   if (briefRes.status === 304 && cache.cataloguePayload) {
     cache.fetchedAt = new Date().toISOString();
+    const resolved304 = resolveSourceUpdatedAt({
+      remoteUpdatedAt,
+      lastModifiedHeader: briefRes.headers.get('last-modified')
+    });
+    if (resolved304.sourceUpdatedAt) {
+      cache.sourceUpdatedAt = resolved304.sourceUpdatedAt;
+      cache.sourceUpdatedAtSource = resolved304.sourceUpdatedAtSource;
+      if (cache.summary) {
+        cache.summary.sourceUpdatedAt = resolved304.sourceUpdatedAt;
+        cache.summary.sourceUpdatedAtSource = resolved304.sourceUpdatedAtSource;
+      }
+    }
     cache.warning = null;
     cache.lastFetchDurationMs = Date.now() - tStart;
     return;
@@ -485,12 +523,17 @@ async function fetchKeepTrackCatalogue() {
 
   const { classified, tuples, accounting } = normalizeKeepTrackRecords(briefRecords, debrisMetaMap);
   const nowIso = new Date().toISOString();
+  const { sourceUpdatedAt, sourceUpdatedAtSource } = resolveSourceUpdatedAt({
+    remoteUpdatedAt,
+    lastModifiedHeader: briefRes.headers.get('last-modified')
+  });
   const summary = computeSummary(classified, {
     source: 'keeptrack',
     sourceLabel: 'KeepTrack API V4 (Space-Track / CelesTrak / Vimpel / SatNOGS)',
     attribution: 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
     fetchedAt: nowIso,
-    sourceUpdatedAt: remoteUpdatedAt || briefRes.headers.get('last-modified') || nowIso,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: newEtag,
     reportedDebrisCount: debrisCount,
     accounting,
@@ -508,6 +551,7 @@ async function fetchKeepTrackCatalogue() {
     attribution: summary.attribution,
     fetchedAt: nowIso,
     sourceUpdatedAt: summary.sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: newEtag,
     accounting,
     fields,
@@ -525,6 +569,7 @@ async function fetchKeepTrackCatalogue() {
     attribution: summary.attribution,
     fetchedAt: nowIso,
     sourceUpdatedAt: summary.sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: newEtag,
     accounting,
     fields,
@@ -575,6 +620,7 @@ async function fetchKeepTrackCatalogue() {
   cache.etag = newEtag;
   cache.fetchedAt = nowIso;
   cache.sourceUpdatedAt = summary.sourceUpdatedAt;
+  cache.sourceUpdatedAtSource = sourceUpdatedAtSource;
   cache.source = 'keeptrack';
   cache.debrisCount = debrisCount;
   cache.warning = null;
@@ -592,12 +638,16 @@ async function fetchFallbackCatalogue(reason) {
   if (!classified.length) throw new Error('CelesTrak fallback returned no valid TLE records');
 
   const nowIso = new Date().toISOString();
+  const { sourceUpdatedAt, sourceUpdatedAtSource } = resolveSourceUpdatedAt({
+    lastModifiedHeader: res.headers?.get ? res.headers.get('last-modified') : null
+  });
   const summary = computeSummary(classified, {
     source: 'celestrak-fallback',
     sourceLabel: 'CelesTrak GP Stations (Fallback)',
     attribution: 'CelesTrak public GP feed. Configure KEEPTRACK_API_KEY on the server for the full KeepTrack V4 orbital catalogue.',
     fetchedAt: nowIso,
-    sourceUpdatedAt: nowIso,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: null,
     reportedDebrisCount: null,
     accounting,
@@ -609,7 +659,8 @@ async function fetchFallbackCatalogue(reason) {
     source: 'celestrak-fallback',
     attribution: summary.attribution,
     fetchedAt: nowIso,
-    sourceUpdatedAt: nowIso,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: null,
     accounting,
     fields: [
@@ -661,7 +712,8 @@ async function fetchFallbackCatalogue(reason) {
   cache.objectIndex = nextIndex;
   cache.etag = null;
   cache.fetchedAt = nowIso;
-  cache.sourceUpdatedAt = nowIso;
+  cache.sourceUpdatedAt = sourceUpdatedAt;
+  cache.sourceUpdatedAtSource = sourceUpdatedAtSource;
   cache.source = 'celestrak-fallback';
   cache.warning = reason;
 }
@@ -775,6 +827,7 @@ function getStatus() {
     cacheAgeSeconds: ageMs !== null ? Math.round(ageMs / 1000) : null,
     fetchedAt: cache.fetchedAt,
     sourceUpdatedAt: cache.sourceUpdatedAt,
+    sourceUpdatedAtSource: cache.sourceUpdatedAtSource,
     totalObjects: cache.summary?.totalObjects ?? null,
     meanTleAgeHours: cache.summary?.meanTleAgeHours ?? null,
     medianTleAgeHours: cache.summary?.medianTleAgeHours ?? null,
@@ -811,5 +864,7 @@ module.exports = {
   getCachedSummary,
   getObjectById,
   normalizeKeepTrackRecords,
-  parseCelesTrakTleFallback
+  parseCelesTrakTleFallback,
+  parseValidIsoTimestamp,
+  resolveSourceUpdatedAt
 };
