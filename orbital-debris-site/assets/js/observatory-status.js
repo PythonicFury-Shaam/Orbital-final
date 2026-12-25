@@ -16,10 +16,10 @@ export const FRESHNESS_THRESHOLDS = {
 };
 
 export const FRESHNESS_DEFINITIONS = {
-  LIVE: 'Upstream sourceUpdatedAt is within 6 hours and orbital elements are not predominantly stale (median ≤ 72h, < 25% older than 14d).',
+  LIVE: 'Upstream sourceUpdatedAt is within 6 hours AND orbital elements are confirmed current (median ≤ 72h, < 25% older than 14d).',
   RECENT: 'Upstream sourceUpdatedAt is 6–24 hours old, or median element age is 3–14 days, without exceeding stale thresholds.',
   STALE: 'Upstream sourceUpdatedAt is older than 24 hours, median element age exceeds 14 days, or ≥ 25% of usable elements are older than 14 days.',
-  UNKNOWN: 'Upstream sourceUpdatedAt is unavailable or invalid and element ages do not establish staleness. Retrieval time is never substituted.'
+  UNKNOWN: 'Upstream sourceUpdatedAt or orbital element epoch freshness is unavailable/invalid (and staleness is not established). Retrieval time is never substituted.'
 };
 
 export function parseValidIsoTimestamp(value) {
@@ -121,12 +121,15 @@ export function classifyDataFreshness({
     }
   }
 
-  // 4. Overall conservative freshness state: recent retrieval never hides stale or unknown upstream data.
+  // 4. Overall conservative freshness state: recent retrieval never hides stale or unknown upstream/element data.
   let state;
   if (sourceFreshness === 'STALE' || elementFreshness === 'STALE') {
     state = 'STALE';
-  } else if (sourceFreshness === 'UNKNOWN') {
+  } else if (sourceFreshness === 'UNKNOWN' || elementFreshness === 'UNKNOWN') {
     state = 'UNKNOWN';
+    if (elementFreshness === 'UNKNOWN') {
+      reasons.push('Orbital element epoch freshness is unavailable; overall freshness cannot be confirmed as LIVE.');
+    }
   } else if (sourceFreshness === 'RECENT' || elementFreshness === 'RECENT') {
     state = 'RECENT';
   } else {
@@ -145,6 +148,7 @@ export function classifyDataFreshness({
     elementFreshness,
     cacheHit: Boolean(cacheHit),
     fetchedAt: fetchedIso,
+    retrievedAt: fetchedIso,
     fetchedAgeHours: fetchedAgeHours !== null ? Number(Math.max(0, fetchedAgeHours).toFixed(2)) : null,
     sourceUpdatedAt: sourceIso && !sourceFutureSkew ? sourceIso : null,
     sourceAgeHours: (sourceAgeHours !== null && !sourceFutureSkew) ? Number(Math.max(0, sourceAgeHours).toFixed(2)) : null,
@@ -155,9 +159,16 @@ export function classifyDataFreshness({
   };
 }
 
+function parseStrictFinite(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
 export function fmtPctOf(part, total, denominatorLabel) {
-  const p = Number(part);
-  const t = Number(total);
+  const p = parseStrictFinite(part);
+  const t = parseStrictFinite(total);
   if (!Number.isFinite(p) || !Number.isFinite(t) || t <= 0) return 'Unavailable';
   const pct = ((p / t) * 100).toFixed(1);
   return denominatorLabel ? `${pct}% of ${denominatorLabel}` : `${pct}%`;
@@ -193,28 +204,46 @@ export function resolveObservatoryStatus({
       source: null,
       cacheHit: false,
       totalObjects: null,
+      snapshotId: null,
+      snapshotsMatched: false,
+      provenanceSource: null,
       fetchedAt: null,
+      retrievedAt: null,
+      revalidatedAt: null,
       sourceUpdatedAt: null,
+      sourceUpdatedAtSource: 'unavailable',
       freshness: classifyDataFreshness({ nowMs }),
       reasons: ['Core catalogue snapshot could not be retrieved from /api/catalogue/summary or /api/catalogue/status.']
     };
   }
 
   const primary = summaryHasSnapshot ? summary : status;
+  const secondary = summaryHasSnapshot ? status : summary;
+  const provenanceSource = summaryHasSnapshot ? 'summary' : 'status';
+  const primaryId = typeof primary?.snapshotId === 'string' && primary.snapshotId.trim() ? primary.snapshotId.trim() : null;
+  const secondaryId = typeof secondary?.snapshotId === 'string' && secondary.snapshotId.trim() ? secondary.snapshotId.trim() : null;
+  // Never assume two responses belong to the same snapshot unless both carry the exact same snapshotId.
+  const snapshotsMatched = Boolean(primaryId && secondaryId && primaryId === secondaryId);
+  const secondaryAligned = snapshotsMatched ? secondary : null;
+
   const coreSource = primary.source;
   const totalObjects = summaryHasSnapshot ? summaryTotal : statusTotal;
   const effectiveCacheHit =
     typeof primary.cacheHit === 'boolean'
       ? primary.cacheHit
-      : (typeof status?.cacheHit === 'boolean' ? status.cacheHit : false);
-  const fetchedAt = parseValidIsoTimestamp(summary?.fetchedAt ?? status?.fetchedAt);
-  const sourceUpdatedAt = parseValidIsoTimestamp(summary?.sourceUpdatedAt ?? status?.sourceUpdatedAt);
+      : (typeof secondaryAligned?.cacheHit === 'boolean' ? secondaryAligned.cacheHit : false);
+  const fetchedAt = parseValidIsoTimestamp(primary.retrievedAt ?? primary.fetchedAt ?? secondaryAligned?.retrievedAt ?? secondaryAligned?.fetchedAt);
+  const revalidatedAt = parseValidIsoTimestamp(primary.revalidatedAt ?? secondaryAligned?.revalidatedAt);
+  const sourceUpdatedAt = parseValidIsoTimestamp(primary.sourceUpdatedAt ?? secondaryAligned?.sourceUpdatedAt);
+  const sourceUpdatedAtSource = primary.sourceUpdatedAtSource ?? secondaryAligned?.sourceUpdatedAtSource ?? (sourceUpdatedAt ? 'unknown' : 'unavailable');
+  const medianTleAgeHours = primary.medianTleAgeHours ?? secondaryAligned?.medianTleAgeHours ?? null;
+  const staleTleCount = primary.staleTleCount ?? secondaryAligned?.staleTleCount ?? null;
   const freshness = classifyDataFreshness({
     fetchedAt,
     sourceUpdatedAt,
     cacheHit: effectiveCacheHit,
-    medianTleAgeHours: summary?.medianTleAgeHours ?? status?.medianTleAgeHours,
-    staleTleCount: summary?.staleTleCount ?? status?.staleTleCount,
+    medianTleAgeHours,
+    staleTleCount,
     totalObjects,
     nowMs
   });
@@ -223,8 +252,8 @@ export function resolveObservatoryStatus({
   if (coreSource === 'celestrak-fallback') {
     reasons.push('Serving CelesTrak GP fallback catalogue instead of primary KeepTrack API V4.');
   }
-  if (summary?.warning) reasons.push(String(summary.warning));
-  if (status?.warning && status.warning !== summary?.warning) reasons.push(String(status.warning));
+  if (primary?.warning) reasons.push(String(primary.warning));
+  if (secondaryAligned?.warning && secondaryAligned.warning !== primary?.warning) reasons.push(String(secondaryAligned.warning));
 
   if (!summaryHasSnapshot || !summary?.objectTypes || !summary?.statuses || !summary?.sources) {
     reasons.push('Catalogue summary breakdowns are missing or incomplete.');
@@ -233,17 +262,27 @@ export function resolveObservatoryStatus({
     reasons.push('SOCRATES screening mirror is unavailable or returned a warning.');
   }
 
+  const baseProvenance = {
+    source: coreSource,
+    cacheHit: effectiveCacheHit,
+    totalObjects,
+    snapshotId: primaryId,
+    snapshotsMatched,
+    provenanceSource,
+    fetchedAt,
+    retrievedAt: fetchedAt,
+    revalidatedAt,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
+    freshness
+  };
+
   if (reasons.length > 0) {
     return {
       state: 'partial',
       label: 'PARTIAL DATA',
       pillClass: 'fallback',
-      source: coreSource,
-      cacheHit: effectiveCacheHit,
-      totalObjects,
-      fetchedAt,
-      sourceUpdatedAt,
-      freshness,
+      ...baseProvenance,
       reasons
     };
   }
@@ -253,27 +292,20 @@ export function resolveObservatoryStatus({
       state: 'stale',
       label: 'STALE SNAPSHOT',
       pillClass: 'fallback',
-      source: coreSource,
-      cacheHit: effectiveCacheHit,
-      totalObjects,
-      fetchedAt,
-      sourceUpdatedAt,
-      freshness,
+      ...baseProvenance,
       reasons: freshness.reasons
     };
   }
 
   if (freshness.state === 'UNKNOWN') {
+    const incompleteLive = freshness.sourceFreshness === 'LIVE' && freshness.elementFreshness === 'UNKNOWN';
     return {
       state: 'unknown',
-      label: effectiveCacheHit ? 'CACHED · UNKNOWN FRESHNESS' : 'FRESHNESS UNKNOWN',
+      label: effectiveCacheHit
+        ? (incompleteLive ? 'CACHED · INCOMPLETE FRESHNESS' : 'CACHED · UNKNOWN FRESHNESS')
+        : (incompleteLive ? 'INCOMPLETE FRESHNESS' : 'FRESHNESS UNKNOWN'),
       pillClass: 'fallback',
-      source: coreSource,
-      cacheHit: effectiveCacheHit,
-      totalObjects,
-      fetchedAt,
-      sourceUpdatedAt,
-      freshness,
+      ...baseProvenance,
       reasons: freshness.reasons
     };
   }
@@ -283,12 +315,7 @@ export function resolveObservatoryStatus({
       state: effectiveCacheHit ? 'cached' : 'recent',
       label: effectiveCacheHit ? 'CACHED SNAPSHOT (RECENT)' : 'RECENT SNAPSHOT AVAILABLE',
       pillClass: '',
-      source: coreSource,
-      cacheHit: effectiveCacheHit,
-      totalObjects,
-      fetchedAt,
-      sourceUpdatedAt,
-      freshness,
+      ...baseProvenance,
       reasons: freshness.reasons
     };
   }
@@ -298,12 +325,7 @@ export function resolveObservatoryStatus({
       state: 'cached',
       label: 'CACHED SNAPSHOT AVAILABLE',
       pillClass: '',
-      source: coreSource,
-      cacheHit: true,
-      totalObjects,
-      fetchedAt,
-      sourceUpdatedAt,
-      freshness,
+      ...baseProvenance,
       reasons: []
     };
   }
@@ -312,12 +334,7 @@ export function resolveObservatoryStatus({
     state: 'live',
     label: 'LIVE SNAPSHOT AVAILABLE',
     pillClass: '',
-    source: coreSource,
-    cacheHit: false,
-    totalObjects,
-    fetchedAt,
-    sourceUpdatedAt,
-    freshness,
+    ...baseProvenance,
     reasons: []
   };
 }

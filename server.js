@@ -131,13 +131,47 @@ app.get('/api/catalogue/status', (_req, res) => {
 app.get('/api/catalogue/summary', async (_req, res) => {
   try {
     const cache = await ensureCatalogue(false);
+    if (!cache?.summary) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(502).json({
+        error: 'Catalogue summary is currently unavailable.',
+        catalogueState: 'failed',
+        isReady: false,
+        isPending: false
+      });
+      return;
+    }
+    const total = Number(cache.summary.totalObjects);
+    const catalogueState = Number.isFinite(total) && total > 0 ? 'ready' : 'empty';
+    const retrievedAt = cache.retrievedAt || cache.fetchedAt || cache.summary.retrievedAt || cache.summary.fetchedAt || null;
+    const revalidatedAt = cache.revalidatedAt ?? cache.summary.revalidatedAt ?? null;
+    const sourceUpdatedAt = cache.sourceUpdatedAt ?? cache.summary.sourceUpdatedAt ?? null;
+    const sourceUpdatedAtSource = cache.sourceUpdatedAtSource ?? cache.summary.sourceUpdatedAtSource ?? (sourceUpdatedAt ? 'unknown' : 'unavailable');
+    const snapshotId = cache.snapshotId ?? cache.summary.snapshotId ?? null;
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
     res.setHeader('X-Orbital-Cache', cache.lastCacheHit ? 'HIT' : 'MISS');
     res.setHeader('X-Orbital-Source', cache.source || 'unknown');
-    res.json({ ...cache.summary, cacheHit: cache.lastCacheHit });
+    res.json({
+      ...cache.summary,
+      catalogueState,
+      isReady: catalogueState === 'ready',
+      isPending: false,
+      snapshotId,
+      retrievedAt,
+      fetchedAt: retrievedAt,
+      revalidatedAt,
+      sourceUpdatedAt,
+      sourceUpdatedAtSource,
+      cacheHit: cache.lastCacheHit
+    });
   } catch (error) {
     console.error('Catalogue summary error:', error);
-    res.status(502).json({ error: 'Unable to load orbital catalogue summary.' });
+    res.status(502).json({
+      error: 'Unable to load orbital catalogue summary.',
+      catalogueState: 'failed',
+      isReady: false,
+      isPending: false
+    });
   }
 });
 

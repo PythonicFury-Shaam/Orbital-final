@@ -1,4 +1,5 @@
 const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const {
   parseStrictNumber,
   validateOrbitalElements,
@@ -26,8 +27,12 @@ const cache = {
   previewGzip: null,
   previewCount: 0,
   summary: null,
+  snapshotId: null,
   etag: null,
   fetchedAt: null,
+  retrievedAt: null,
+  revalidatedAt: null,
+  lastCheckedAt: null,
   sourceUpdatedAt: null,
   sourceUpdatedAtSource: 'unavailable',
   source: null, // 'keeptrack' | 'celestrak-fallback'
@@ -54,6 +59,31 @@ function parseValidIsoTimestamp(value) {
   const ms = Date.parse(text);
   if (!Number.isFinite(ms)) return null;
   return new Date(ms).toISOString();
+}
+
+function createSnapshotId(source = 'catalogue') {
+  const prefix = source === 'keeptrack' ? 'kt' : 'fb';
+  return `${prefix}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function applyRevalidationToCache(targetCache, revalidatedIso = new Date().toISOString()) {
+  targetCache.revalidatedAt = revalidatedIso;
+  targetCache.lastCheckedAt = revalidatedIso;
+  if (targetCache.summary) {
+    targetCache.summary.revalidatedAt = revalidatedIso;
+  }
+  return targetCache;
+}
+
+function resolveCatalogueState(targetCache) {
+  if (targetCache.inFlight) return 'loading';
+  if (targetCache.cataloguePayload && targetCache.summary) {
+    const total = Number(targetCache.summary.totalObjects);
+    if (Number.isFinite(total) && total > 0) return 'ready';
+    if (Number.isFinite(total) && total === 0) return 'empty';
+  }
+  if (targetCache.lastError) return 'failed';
+  return 'pending';
 }
 
 function resolveSourceUpdatedAt({ remoteUpdatedAt = null, lastModifiedHeader = null } = {}) {
@@ -374,8 +404,10 @@ function parseCelesTrakTleFallback(text) {
     }
     const elements = tleCheck.elements;
     seen.add(id);
-    const objectType = classifyObjectType(1, name, 'celestrak');
-    const status = 'Operational';
+    // Fallback TLE feeds do NOT include verified object type or operational status metadata.
+    // Never assume every fallback TLE is an Operational PAYLOAD.
+    const objectType = classifyObjectType(undefined, name, 'celestrak');
+    const status = classifyStatus('', objectType);
     const constellation = classifyConstellation(name, '');
     const category = classifyCategory(objectType, status, constellation, '', name);
     const regime = classifyRegime(elements);
@@ -384,6 +416,8 @@ function parseCelesTrakTleFallback(text) {
     accounting.tleRecords += 1;
     classified.push({
       id, name, objectType, status, constellation, category, regime,
+      objectTypeSource: objectType === 'UNKNOWN' ? 'unavailable' : 'inferred-from-name',
+      statusSource: (objectType === 'DEBRIS' || objectType === 'ROCKET BODY') ? 'inferred-from-type' : 'unavailable',
       country: 'INTL', source: 'celestrak', elements, epochMs: epoch ? epoch.getTime() : null
     });
     tuples.push([
@@ -413,15 +447,9 @@ async function fetchKeepTrackCatalogue() {
       if (cache.source === 'keeptrack' && cache.etag && remoteEtag &&
           remoteEtag.replace(/^W\//, '') === cache.etag.replace(/^W\//, '') &&
           cache.cataloguePayload) {
-        cache.fetchedAt = new Date().toISOString();
-        if (remoteUpdatedAt) {
-          cache.sourceUpdatedAt = remoteUpdatedAt;
-          cache.sourceUpdatedAtSource = 'api-metadata';
-          if (cache.summary) {
-            cache.summary.sourceUpdatedAt = remoteUpdatedAt;
-            cache.summary.sourceUpdatedAtSource = 'api-metadata';
-          }
-        }
+        // Content unchanged: record revalidation time without overwriting retrievedAt or sourceUpdatedAt.
+        applyRevalidationToCache(cache, new Date().toISOString());
+        cache.warning = null;
         cache.lastFetchDurationMs = Date.now() - tStart;
         return;
       }
@@ -490,19 +518,8 @@ async function fetchKeepTrackCatalogue() {
   captureRateLimit(briefRes.headers);
 
   if (briefRes.status === 304 && cache.cataloguePayload) {
-    cache.fetchedAt = new Date().toISOString();
-    const resolved304 = resolveSourceUpdatedAt({
-      remoteUpdatedAt,
-      lastModifiedHeader: briefRes.headers.get('last-modified')
-    });
-    if (resolved304.sourceUpdatedAt) {
-      cache.sourceUpdatedAt = resolved304.sourceUpdatedAt;
-      cache.sourceUpdatedAtSource = resolved304.sourceUpdatedAtSource;
-      if (cache.summary) {
-        cache.summary.sourceUpdatedAt = resolved304.sourceUpdatedAt;
-        cache.summary.sourceUpdatedAtSource = resolved304.sourceUpdatedAtSource;
-      }
-    }
+    // HTTP 304 Not Modified: update revalidation timestamp only; preserve retrievedAt and sourceUpdatedAt.
+    applyRevalidationToCache(cache, new Date().toISOString());
     cache.warning = null;
     cache.lastFetchDurationMs = Date.now() - tStart;
     return;
@@ -523,15 +540,19 @@ async function fetchKeepTrackCatalogue() {
 
   const { classified, tuples, accounting } = normalizeKeepTrackRecords(briefRecords, debrisMetaMap);
   const nowIso = new Date().toISOString();
+  const snapshotId = createSnapshotId('keeptrack');
   const { sourceUpdatedAt, sourceUpdatedAtSource } = resolveSourceUpdatedAt({
     remoteUpdatedAt,
     lastModifiedHeader: briefRes.headers.get('last-modified')
   });
   const summary = computeSummary(classified, {
+    snapshotId,
     source: 'keeptrack',
     sourceLabel: 'KeepTrack API V4 (Space-Track / CelesTrak / Vimpel / SatNOGS)',
     attribution: 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt,
     sourceUpdatedAtSource,
     etag: newEtag,
@@ -547,9 +568,12 @@ async function fetchKeepTrackCatalogue() {
   ];
   const payloadStr = JSON.stringify({
     version: 3,
+    snapshotId,
     source: 'keeptrack',
     attribution: summary.attribution,
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt: summary.sourceUpdatedAt,
     sourceUpdatedAtSource,
     etag: newEtag,
@@ -562,12 +586,15 @@ async function fetchKeepTrackCatalogue() {
   const previewTuples = buildPreviewTuples(tuples, PREVIEW_MAX_OBJECTS);
   const previewStr = JSON.stringify({
     version: 3,
+    snapshotId,
     partial: previewTuples.length < tuples.length,
     totalObjects: tuples.length,
     previewCount: previewTuples.length,
     source: 'keeptrack',
     attribution: summary.attribution,
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt: summary.sourceUpdatedAt,
     sourceUpdatedAtSource,
     etag: newEtag,
@@ -615,10 +642,14 @@ async function fetchKeepTrackCatalogue() {
   cache.previewGzip = zlib.gzipSync(Buffer.from(previewStr, 'utf8'), { level: 6 });
   cache.previewCount = previewTuples.length;
   cache.summary = summary;
+  cache.snapshotId = snapshotId;
   cache.accounting = accounting;
   cache.objectIndex = nextIndex;
   cache.etag = newEtag;
   cache.fetchedAt = nowIso;
+  cache.retrievedAt = nowIso;
+  cache.revalidatedAt = null;
+  cache.lastCheckedAt = nowIso;
   cache.sourceUpdatedAt = summary.sourceUpdatedAt;
   cache.sourceUpdatedAtSource = sourceUpdatedAtSource;
   cache.source = 'keeptrack';
@@ -638,14 +669,18 @@ async function fetchFallbackCatalogue(reason) {
   if (!classified.length) throw new Error('CelesTrak fallback returned no valid TLE records');
 
   const nowIso = new Date().toISOString();
+  const snapshotId = createSnapshotId('celestrak-fallback');
   const { sourceUpdatedAt, sourceUpdatedAtSource } = resolveSourceUpdatedAt({
     lastModifiedHeader: res.headers?.get ? res.headers.get('last-modified') : null
   });
   const summary = computeSummary(classified, {
+    snapshotId,
     source: 'celestrak-fallback',
     sourceLabel: 'CelesTrak GP Stations (Fallback)',
     attribution: 'CelesTrak public GP feed. Configure KEEPTRACK_API_KEY on the server for the full KeepTrack V4 orbital catalogue.',
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt,
     sourceUpdatedAtSource,
     etag: null,
@@ -656,9 +691,12 @@ async function fetchFallbackCatalogue(reason) {
 
   const fallbackStr = JSON.stringify({
     version: 3,
+    snapshotId,
     source: 'celestrak-fallback',
     attribution: summary.attribution,
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt,
     sourceUpdatedAtSource,
     etag: null,
@@ -708,10 +746,14 @@ async function fetchFallbackCatalogue(reason) {
   cache.previewGzip = cache.catalogueGzip;
   cache.previewCount = tuples.length;
   cache.summary = summary;
+  cache.snapshotId = snapshotId;
   cache.accounting = accounting;
   cache.objectIndex = nextIndex;
   cache.etag = null;
   cache.fetchedAt = nowIso;
+  cache.retrievedAt = nowIso;
+  cache.revalidatedAt = null;
+  cache.lastCheckedAt = nowIso;
   cache.sourceUpdatedAt = sourceUpdatedAt;
   cache.sourceUpdatedAtSource = sourceUpdatedAtSource;
   cache.source = 'celestrak-fallback';
@@ -720,7 +762,8 @@ async function fetchFallbackCatalogue(reason) {
 
 async function ensureCatalogue(forceRefresh = false) {
   const now = Date.now();
-  const age = cache.fetchedAt ? now - Date.parse(cache.fetchedAt) : Infinity;
+  const refTimestamp = cache.lastCheckedAt || cache.fetchedAt;
+  const age = refTimestamp ? now - Date.parse(refTimestamp) : Infinity;
   const ttl = cache.source === 'keeptrack' ? CACHE_TTL_MS : FALLBACK_TTL_MS;
 
   if (!forceRefresh && cache.cataloguePayload && age < ttl) {
@@ -818,14 +861,24 @@ async function ensureSocrates() {
 }
 
 function getStatus() {
-  const ageMs = cache.fetchedAt ? Math.max(0, Date.now() - Date.parse(cache.fetchedAt)) : null;
+  const refTs = cache.retrievedAt || cache.fetchedAt;
+  const ageMs = refTs ? Math.max(0, Date.now() - Date.parse(refTs)) : null;
+  const catalogueState = resolveCatalogueState(cache);
+  const isReady = catalogueState === 'ready';
+  const isPending = catalogueState === 'pending' || catalogueState === 'loading';
   return {
     keepTrackConfigured: Boolean(getKeepTrackKey()),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+    catalogueState,
+    isReady,
+    isPending,
+    snapshotId: cache.snapshotId,
     source: cache.source || (getKeepTrackKey() ? 'pending-keeptrack' : 'pending-fallback'),
     cacheHit: cache.lastCacheHit,
     cacheAgeSeconds: ageMs !== null ? Math.round(ageMs / 1000) : null,
-    fetchedAt: cache.fetchedAt,
+    fetchedAt: cache.retrievedAt || cache.fetchedAt,
+    retrievedAt: cache.retrievedAt || cache.fetchedAt,
+    revalidatedAt: cache.revalidatedAt,
     sourceUpdatedAt: cache.sourceUpdatedAt,
     sourceUpdatedAtSource: cache.sourceUpdatedAtSource,
     totalObjects: cache.summary?.totalObjects ?? null,
@@ -843,6 +896,9 @@ function getStatus() {
     etag: cache.etag,
     warning: cache.warning,
     lastError: cache.lastError,
+    pendingReason: isPending
+      ? (catalogueState === 'loading' ? 'Catalogue initialization in progress.' : 'Catalogue has not yet been initialized on this server instance.')
+      : (catalogueState === 'failed' ? (cache.lastError || 'Catalogue initialization failed.') : null),
     rateLimit: cache.rateLimit,
     attribution: 'KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use) & CelesTrak'
   };
@@ -866,5 +922,8 @@ module.exports = {
   normalizeKeepTrackRecords,
   parseCelesTrakTleFallback,
   parseValidIsoTimestamp,
-  resolveSourceUpdatedAt
+  resolveSourceUpdatedAt,
+  applyRevalidationToCache,
+  resolveCatalogueState,
+  createSnapshotId
 };

@@ -107,23 +107,6 @@ function renderDistributionTable(tbody, entries, total, highlightKeys = new Set(
 }
 
 function render() {
-  const sum = summaryData || {};
-  const st = statusData || {};
-  const acc = sum.accounting || st.accounting || {};
-  const totalUsable = Number.isFinite(Number(sum.totalObjects)) ? Number(sum.totalObjects) : Number(st.totalObjects);
-  const rawReturned = Number(acc.rawReturned);
-  const missingIdCount = Number(acc.missingIdCount);
-  const missingOrInvalid = Number(acc.missingOrInvalidElements);
-  const staleCount = Number(sum.staleTleCount ?? st.staleTleCount);
-  const legacyCount = Number(sum.legacyTleCount ?? st.legacyTleCount);
-  const reportedDebris = Number(sum.reportedDebrisCount ?? st.reportedDebrisCount);
-  const classifiedDebris = Number(sum.objectTypes?.DEBRIS);
-  const medianAge = Number(sum.medianTleAgeHours ?? st.medianTleAgeHours);
-  const meanAge = Number(sum.meanTleAgeHours ?? st.meanTleAgeHours);
-  const unknownStatusCount = Number(sum.statuses?.Unknown);
-  const unknownTypeCount = Number(sum.objectTypes?.UNKNOWN);
-  const fetchedAt = sum.fetchedAt || st.fetchedAt || null;
-
   const resolvedStatus = resolveObservatoryStatus({
     summary: summaryData,
     status: statusData,
@@ -134,13 +117,40 @@ function render() {
   });
   updateStatusBadge(resolvedStatus);
 
+  // Use snapshot-aligned primary source only (never mix fields across unmatched snapshotIds)
+  const useSummaryPrimary = resolvedStatus.provenanceSource !== 'status';
+  const sum = summaryData || {};
+  const st = statusData || {};
+  const alignedSecondary = resolvedStatus.snapshotsMatched
+    ? (useSummaryPrimary ? st : sum)
+    : {};
+  const activePayload = useSummaryPrimary ? sum : st;
+  const acc = activePayload.accounting || alignedSecondary.accounting || {};
+  const totalUsable = Number.isFinite(Number(resolvedStatus.totalObjects)) ? Number(resolvedStatus.totalObjects) : NaN;
+  const rawReturned = Number(acc.rawReturned);
+  const missingIdCount = Number(acc.missingIdCount);
+  const missingOrInvalid = Number(acc.missingOrInvalidElements);
+  const staleCount = Number(activePayload.staleTleCount ?? alignedSecondary.staleTleCount);
+  const legacyCount = Number(activePayload.legacyTleCount ?? alignedSecondary.legacyTleCount);
+  const reportedDebris = Number(activePayload.reportedDebrisCount ?? alignedSecondary.reportedDebrisCount);
+  const classifiedDebris = Number(sum.objectTypes?.DEBRIS);
+  const medianAge = Number(activePayload.medianTleAgeHours ?? alignedSecondary.medianTleAgeHours);
+  const meanAge = Number(activePayload.meanTleAgeHours ?? alignedSecondary.meanTleAgeHours);
+  const unknownStatusCount = Number(sum.statuses?.Unknown);
+  const unknownTypeCount = Number(sum.objectTypes?.UNKNOWN);
+  const fetchedAt = resolvedStatus.retrievedAt || resolvedStatus.fetchedAt || null;
+  const revalidatedAt = resolvedStatus.revalidatedAt || null;
+
   // Live provenance strip
   const activeSource = resolvedStatus.source || (summaryData?.source !== 'pending-keeptrack' ? summaryData?.source : null) || null;
-  const sourceUpdatedAt = sum.sourceUpdatedAt || st.sourceUpdatedAt || null;
-  const sourceUpdatedSource = sum.sourceUpdatedAtSource || st.sourceUpdatedAtSource || null;
+  const sourceUpdatedAt = resolvedStatus.sourceUpdatedAt || null;
+  const sourceUpdatedSource = resolvedStatus.sourceUpdatedAtSource || null;
   const sourceUpdatedLabel = sourceUpdatedAt
     ? `${formatUtcTimestamp(sourceUpdatedAt)}${sourceUpdatedSource === 'http-last-modified' ? ' (HTTP Last-Modified)' : sourceUpdatedSource === 'api-metadata' ? ' (API metadata)' : ''}`
     : 'Unavailable (not reported by upstream)';
+  const snapshotLabel = resolvedStatus.snapshotId
+    ? `${resolvedStatus.snapshotId}${summaryOk && statusOk && !resolvedStatus.snapshotsMatched ? ' (endpoints not matched — using single source)' : ''}`
+    : (summaryOk && statusOk ? 'Unavailable (endpoints not merged)' : 'Unavailable');
   const freshness = resolvedStatus.freshness;
 
   el('doSource').textContent = fmtSourceName(activeSource);
@@ -156,6 +166,7 @@ function render() {
   // KNOWN pillar
   appendDlRows(el('knownDl'), [
     { label: 'Provider source', value: fmtSourceName(activeSource) },
+    { label: 'Snapshot ID', value: snapshotLabel, tone: (summaryOk && statusOk && !resolvedStatus.snapshotsMatched) ? 'obs-warn-text' : '' },
     { label: 'Raw upstream records', value: fmtNum(rawReturned) },
     { label: 'Usable mean-element sets', value: fmtNum(totalUsable) },
     { label: 'Excluded (missing ID)', value: fmtNum(missingIdCount), tone: missingIdCount > 0 ? 'obs-warn-text' : '' },
@@ -163,6 +174,7 @@ function render() {
     { label: 'Provider-reported debris (/metrics)', value: fmtNum(reportedDebris) },
     { label: 'SOCRATES records mirrored', value: socratesQuality ? `${fmtNum(socratesQuality.totalEvents)} (${socratesQuality.upcomingTocaCount} upcoming, ${socratesQuality.pastTocaCount} historical)` : 'Unavailable' },
     { label: 'Retrieved by server (UTC)', value: formatUtcTimestamp(fetchedAt) },
+    { label: 'Last revalidated (UTC)', value: revalidatedAt ? formatUtcTimestamp(revalidatedAt) : 'Not yet revalidated' },
     { label: 'Upstream source updated (UTC)', value: sourceUpdatedLabel, tone: !sourceUpdatedAt ? 'obs-warn-text' : '' }
   ]);
 
@@ -408,14 +420,6 @@ el('obsRefreshBtn')?.addEventListener('click', loadAll);
 el('obsRetryBtn')?.addEventListener('click', loadAll);
 
 el('obsExportBtn')?.addEventListener('click', () => {
-  const sum = summaryData || {};
-  const acc = sum.accounting || statusData?.accounting || {};
-  const warnings = [];
-  if (socratesQuality?.pastTocaCount > 0) warnings.push(`${socratesQuality.pastTocaCount} mirrored SOCRATES events have TOCA timestamps in the past.`);
-  if (socratesQuality?.uncalibratedProbCount > 0) warnings.push(`${socratesQuality.uncalibratedProbCount} SOCRATES events show uncalibrated probability flags (MAX_PROB ≥ 1 or DILUTION_THRESHOLD = 0).`);
-  if (Number(sum.staleTleCount) > 0) warnings.push(`${Number(sum.staleTleCount).toLocaleString()} usable records have element ages exceeding 14 days.`);
-  if (Number(acc.missingIdCount) > 0) warnings.push(`${Number(acc.missingIdCount).toLocaleString()} upstream records were excluded for missing catalogue identifiers.`);
-
   const resolved = resolveObservatoryStatus({
     summary: summaryData,
     status: statusData,
@@ -424,6 +428,15 @@ el('obsExportBtn')?.addEventListener('click', () => {
     statusOk,
     socratesOk
   });
+  const sum = summaryData || {};
+  const alignedStatus = resolved.snapshotsMatched ? (statusData || {}) : {};
+  const acc = (resolved.provenanceSource === 'status' ? (statusData?.accounting || {}) : (sum.accounting || alignedStatus.accounting || {}));
+  const warnings = [];
+  if (socratesQuality?.pastTocaCount > 0) warnings.push(`${socratesQuality.pastTocaCount} mirrored SOCRATES events have TOCA timestamps in the past.`);
+  if (socratesQuality?.uncalibratedProbCount > 0) warnings.push(`${socratesQuality.uncalibratedProbCount} SOCRATES events show uncalibrated probability flags (MAX_PROB ≥ 1 or DILUTION_THRESHOLD = 0).`);
+  if (Number(sum.staleTleCount) > 0) warnings.push(`${Number(sum.staleTleCount).toLocaleString()} usable records have element ages exceeding 14 days.`);
+  if (Number(acc.missingIdCount) > 0) warnings.push(`${Number(acc.missingIdCount).toLocaleString()} upstream records were excluded for missing catalogue identifiers.`);
+  if (summaryOk && statusOk && !resolved.snapshotsMatched) warnings.push('Summary and status responses could not be verified as the same snapshot ID; secondary endpoint fields were not merged.');
 
   openReportPreview({
     title: 'ORBITAL Data Quality & Uncertainty Report',
@@ -432,10 +445,12 @@ el('obsExportBtn')?.addEventListener('click', () => {
     referenceFrame: 'TEME / GMST / UTC',
     provenance: [
       { label: 'Overall Snapshot Status', value: resolved.label },
+      { label: 'Snapshot ID', value: resolved.snapshotId || 'Unavailable' },
       { label: 'Freshness Classification', value: `${resolved.freshness.state} (source: ${resolved.freshness.sourceFreshness}, elements: ${resolved.freshness.elementFreshness}, retrieval: ${resolved.freshness.retrievalFreshness})` },
       { label: 'Active Source', value: fmtSourceName(resolved.source) },
-      { label: 'Retrieved At (UTC)', value: formatUtcTimestamp(sum.fetchedAt || statusData?.fetchedAt) },
-      { label: 'Upstream Source Updated At (UTC)', value: formatUtcTimestamp(sum.sourceUpdatedAt || statusData?.sourceUpdatedAt) },
+      { label: 'Retrieved At (UTC)', value: formatUtcTimestamp(resolved.retrievedAt || resolved.fetchedAt) },
+      { label: 'Last Revalidated (UTC)', value: resolved.revalidatedAt ? formatUtcTimestamp(resolved.revalidatedAt) : 'Not yet revalidated' },
+      { label: 'Upstream Source Updated At (UTC)', value: formatUtcTimestamp(resolved.sourceUpdatedAt) },
       { label: 'Median / Mean Element Age', value: `${fmtAge(sum.medianTleAgeHours)} / ${fmtAge(sum.meanTleAgeHours)}` }
     ],
     warnings,
@@ -491,15 +506,23 @@ mountAiAnalyst(el('aiAnalyst'), {
       statusOk,
       socratesOk
     });
+    const alignedStatus = resolved.snapshotsMatched ? statusData : null;
+    const acc = resolved.provenanceSource === 'status'
+      ? (statusData?.accounting || null)
+      : (summaryData?.accounting || alignedStatus?.accounting || null);
     return {
       source: resolved.source || 'unavailable',
       dataState: resolved.state,
       referenceFrame: 'TEME / GMST / UTC',
-      fetchedAt: summaryData?.fetchedAt || statusData?.fetchedAt || null,
+      snapshotId: resolved.snapshotId || null,
+      snapshotsMatched: Boolean(resolved.snapshotsMatched),
+      fetchedAt: resolved.retrievedAt || resolved.fetchedAt || null,
+      revalidatedAt: resolved.revalidatedAt || null,
+      sourceUpdatedAt: resolved.sourceUpdatedAt || null,
       totalObjects: resolved.totalObjects,
       dataObservatory: {
-        rawReturned: summaryData?.accounting?.rawReturned ?? statusData?.accounting?.rawReturned ?? null,
-        missingIdCount: summaryData?.accounting?.missingIdCount ?? statusData?.accounting?.missingIdCount ?? null,
+        rawReturned: acc?.rawReturned ?? null,
+        missingIdCount: acc?.missingIdCount ?? null,
         usableElements: summaryData?.totalObjects ?? null,
         medianTleAgeHours: summaryData?.medianTleAgeHours ?? null,
         meanTleAgeHours: summaryData?.meanTleAgeHours ?? null,

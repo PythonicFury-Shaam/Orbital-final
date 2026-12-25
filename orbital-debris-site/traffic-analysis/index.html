@@ -102,7 +102,7 @@
         <div class="ta-card-head">
           <div>
             <h2 class="cr-card-title">Altitude Distribution</h2>
-            <span class="cr-card-sub" id="altSourceSub">Mean altitude from catalogue orbital elements</span>
+            <span class="cr-card-sub" id="altSourceSub">Semi-major-axis-derived altitude (a − Rₑ) · not time-averaged for eccentric orbits</span>
           </div>
           <div class="ta-seg-toggle" role="tablist" aria-label="Altitude range">
             <button type="button" class="active" data-alt-mode="leo" role="tab" aria-selected="true">LEO</button>
@@ -138,6 +138,7 @@
           <div>
             <h2 class="cr-card-title">⚠ SOCRATES Proximity Alerts</h2>
             <span class="cr-card-sub" id="socSourceTag">Provider-reported (KeepTrack V4) · Proximity alert ≠ confirmed collision</span>
+            <span class="cr-card-sub" id="socRefTime" style="display:block;font-size:0.68rem;color:#7e98b0;margin-top:2px"></span>
           </div>
         </div>
         <div class="ta-socrates-list" id="socratesList">

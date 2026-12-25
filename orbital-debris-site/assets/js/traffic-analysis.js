@@ -262,29 +262,53 @@ function buildAltitudeBins(mode) {
     const edges = [];
     for (let a = 200; a <= 2000; a += 100) edges.push(a);
     const bins = edges.slice(0, -1).map((lo) => ({ lo, hi: lo + 100, label: `${lo}–${lo + 100} km`, shortLabel: `${lo}`, count: 0 }));
+    let belowCount = 0;
+    let aboveCount = 0;
     for (const o of allObjects) {
       const alt = o.meanElements?.meanAltKm;
-      if (!Number.isFinite(alt) || alt < 200 || alt >= 2000) continue;
+      if (!Number.isFinite(alt)) continue;
+      if (alt < 200) {
+        belowCount += 1;
+        continue;
+      }
+      if (alt >= 2000) {
+        aboveCount += 1;
+        continue;
+      }
       const idx = Math.min(bins.length - 1, Math.floor((alt - 200) / 100));
       bins[idx].count += 1;
+    }
+    if (belowCount > 0) {
+      bins.unshift({ label: '<200 km (out of range)', shortLabel: '<200', count: belowCount, overflow: true });
+    }
+    if (aboveCount > 0) {
+      bins.push({ label: '≥2000 km (out of range)', shortLabel: '≥2k', count: aboveCount, overflow: true });
     }
     return bins;
   }
   const defs = [
-    { label: '<400 km', shortLabel: '<400', test: (a) => a < 400 },
+    { label: '0–400 km', shortLabel: '<400', test: (a) => a >= 0 && a < 400 },
     { label: '400–600 km', shortLabel: '400', test: (a) => a >= 400 && a < 600 },
     { label: '600–800 km', shortLabel: '600', test: (a) => a >= 600 && a < 800 },
     { label: '800–1200 km', shortLabel: '800', test: (a) => a >= 800 && a < 1200 },
     { label: '1200–2000 km', shortLabel: '1.2k', test: (a) => a >= 1200 && a < 2000 },
     { label: 'MEO (2–35k)', shortLabel: 'MEO', test: (a) => a >= 2000 && a < 35000 },
-    { label: 'GEO (~35.8k)', shortLabel: 'GEO', test: (a) => a >= 35000 && a < 36800 },
-    { label: 'HEO / >36.8k', shortLabel: '>GEO', test: (a) => a >= 36800 }
+    { label: '35k–36.8k (GSO band)', shortLabel: 'GSO', test: (a) => a >= 35000 && a < 36800 },
+    { label: '>36.8k km / High', shortLabel: '>GSO', test: (a) => a >= 36800 }
   ].map((d) => ({ ...d, count: 0 }));
+  let belowZeroCount = 0;
   for (const o of allObjects) {
     const alt = o.meanElements?.meanAltKm;
     if (!Number.isFinite(alt)) continue;
+    if (alt < 0) {
+      belowZeroCount += 1;
+      continue;
+    }
     const hit = defs.find((d) => d.test(alt));
     if (hit) hit.count += 1;
+  }
+  if (belowZeroCount > 0) {
+    defs.unshift({ label: '<0 km (out of range)', shortLabel: '<0', count: belowZeroCount, overflow: true });
   }
   return defs;
 }
@@ -297,11 +321,19 @@ function buildInclinationBins() {
     shortLabel: `${i * 15}°`,
     count: 0
   }));
+  let outOfRangeCount = 0;
   for (const o of allObjects) {
     const inc = o.meanElements?.inclinationDeg;
     if (!Number.isFinite(inc)) continue;
-    const idx = Math.min(bins.length - 1, Math.max(0, Math.floor(inc / 15)));
+    if (inc < 0 || inc > 180) {
+      outOfRangeCount += 1;
+      continue;
+    }
+    const idx = inc === 180 ? bins.length - 1 : Math.floor(inc / 15);
     bins[idx].count += 1;
+  }
+  if (outOfRangeCount > 0) {
+    bins.push({ label: 'Out of range (<0° or >180°)', shortLabel: 'OOR', count: outOfRangeCount, overflow: true });
   }
   return bins;
 }
@@ -1003,10 +1035,63 @@ function classifySocratesEvents(events, { referenceMs = Date.now(), distanceThre
   return summary;
 }
 
+let socratesBoundaryTimer = null;
+let socratesLifecycleBound = false;
+const SOCRATES_MAX_TIMER_MS = 60000;
+
+function clearSocratesBoundaryTimer() {
+  if (socratesBoundaryTimer !== null) {
+    clearTimeout(socratesBoundaryTimer);
+    socratesBoundaryTimer = null;
+  }
+}
+
+function bindSocratesLifecycleHandlers() {
+  if (socratesLifecycleBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  socratesLifecycleBound = true;
+  const onHiddenCheck = () => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      clearSocratesBoundaryTimer();
+    } else if (socratesEvents.length) {
+      renderSocrates({ ...lastSocratesMeta, events: socratesEvents, referenceMs: Date.now() });
+    }
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onHiddenCheck);
+  }
+  window.addEventListener('pagehide', clearSocratesBoundaryTimer);
+  window.addEventListener('beforeunload', clearSocratesBoundaryTimer);
+}
+
+function scheduleSocratesBoundaryRefresh(summary, referenceMs) {
+  clearSocratesBoundaryTimer();
+  bindSocratesLifecycleHandlers();
+  if (summary.feedUnavailable || !summary.classified.length) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  let nextTcaMs = Infinity;
+  for (const item of summary.classified) {
+    if (item.bucket === 'upcoming' && Number.isFinite(item.tcaMs) && item.tcaMs < nextTcaMs) {
+      nextTcaMs = item.tcaMs;
+    }
+  }
+  if (!Number.isFinite(nextTcaMs)) return;
+  const delayMs = Math.min(SOCRATES_MAX_TIMER_MS, Math.max(250, nextTcaMs - referenceMs + 250));
+  socratesBoundaryTimer = setTimeout(() => {
+    socratesBoundaryTimer = null;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    renderSocrates({ ...lastSocratesMeta, events: socratesEvents, referenceMs: Date.now() });
+  }, delayMs);
+  if (typeof socratesBoundaryTimer?.unref === 'function') {
+    socratesBoundaryTimer.unref();
+  }
+}
+
 // SOCRATES Rendering
 function renderSocrates(payload) {
+  clearSocratesBoundaryTimer();
   const list = el('socratesList');
   const modalBody = el('socModalBody');
+  const refTimeEl = el('socRefTime');
   list.replaceChildren();
   modalBody.replaceChildren();
   socratesEvents = Array.isArray(payload?.events) ? payload.events : [];
@@ -1038,6 +1123,7 @@ function renderSocrates(payload) {
 
   if (feedUnavailable) {
     el('socSourceTag').textContent = 'Provider feed unavailable';
+    if (refTimeEl) refTimeEl.textContent = '';
     const p = document.createElement('p');
     p.className = 'field-note';
     p.textContent = payload?.warning || 'SOCRATES conjunction feed is currently unavailable.';
@@ -1047,6 +1133,10 @@ function renderSocrates(payload) {
     if (kpiCloseBreakdown) kpiCloseBreakdown.textContent = '';
     el('socViewAllBtn').hidden = true;
     return;
+  }
+
+  if (refTimeEl) {
+    refTimeEl.textContent = `Classified at ${formatDisplayDateTime(summary.referenceIso, { mode: timeMode, includeSeconds: false })}`;
   }
 
   if (!socratesEvents.length) {
@@ -1074,6 +1164,7 @@ function renderSocrates(payload) {
   ];
   if (summary.invalidTimestamp > 0) sourceParts.push(`${summary.invalidTimestamp} invalid TCA`);
   el('socSourceTag').textContent = sourceParts.join(' · ');
+  scheduleSocratesBoundaryRefresh(summary, referenceMs);
 
   const top3 = summary.classified.slice(0, 3);
   top3.forEach(({ ev, tcaMs, rangeKm, bucket }) => {

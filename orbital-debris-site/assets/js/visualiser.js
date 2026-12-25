@@ -20,6 +20,7 @@ import { classifySpacecraftModel } from './spacecraft-models.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
+import { computeVisualiserCounters } from './visualiser-counters.js';
 
 const REFERENCE_FRAME = 'TEME / GMST / UTC';
 let lastAiAnalysis = null;
@@ -504,6 +505,22 @@ function renderCategoryToggles() {
   }
 }
 
+function syncPopulationCounters(overrideStats = null) {
+  const stats = overrideStats || sceneApi.getPopulationStats();
+  const counters = computeVisualiserCounters(stats, allObjects.length);
+  const loadedEl = el('loadedCountLabel');
+  const visibleEl = el('visibleCountLabel');
+  const densityNote = el('densityNote');
+  const densityShownEl = el('densityShownLabel');
+  if (loadedEl) loadedEl.textContent = counters.loadedText;
+  if (visibleEl) visibleEl.textContent = counters.visibleText;
+  if (densityShownEl) densityShownEl.textContent = counters.displayedText;
+  if (densityNote) {
+    densityNote.hidden = counters.loaded === 0 && !allObjects.length;
+  }
+  return counters;
+}
+
 function updateTransparencyPanel() {
   if (!el('tpRaw')) return;
   const stats = sceneApi.getPopulationStats();
@@ -548,16 +565,6 @@ function updateTransparencyPanel() {
   el('tpStaleCount').textContent = Number.isFinite(summary.staleTleCount)
     ? summary.staleTleCount.toLocaleString()
     : 'Unavailable';
-
-  const densityNote = el('densityNote');
-  if (densityNote) {
-    if (stats.thinnedByDensity > 0) {
-      densityNote.hidden = false;
-      el('densityShownLabel').textContent = `Shown: ${stats.displayVisible.toLocaleString()} (${stats.thinnedByDensity.toLocaleString()} thinned)`;
-    } else {
-      densityNote.hidden = true;
-    }
-  }
 }
 
 function syncOrbitDisplay() {
@@ -602,10 +609,8 @@ function syncOrbitDisplay() {
 }
 
 function applyFilters() {
-  const { visible } = sceneApi.applyVisibilityFilter(isObjVisible);
-  const stats = sceneApi.getPopulationStats();
-  el('visibleCountLabel').textContent = `Visible: ${visible.toLocaleString()}`;
-  el('loadedCountLabel').textContent = `Loaded: ${stats.totalLoaded.toLocaleString()}`;
+  sceneApi.applyVisibilityFilter(isObjVisible);
+  syncPopulationCounters();
   el('activeFilterBadge').textContent = `${countActiveAttrFilters()} active`;
   updateTransparencyPanel();
   syncOrbitDisplay();
@@ -905,6 +910,7 @@ el('markerDensitySlider')?.addEventListener('input', (e) => {
   const v = Number(e.target.value);
   el('markerDensityVal').textContent = `${Math.round(v * 100)}%`;
   sceneApi.setMarkerOptions({ density: v });
+  syncPopulationCounters();
   updateTransparencyPanel();
 });
 el('toggleBoost')?.addEventListener('change', (e) => {
@@ -940,6 +946,7 @@ el('perfReduceBtn')?.addEventListener('click', () => {
   el('markerDensitySlider').value = String(nextDensity);
   el('markerDensityVal').textContent = '50%';
   sceneApi.setMarkerOptions({ density: nextDensity });
+  syncPopulationCounters();
   updateTransparencyPanel();
   el('perfChip').hidden = true;
   perfHintDismissed = true;
@@ -1111,8 +1118,7 @@ function tick(nowMs) {
     lastPopUpdateMs = nowMs;
     const changed = sceneApi.updatePopulation(simDate, 5500);
     if (changed) {
-      const stats = sceneApi.getPopulationStats();
-      el('visibleCountLabel').textContent = `Visible: ${stats.visible.toLocaleString()}`;
+      syncPopulationCounters();
       updateTransparencyPanel();
     }
     sceneApi.updateFocusedObject(simDate);
@@ -1346,6 +1352,7 @@ async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageT
 
   populateDynamicFilterOptions();
   renderCategoryToggles();
+  syncPopulationCounters({ totalLoaded: allObjects.length, visible: 0, displayVisible: 0, thinnedByDensity: 0 });
 
   const result = await sceneApi.setPopulationProgressive(allObjects, simDate, {
     colorFn: getObjectColorHex,
@@ -1356,6 +1363,13 @@ async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageT
     onProgress: ({ processed, total }) => {
       if (myGen !== loadGeneration) return;
       const pct = total > 0 ? Math.round((processed / total) * 100) : 100;
+      const stats = sceneApi.getPopulationStats();
+      syncPopulationCounters({
+        totalLoaded: total,
+        visible: stats.visible,
+        displayVisible: stats.displayVisible,
+        thinnedByDensity: stats.thinnedByDensity
+      });
       setLoadingChip({
         visible: true,
         text: stageText,
@@ -1534,9 +1548,33 @@ async function hydrateCatalogueSnapshot() {
     const res = await fetch('/api/catalogue/status', { signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const total = Number(data.totalObjects ?? data.summary?.totalObjects);
-    const medHours = Number(data.medianTleAgeHours ?? data.summary?.medianTleAgeHours);
-    const stale = Number(data.staleTleCount ?? data.summary?.staleTleCount);
+    const state = data.catalogueState || (data.isPending ? 'pending' : null);
+    if (state === 'pending' || state === 'loading') {
+      totalEl.textContent = 'Pending…';
+      ageEl.textContent = '—';
+      staleEl.textContent = '—';
+      srcEl.textContent = state === 'loading' ? 'Initialising…' : 'Pending init';
+      if (noteEl) {
+        noteEl.textContent = data.pendingReason || 'Server catalogue has not finished initializing on this instance yet.';
+      }
+      return;
+    }
+    if (state === 'failed') {
+      totalEl.textContent = 'Unavailable';
+      ageEl.textContent = '—';
+      staleEl.textContent = '—';
+      srcEl.textContent = 'Unavailable';
+      if (noteEl) {
+        noteEl.textContent = data.lastError || 'Server catalogue initialization failed.';
+      }
+      return;
+    }
+    const rawTotal = data.totalObjects ?? data.summary?.totalObjects;
+    const rawMed = data.medianTleAgeHours ?? data.summary?.medianTleAgeHours;
+    const rawStale = data.staleTleCount ?? data.summary?.staleTleCount;
+    const total = rawTotal === null || rawTotal === undefined || rawTotal === '' ? NaN : Number(rawTotal);
+    const medHours = rawMed === null || rawMed === undefined || rawMed === '' ? NaN : Number(rawMed);
+    const stale = rawStale === null || rawStale === undefined || rawStale === '' ? NaN : Number(rawStale);
     totalEl.textContent = Number.isFinite(total) ? total.toLocaleString() : 'Unavailable';
     ageEl.textContent = Number.isFinite(medHours)
       ? (medHours < 48 ? `${medHours.toFixed(1)} h` : `${(medHours / 24).toFixed(1)} d`)

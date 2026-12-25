@@ -228,20 +228,104 @@ function classifyCategory(objectType, status, constellation, purpose, name) {
   return 'Unclassified';
 }
 
-function classifyRegime(elements) {
-  if (!elements) return 'UNKNOWN';
-  const { meanMotionRevDay, ecc, meanAltKm, perigeeAltKm, apogeeAltKm } = elements;
-  if (ecc >= 0.25) return 'HEO';
-  if (meanMotionRevDay >= 0.90 && meanMotionRevDay <= 1.12 && ecc < 0.25) return 'GEO';
-  if (meanAltKm < 2000 || (perigeeAltKm < 2000 && apogeeAltKm < 2400)) return 'LEO';
-  if (meanAltKm >= 2000 && meanAltKm < 34000) return 'MEO';
-  return 'OTHER';
+function classifyRegimeDetail(elements) {
+  if (!elements) {
+    return {
+      regime: 'UNKNOWN',
+      label: 'Unknown regime',
+      isGeostationaryLike: false,
+      basis: 'Missing orbital elements'
+    };
+  }
+  const { meanMotionRevDay, ecc, meanAltKm, perigeeAltKm, apogeeAltKm, incDeg } = elements;
+  if (ecc >= 0.25) {
+    return {
+      regime: 'HEO',
+      label: 'Highly elliptical orbit (HEO, e ≥ 0.25)',
+      isGeostationaryLike: false,
+      basis: 'Eccentricity threshold (e ≥ 0.25)'
+    };
+  }
+  if (meanMotionRevDay >= 0.90 && meanMotionRevDay <= 1.12 && ecc < 0.25) {
+    const hasInc = Number.isFinite(incDeg);
+    const isGeoStationaryLike =
+      hasInc &&
+      incDeg <= 1.0 &&
+      ecc <= 0.01 &&
+      meanMotionRevDay >= 0.99 &&
+      meanMotionRevDay <= 1.01;
+    return {
+      regime: 'GEO',
+      label: isGeoStationaryLike
+        ? 'Geostationary-like (low-i, near-circular, ~1 rev/day)'
+        : 'Geosynchronous band (broad mean-motion; not necessarily geostationary)',
+      isGeostationaryLike: isGeoStationaryLike,
+      basis: hasInc
+        ? 'Mean motion (0.90–1.12 rev/day), eccentricity (<0.25), and inclination'
+        : 'Broad mean motion band (0.90–1.12 rev/day) and eccentricity (<0.25); inclination unavailable'
+    };
+  }
+  if (meanAltKm < 2000 || (perigeeAltKm < 2000 && apogeeAltKm < 2400)) {
+    return {
+      regime: 'LEO',
+      label: 'LEO (semi-major-axis-derived altitude < 2,000 km)',
+      isGeostationaryLike: false,
+      basis: 'Semi-major-axis-derived altitude (a − R_Earth) and apsides'
+    };
+  }
+  if (meanAltKm >= 2000 && meanAltKm < 34000) {
+    return {
+      regime: 'MEO',
+      label: 'MEO (semi-major-axis-derived altitude 2,000–34,000 km)',
+      isGeostationaryLike: false,
+      basis: 'Semi-major-axis-derived altitude (a − R_Earth)'
+    };
+  }
+  return {
+    regime: 'OTHER',
+    label: 'Other / super-geosynchronous orbit',
+    isGeostationaryLike: false,
+    basis: 'Outside standard LEO/MEO/GSO/HEO heuristics'
+  };
 }
 
-function buildHistogram(values, bins) {
+function classifyRegime(elements) {
+  return classifyRegimeDetail(elements).regime;
+}
+
+function computeMedian(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const valid = [];
+  for (const v of values) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'string' && v.trim() === '') continue;
+    const n = typeof v === 'number' ? v : Number(v);
+    if (Number.isFinite(n)) valid.push(n);
+  }
+  if (valid.length === 0) return null;
+  valid.sort((a, b) => a - b);
+  const mid = Math.floor(valid.length / 2);
+  if (valid.length % 2 === 1) return valid[mid];
+  return (valid[mid - 1] + valid[mid]) / 2;
+}
+
+function buildHistogram(values, bins, { includeOverflow = true, unit = '' } = {}) {
   const counts = new Array(bins.length).fill(0);
+  let underflow = 0;
+  let overflow = 0;
+  const firstMin = bins.length ? bins[0][0] : -Infinity;
+  const lastMax = bins.length ? bins[bins.length - 1][1] : Infinity;
+
   for (const v of values) {
     if (!Number.isFinite(v)) continue;
+    if (v < firstMin) {
+      underflow += 1;
+      continue;
+    }
+    if (v > lastMax) {
+      overflow += 1;
+      continue;
+    }
     for (let i = 0; i < bins.length; i += 1) {
       const [min, max] = bins[i];
       if (v >= min && (i === bins.length - 1 ? v <= max : v < max)) {
@@ -250,7 +334,15 @@ function buildHistogram(values, bins) {
       }
     }
   }
-  return bins.map(([min, max, label], i) => ({ min, max, label, count: counts[i] }));
+
+  const result = bins.map(([min, max, label], i) => ({ min, max, label, count: counts[i] }));
+  if (includeOverflow && underflow > 0) {
+    result.unshift({ min: -Infinity, max: firstMin, label: `<${firstMin}${unit} (out of range)`, count: underflow, isOverflow: true });
+  }
+  if (includeOverflow && overflow > 0) {
+    result.push({ min: lastMax, max: Infinity, label: `>${lastMax}${unit} (out of range)`, count: overflow, isOverflow: true });
+  }
+  return result;
 }
 
 function computeSummary(records, meta) {
@@ -296,10 +388,20 @@ function computeSummary(records, meta) {
       epochCount += 1;
     }
   }
-  epochAgesHours.sort((a, b) => a - b);
-  const medianTleAgeHours = epochAgesHours.length
-    ? Number(epochAgesHours[Math.floor(epochAgesHours.length / 2)].toFixed(1))
-    : null;
+  const rawMedian = computeMedian(epochAgesHours);
+  const medianTleAgeHours = rawMedian !== null ? Number(rawMedian.toFixed(1)) : null;
+
+  let geostationaryLikeCount = 0;
+  let broadGeosynchronousCount = 0;
+  for (const rec of records) {
+    if (rec.elements) {
+      const detail = classifyRegimeDetail(rec.elements);
+      if (detail.regime === 'GEO') {
+        if (detail.isGeostationaryLike) geostationaryLikeCount += 1;
+        else broadGeosynchronousCount += 1;
+      }
+    }
+  }
 
   const sortCounts = (obj, limit = 15) => Object.entries(obj)
     .sort((a, b) => b[1] - a[1])
@@ -307,18 +409,18 @@ function computeSummary(records, meta) {
     .map(([name, count]) => ({ name, count }));
 
   const altitudeBins = buildHistogram(altitudes, [
-    [0, 400, '0–400'],
-    [400, 600, '400–600'],
-    [600, 800, '600–800'],
-    [800, 1000, '800–1k'],
-    [1000, 1500, '1k–1.5k'],
-    [1500, 2000, '1.5k–2k'],
-    [2000, 10000, '2k–10k'],
-    [10000, 25000, '10k–25k'],
-    [25000, 35000, '25k–35k'],
-    [35000, 37000, 'GEO'],
-    [37000, 250000, '>37k']
-  ]);
+    [0, 400, '0–400 km'],
+    [400, 600, '400–600 km'],
+    [600, 800, '600–800 km'],
+    [800, 1000, '800–1k km'],
+    [1000, 1500, '1k–1.5k km'],
+    [1500, 2000, '1.5k–2k km'],
+    [2000, 10000, '2k–10k km'],
+    [10000, 25000, '10k–25k km'],
+    [25000, 35000, '25k–35k km'],
+    [35000, 37000, '35k–37k km (GSO band)'],
+    [37000, 250000, '37k–250k km']
+  ], { includeOverflow: true, unit: ' km' });
 
   const inclinationBins = buildHistogram(inclinations, [
     [0, 10, '0–10°'],
@@ -328,9 +430,9 @@ function computeSummary(records, meta) {
     [60, 70, '60–70°'],
     [70, 85, '70–85°'],
     [85, 95, '85–95°'],
-    [95, 102, 'SSO'],
-    [102, 180, '>102°']
-  ]);
+    [95, 102, '95–102° (retrograde)'],
+    [102, 180, '102–180°']
+  ], { includeOverflow: true, unit: '°' });
 
   const leoShells = buildHistogram(
     altitudes.filter((a) => a >= 200 && a <= 2000),
@@ -343,7 +445,8 @@ function computeSummary(records, meta) {
       [1000, 1200, '1000–1200 km'],
       [1200, 1500, '1200–1500 km'],
       [1500, 2000, '1500–2000 km']
-    ]
+    ],
+    { includeOverflow: true, unit: ' km' }
   );
 
   return {
@@ -352,6 +455,13 @@ function computeSummary(records, meta) {
     categories: sortCounts(categories, 20),
     constellations: sortCounts(constellations, 20),
     regimes,
+    geosynchronousBreakdown: {
+      geostationaryLike: geostationaryLikeCount,
+      broadGeosynchronous: broadGeosynchronousCount,
+      note: 'Broad GEO regime includes geosynchronous/inclined orbits (0.90–1.12 rev/day, e < 0.25); geostationary-like requires i ≤ 1.0°, e ≤ 0.01, and 0.99–1.01 rev/day.'
+    },
+    altitudeMetric: 'Semi-major-axis-derived altitude (a − R_Earth); not time-averaged physical altitude for eccentric orbits.',
+    inclinationClassificationNote: 'Inclination bands (including 95–102° retrograde) do not establish sun-synchronous precession without nodal-rate and local-solar-time calculations.',
     statuses,
     countries: sortCounts(countries, 14),
     debrisCountries: sortCounts(debrisCountries, 10),
@@ -379,5 +489,8 @@ module.exports = {
   classifyConstellation,
   classifyCategory,
   classifyRegime,
+  classifyRegimeDetail,
+  computeMedian,
+  buildHistogram,
   computeSummary
 };
