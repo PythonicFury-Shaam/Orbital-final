@@ -76,19 +76,28 @@ test('New observatory frontend scripts avoid innerHTML and never reference DB/JW
 
 test('All module HTML pages resolve every direct and indirect bare ES module specifier via importmap', async () => {
   const siteRoot = path.resolve(process.cwd(), 'orbital-debris-site');
-  const pages = [
+  const moduleRoutes = [
     '/visualiser',
     '/traffic-analysis',
     '/trajectory-lab',
     '/data-observatory',
     '/sustainability-observatory'
   ];
+  const pages = [
+    '/',
+    ...moduleRoutes,
+    ...moduleRoutes.map((r) => `${r}/`)
+  ];
 
   function extractSpecifiers(jsSource) {
     const specs = [];
-    const re = /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+    const reStatic = /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+    const reDynamic = /\bimport\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
     let match;
-    while ((match = re.exec(jsSource)) !== null) {
+    while ((match = reStatic.exec(jsSource)) !== null) {
+      specs.push(match[1]);
+    }
+    while ((match = reDynamic.exec(jsSource)) !== null) {
       specs.push(match[1]);
     }
     return specs;
@@ -111,16 +120,30 @@ test('All module HTML pages resolve every direct and indirect bare ES module spe
       assert.equal(res.status, 200, `${route} must return 200`);
       const html = await res.text();
 
-      const mapMatch = html.match(/<script\s+type=["']importmap["'][^>]*>([\s\S]*?)<\/script>/i);
-      assert.ok(mapMatch, `${route} must define a <script type="importmap">`);
-      const importMap = JSON.parse(mapMatch[1]);
-      assert.ok(importMap?.imports && typeof importMap.imports === 'object', `${route} importmap must contain imports`);
-
+      const mapMatches = [...html.matchAll(/<script\s+type=["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi)];
       const entryMatches = [...html.matchAll(/<script\s+type=["']module["'][^>]*src=["']([^"']+)["']/gi)];
+      const preloadMatches = [...html.matchAll(/<link\s+[^>]*rel=["']modulepreload["'][^>]*>/gi)];
       assert.ok(entryMatches.length > 0, `${route} must load at least one module script`);
 
+      let importMap = null;
+      if (route !== '/') {
+        assert.equal(mapMatches.length, 1, `${route} must define exactly one <script type="importmap">`);
+        const mapPos = mapMatches[0].index;
+        for (const em of entryMatches) {
+          assert.ok(mapPos < em.index, `${route}: importmap must appear before module script ${em[1]}`);
+        }
+        for (const pm of preloadMatches) {
+          assert.ok(mapPos < pm.index, `${route}: importmap must appear before modulepreload link`);
+        }
+        importMap = JSON.parse(mapMatches[0][1]);
+        assert.ok(importMap?.imports && typeof importMap.imports === 'object', `${route} importmap must contain imports`);
+      }
+
       const visited = new Set();
-      const queue = entryMatches.map((m) => m[1]);
+      const baseDir = route.endsWith('/') ? route : path.posix.dirname(route === '/' ? '/index.html' : `${route}/index.html`);
+      const queue = entryMatches.map((m) => (
+        m[1].startsWith('/') ? m[1] : path.posix.normalize(path.posix.join(baseDir, m[1]))
+      ));
 
       while (queue.length > 0) {
         const modUrl = queue.shift();
@@ -137,6 +160,7 @@ test('All module HTML pages resolve every direct and indirect bare ES module spe
         const src = fs.readFileSync(modFile, 'utf8');
         for (const spec of extractSpecifiers(src)) {
           if (isBareSpecifier(spec)) {
+            assert.ok(importMap?.imports, `${route}: bare specifier "${spec}" imported by ${modUrl} with no importmap`);
             const mapped = importMap.imports[spec];
             assert.ok(mapped, `${route}: bare specifier "${spec}" imported by ${modUrl} is missing from importmap`);
             if (!checkedVendorUrls.has(mapped)) {
@@ -144,6 +168,9 @@ test('All module HTML pages resolve every direct and indirect bare ES module spe
               const vendorRes = await fetch(`${base}${mapped}`);
               assert.equal(vendorRes.status, 200, `${route}: mapped module "${spec}" -> ${mapped} returned ${vendorRes.status}`);
               assert.match(vendorRes.headers.get('content-type') || '', /javascript/i, `${mapped} must serve JS MIME type`);
+              const vendorSrc = fs.readFileSync(path.join(siteRoot, mapped.replace(/^\/+/, '')), 'utf8');
+              const vendorBare = extractSpecifiers(vendorSrc).filter(isBareSpecifier);
+              assert.deepEqual(vendorBare, [], `${mapped} must be self-contained with zero bare imports`);
             }
           } else if (spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/')) {
             const resolved = spec.startsWith('/')

@@ -182,3 +182,16 @@ describe('Node/Express POST SSE disconnect regression check', () => {
     }
   });
 });
+
+describe('AI SDK retry & stream timeout regression checks', () => {
+  test('disables hidden SDK retry backoff and reports aborted stream as TIMEOUT instead of EMPTY_RESPONSE', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'server/ai.js'), 'utf8');
+    const disableMatches = src.match(/retries:\s*\{\s*strategy:\s*'none'\s*\}/g) || [];
+    assert.equal(disableMatches.length, 2, 'both streaming and non-streaming interactions.create calls must disable hidden SDK retries');
+    assert.match(src, /if \(abortController\.signal\.aborted\)[\s\S]*?else if \(!emittedAny\)/, 'stream abort must be reported before EMPTY_RESPONSE');
+    assert.match(src, /setTimeout\(\(\) => \{\s*abortController\.abort\(new Error\('Upstream AI stream timeout'\)\);\s*\}, 48000\);/);
+    assert.match(src, /setTimeout\(\(\) => abortController\.abort\(new Error\('Upstream AI request timeout'\)\), 28000\);/);
+  });
+});

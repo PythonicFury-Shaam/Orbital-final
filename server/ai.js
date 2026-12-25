@@ -609,7 +609,10 @@ async function handleAnalyze(req, res) {
             generation_config: { thinking_level: thinkingLevel },
             stream: true,
             store: false
-          }, { signal: abortController.signal });
+          }, {
+            signal: abortController.signal,
+            retries: { strategy: 'none' }
+          });
           break;
         } catch (err) {
           attempt += 1;
@@ -630,7 +633,15 @@ async function handleAnalyze(req, res) {
       }
 
       if (!clientClosed) {
-        if (!emittedAny) {
+        if (abortController.signal.aborted) {
+          const info = classifyUpstreamError(abortController.signal.reason || new Error('Upstream AI stream timeout'));
+          writeSse(res, 'error', {
+            error: info.message,
+            code: info.code,
+            retryable: info.retryable,
+            mode
+          });
+        } else if (!emittedAny) {
           writeSse(res, 'error', {
             error: 'The AI model returned an empty response. Please retry.',
             code: 'EMPTY_RESPONSE',
@@ -684,7 +695,10 @@ async function handleAnalyze(req, res) {
           system_instruction: SYSTEM_INSTRUCTION,
           generation_config: { thinking_level: thinkingLevel },
           store: false
-        }, { signal: abortController.signal });
+        }, {
+          signal: abortController.signal,
+          retries: { strategy: 'none' }
+        });
         break;
       } catch (err) {
         attempt += 1;
