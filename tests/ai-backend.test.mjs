@@ -361,3 +361,249 @@ describe('AI SDK retry & stream timeout regression checks', () => {
     }
   });
 });
+
+describe('Stage 3.6 observability, status extraction, classification & correlation', () => {
+  test('extractUpstreamStatus reads valid integer statuses across error shapes and rejects invalid values', () => {
+    assert.equal(ai.extractUpstreamStatus({ status: 503 }), 503);
+    assert.equal(ai.extractUpstreamStatus({ statusCode: 500 }), 500);
+    assert.equal(ai.extractUpstreamStatus({ httpStatus: 429 }), 429);
+    assert.equal(ai.extractUpstreamStatus({ response: { status: 408 } }), 408);
+    assert.equal(ai.extractUpstreamStatus({ response: { statusCode: 502 } }), 502);
+    assert.equal(ai.extractUpstreamStatus({ rawResponse: { status: 504 } }), 504);
+    assert.equal(ai.extractUpstreamStatus({ cause: { status: 503 } }), 503);
+    assert.equal(ai.extractUpstreamStatus({ cause: { response: { status: 400 } } }), 400);
+    assert.equal(ai.extractUpstreamStatus({ status: 0, statusCode: 503 }), 503);
+    assert.equal(ai.extractUpstreamStatus({ status: '500' }), null);
+    assert.equal(ai.extractUpstreamStatus({ status: NaN }), null);
+    assert.equal(ai.extractUpstreamStatus({ status: 99 }), null);
+    assert.equal(ai.extractUpstreamStatus({ status: 600 }), null);
+    assert.equal(ai.extractUpstreamStatus(null), null);
+  });
+
+  test('isTransientError explicitly treats numeric 500/503 as transient and excludes non-transient 4xx', () => {
+    assert.equal(ai.isTransientError({ status: 503, message: 'Overloaded upstream' }), true);
+    assert.equal(ai.isTransientError({ statusCode: 500, message: 'Oops' }), true);
+    assert.equal(ai.isTransientError({ cause: { statusCode: 503 }, message: 'Gateway problem' }), true);
+    assert.equal(ai.isTransientError({ status: 400, message: '503 mentioned in payload' }), false);
+    assert.equal(ai.isTransientError({ status: 401, message: 'UNAVAILABLE' }), false);
+    assert.equal(ai.isTransientError({ status: 403, message: '500 error' }), false);
+    assert.equal(ai.isTransientError({ status: 404, message: 'UNAVAILABLE' }), false);
+    assert.equal(ai.isTransientError({ status: 429, message: '503 retry' }), false);
+    assert.equal(ai.isTransientError({ message: 'fetch failed' }), true);
+  });
+
+  test('classifyUpstreamError distinguishes 503, 500, 408, DEADLINE_EXCEEDED, connection errors, and any 400 without leaking secrets', () => {
+    const s503 = ai.classifyUpstreamError({ status: 503, message: 'Secret AIzaSyTestSecretKey12345' });
+    assert.equal(s503.code, 'SERVICE_UNAVAILABLE');
+    assert.equal(s503.statusCode, 503);
+    assert.equal(s503.upstreamStatus, 503);
+    assert.equal(s503.retryable, true);
+    assert.ok(!s503.message.includes('AIzaSyTestSecretKey12345'));
+
+    assert.equal(ai.classifyUpstreamError({ message: 'UNAVAILABLE right now' }).code, 'SERVICE_UNAVAILABLE');
+
+    const s500 = ai.classifyUpstreamError({ statusCode: 500, message: 'Internal failure Bearer topsecret' });
+    assert.equal(s500.code, 'UPSTREAM_INTERNAL');
+    assert.equal(s500.statusCode, 502);
+    assert.equal(s500.upstreamStatus, 500);
+    assert.equal(s500.retryable, true);
+    assert.ok(!s500.message.includes('topsecret'));
+
+    assert.equal(ai.classifyUpstreamError({ message: 'INTERNAL server fault' }).code, 'UPSTREAM_INTERNAL');
+
+    const s400 = ai.classifyUpstreamError({ status: 400, message: 'Unsupported option x' });
+    assert.equal(s400.code, 'INVALID_REQUEST');
+    assert.equal(s400.statusCode, 400);
+    assert.equal(s400.retryable, false);
+
+    assert.equal(ai.classifyUpstreamError({ status: 408, message: 'Request expired' }).code, 'TIMEOUT');
+    assert.equal(ai.classifyUpstreamError({ name: 'APIConnectionTimeoutError', message: 'slow' }).code, 'TIMEOUT');
+    assert.equal(ai.classifyUpstreamError({ message: 'DEADLINE_EXCEEDED' }).code, 'TIMEOUT');
+
+    const conn1 = ai.classifyUpstreamError({ name: 'APIConnectionError', message: 'socket closed' });
+    assert.equal(conn1.code, 'CONNECTION_ERROR');
+    assert.equal(conn1.statusCode, 502);
+    assert.equal(conn1.retryable, true);
+    assert.equal(ai.classifyUpstreamError({ code: 'ECONNRESET', message: 'reset' }).code, 'CONNECTION_ERROR');
+    assert.equal(ai.classifyUpstreamError({ message: 'TypeError: fetch failed' }).code, 'CONNECTION_ERROR');
+
+    assert.equal(ai.classifyUpstreamError({ status: 502, message: 'bad gateway' }).code, 'UPSTREAM_ERROR');
+  });
+
+  test('sanitizeLogMessage redacts secrets, strips control characters, and truncates safely', () => {
+    const dirty = 'fail\r\ninjected key=mysecret AIzaSyAbCdEfGhIjKlMnOp Bearer eyJhbGciOiJIUzI1NiJ9.abc.def api_key="hidden" ' + 'x'.repeat(300);
+    const clean = ai.sanitizeLogMessage(dirty, 200);
+    assert.ok(!clean.includes('\n') && !clean.includes('\r'));
+    assert.ok(!clean.includes('mysecret'));
+    assert.ok(!clean.includes('AIzaSyAbCdEfGhIjKlMnOp'));
+    assert.ok(!clean.includes('eyJhbGciOiJIUzI1NiJ9'));
+    assert.ok(!clean.includes('hidden'));
+    assert.match(clean, /\[REDACTED_KEY\]/);
+    assert.match(clean, /Bearer \[REDACTED\]/);
+    assert.ok(clean.length <= 201);
+  });
+
+  test('resolveRequestId accepts safe IDs and replaces invalid/injectable headers', () => {
+    assert.equal(ai.resolveRequestId({ headers: { 'x-request-id': 'req_abc-123.45' } }), 'req_abc-123.45');
+    const generated1 = ai.resolveRequestId({ headers: { 'x-request-id': 'bad\nforged' } });
+    const generated2 = ai.resolveRequestId({ headers: { 'x-request-id': 'short' } });
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    assert.match(generated1, uuidRe);
+    assert.match(generated2, uuidRe);
+  });
+
+  test('handleAnalyze correlates X-Request-Id and emits structured sanitised logs while preserving 1-retry policy', async () => {
+    const aiModulePath = require.resolve('../server/ai.js');
+    const genaiPath = require.resolve('@google/genai');
+    const origAiEntry = require.cache[aiModulePath];
+    const origGenaiEntry = require.cache[genaiPath];
+    const prevKey = process.env.GEMINI_API_KEY;
+    const origWarn = console.warn;
+    const origError = console.error;
+    process.env.GEMINI_API_KEY = 'test-only-key';
+
+    const warnLogs = [];
+    const errorLogs = [];
+    console.warn = (line) => { warnLogs.push(JSON.parse(String(line))); };
+    console.error = (line) => { errorLogs.push(JSON.parse(String(line))); };
+
+    let calls = 0;
+    let plan = 'always-503';
+
+    function makeMockRes() {
+      const chunks = [];
+      const headers = {};
+      return {
+        statusCode: 200,
+        writableEnded: false,
+        destroyed: false,
+        jsonBody: null,
+        headers,
+        status(code) { this.statusCode = code; return this; },
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+        flushHeaders() {},
+        on() {},
+        off() {},
+        write(chunk) { chunks.push(String(chunk)); },
+        end(chunk) { if (chunk) chunks.push(String(chunk)); this.writableEnded = true; },
+        json(obj) { this.jsonBody = obj; this.writableEnded = true; },
+        text() { return chunks.join(''); }
+      };
+    }
+
+    class MockGoogleGenAI {
+      constructor() {
+        this.interactions = {
+          create: async () => {
+            calls += 1;
+            if (plan === 'always-503') {
+              const err = new Error('Overloaded AIzaSyFakeKey999999\nline2');
+              err.status = 503;
+              err.name = 'APIError';
+              throw err;
+            }
+            if (plan === '400-no-keyword') {
+              const err = new Error('Unsupported parameter foo');
+              err.statusCode = 400;
+              err.name = 'BadRequestError';
+              throw err;
+            }
+            if (plan === '503-then-stream-ok') {
+              if (calls === 1) {
+                const err = new Error('Temporarily overloaded');
+                err.status = 503;
+                throw err;
+              }
+              return (async function* () {
+                yield { event_type: 'step.delta', delta: { type: 'text', text: 'Recovered.' } };
+                yield { event_type: 'interaction.completed' };
+              })();
+            }
+            throw new Error(`unexpected plan: ${plan}`);
+          }
+        };
+      }
+    }
+
+    try {
+      require.cache[genaiPath] = { id: genaiPath, filename: genaiPath, loaded: true, exports: { GoogleGenAI: MockGoogleGenAI } };
+      delete require.cache[aiModulePath];
+      const mockedAi = require('../server/ai.js');
+
+      // 1. Numeric 503 (without "503" in message) retries once (2 total calls), returns 503 SERVICE_UNAVAILABLE, and logs sanitised structured JSON with matching requestId
+      calls = 0; warnLogs.length = 0; errorLogs.length = 0; plan = 'always-503';
+      const reqId = 'orbital-stage36-test-01';
+      const r1 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Test 503?' }, headers: { 'x-request-id': reqId } }, r1);
+      assert.equal(calls, 2, 'numeric 503 must preserve exactly 1 app retry (2 total calls)');
+      assert.equal(r1.statusCode, 503);
+      assert.equal(r1.jsonBody.code, 'SERVICE_UNAVAILABLE');
+      assert.equal(r1.jsonBody.requestId, reqId);
+      assert.equal(r1.headers['x-request-id'], reqId);
+      assert.ok(!r1.jsonBody.error.includes('AIzaSyFakeKey999999'));
+
+      assert.equal(warnLogs.length, 1);
+      assert.equal(warnLogs[0].event, 'ai_analyst_retry');
+      assert.equal(warnLogs[0].requestId, reqId);
+      assert.equal(warnLogs[0].attempt, 1);
+      assert.equal(warnLogs[0].upstreamStatus, 503);
+      assert.equal(warnLogs[0].errorCode, 'SERVICE_UNAVAILABLE');
+      assert.ok(!warnLogs[0].errorMessage.includes('AIzaSyFakeKey999999'));
+      assert.match(warnLogs[0].errorMessage, /\[REDACTED_KEY\]/);
+
+      assert.equal(errorLogs.length, 1);
+      assert.equal(errorLogs[0].event, 'ai_analyst_error');
+      assert.equal(errorLogs[0].requestId, reqId);
+      assert.equal(errorLogs[0].attempt, 2);
+      assert.equal(errorLogs[0].upstreamStatus, 503);
+      assert.equal(errorLogs[0].httpStatus, 503);
+      assert.equal(errorLogs[0].errorCode, 'SERVICE_UNAVAILABLE');
+      assert.equal(errorLogs[0].mode, 'trajectory');
+      assert.equal(errorLogs[0].thinkingLevel, 'low');
+      assert.equal(typeof errorLogs[0].warmMs, 'number');
+      assert.equal(typeof errorLogs[0].upstreamMs, 'number');
+      assert.equal(typeof errorLogs[0].totalMs, 'number');
+      assert.equal(errorLogs[0].aborted, false);
+      assert.ok(!errorLogs[0].errorMessage.includes('AIzaSyFakeKey999999'));
+
+      // 2. Non-transient 400 (without INVALID_ARGUMENT text) makes 1 call and replaces injectable X-Request-Id
+      calls = 0; warnLogs.length = 0; errorLogs.length = 0; plan = '400-no-keyword';
+      const r2 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Test 400?' }, headers: { 'x-request-id': 'bad\r\nheader' } }, r2);
+      assert.equal(calls, 1);
+      assert.equal(r2.statusCode, 400);
+      assert.equal(r2.jsonBody.code, 'INVALID_REQUEST');
+      assert.equal(r2.headers['x-request-id'], r2.jsonBody.requestId);
+      assert.notEqual(r2.jsonBody.requestId, 'bad\r\nheader');
+      assert.equal(warnLogs.length, 0);
+      assert.equal(errorLogs.length, 1);
+      assert.equal(errorLogs[0].requestId, r2.jsonBody.requestId);
+      assert.equal(errorLogs[0].upstreamStatus, 400);
+
+      // 3. Stream transient 503 -> retry succeeds -> meta & done carry matching requestId and emit 1 retry warn
+      calls = 0; warnLogs.length = 0; errorLogs.length = 0; plan = '503-then-stream-ok';
+      const streamReqId = 'orbital-stream-36-02';
+      const r3 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Recover?', stream: true }, headers: { accept: 'text/event-stream', 'x-request-id': streamReqId } }, r3);
+      assert.equal(calls, 2);
+      assert.equal(warnLogs.length, 1);
+      assert.equal(warnLogs[0].route, '/api/ai/stream');
+      assert.equal(warnLogs[0].stream, true);
+      assert.equal(warnLogs[0].requestId, streamReqId);
+      assert.equal(errorLogs.length, 0);
+      assert.equal(r3.headers['x-request-id'], streamReqId);
+      assert.match(r3.text(), new RegExp(`event: meta[\\s\\S]*"requestId":"${streamReqId}"`));
+      assert.match(r3.text(), /event: delta[\s\S]*Recovered\./);
+      assert.match(r3.text(), new RegExp(`event: done[\\s\\S]*"requestId":"${streamReqId}"`));
+    } finally {
+      console.warn = origWarn;
+      console.error = origError;
+      if (origGenaiEntry) require.cache[genaiPath] = origGenaiEntry;
+      else delete require.cache[genaiPath];
+      if (origAiEntry) require.cache[aiModulePath] = origAiEntry;
+      else delete require.cache[aiModulePath];
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+      else delete process.env.GEMINI_API_KEY;
+    }
+  });
+});
