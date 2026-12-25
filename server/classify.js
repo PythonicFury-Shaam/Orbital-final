@@ -224,7 +224,11 @@ function classifyCategory(objectType, status, constellation, purpose, name) {
   if (p.includes('technology') || p.includes('early warning') || p.includes('sigint') || p.includes('military') || p.includes('recon') || p.includes('surveillance')) {
     return 'Technology / Defense';
   }
-  if (objectType === 'PAYLOAD') return 'Active / Other Payload';
+  if (objectType === 'PAYLOAD') {
+    return ['Operational', 'Partially Operational', 'Extended Mission'].includes(status)
+      ? 'Active / Other Payload'
+      : 'Other Payload';
+  }
   return 'Unclassified';
 }
 

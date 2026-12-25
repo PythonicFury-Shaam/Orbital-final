@@ -121,7 +121,7 @@
           <div class="lab-field">
             <div class="lab-field-head"><label for="elInc">Inclination (i) <button type="button" class="lab-help-btn" data-tip="tipInc" aria-label="Explain inclination">?</button></label><output class="lab-field-val" id="elIncOut">53.2°</output></div>
             <input type="range" id="elInc" class="cr-range" min="0" max="120" step="0.5" value="53.2" />
-            <div class="lab-help-text" id="tipInc" hidden>Angle between the orbital plane and Earth's equator. 97–98° gives sun-synchronous polar LEO orbits.</div>
+            <div class="lab-help-text" id="tipInc" hidden>Angle between the orbital plane and Earth's equator. A sun-synchronous orbit keeps a nearly constant angle to the Sun because Earth's oblateness causes the orbital node to precess at a suitable rate. The required inclination depends on altitude and eccentricity, so inclination alone (including 97–98°) does not establish a sun-synchronous orbit.</div>
           </div>
           <div class="lab-field">
             <div class="lab-field-head"><label for="elRaan">RAAN (Ω)</label><output class="lab-field-val" id="elRaanOut">35°</output></div>
@@ -204,9 +204,9 @@
 
           <div class="lab-scene-metrics" aria-live="polite">
             <div class="lab-scene-metric">
-              <span>New Altitude</span>
+              <span>Apoapsis Altitude</span>
               <strong id="metricAlt">~ 550 km</strong>
-              <small id="metricApsides">Pe 550 · Ap 550 km</small>
+              <small id="metricApsides">Pe 550 · Ap 550 km · Mean uses a − Earth radius</small>
             </div>
             <div class="lab-scene-metric">
               <span>New Period</span>

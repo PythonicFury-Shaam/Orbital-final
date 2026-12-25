@@ -55,16 +55,16 @@ export function classifyDataFreshness({
   const sourceAgeHours = sourceIso ? (safeNowMs - Date.parse(sourceIso)) / HOUR_MS : null;
   const sourceFutureSkew = sourceIso ? (Date.parse(sourceIso) - safeNowMs) > MAX_FUTURE_SKEW_MS : false;
 
-  const medianNum = (medianTleAgeHours === null || medianTleAgeHours === undefined || medianTleAgeHours === '')
-    ? NaN
-    : Number(medianTleAgeHours);
-  const staleNum = (staleTleCount === null || staleTleCount === undefined || staleTleCount === '')
-    ? NaN
-    : Number(staleTleCount);
-  const totalNum = (totalObjects === null || totalObjects === undefined || totalObjects === '')
-    ? NaN
-    : Number(totalObjects);
-  const staleShare = (Number.isFinite(staleNum) && Number.isFinite(totalNum) && totalNum > 0)
+  const parseMetric = (value) => {
+    if (value === null || value === undefined || typeof value === 'boolean') return NaN;
+    if (typeof value === 'string' && value.trim() === '') return NaN;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : NaN;
+  };
+  const medianNum = parseMetric(medianTleAgeHours);
+  const staleNum = parseMetric(staleTleCount);
+  const totalNum = parseMetric(totalObjects);
+  const staleShare = (Number.isFinite(staleNum) && staleNum >= 0 && Number.isFinite(totalNum) && totalNum > 0 && staleNum <= totalNum)
     ? staleNum / totalNum
     : null;
 
@@ -113,7 +113,10 @@ export function classifyDataFreshness({
       if (hasStaleShare && staleShare >= FRESHNESS_THRESHOLDS.elementStaleShareThreshold) {
         reasons.push(`${(staleShare * 100).toFixed(1)}% of usable elements are older than 14 days.`);
       }
-    } else if (hasMedian && medianNum > FRESHNESS_THRESHOLDS.elementRecentMedianHours) {
+    } else if (!hasMedian || !hasStaleShare) {
+      elementFreshness = 'UNKNOWN';
+      reasons.push('Orbital element freshness evidence is incomplete; both median age and stale-element share are required to confirm LIVE.');
+    } else if (medianNum > FRESHNESS_THRESHOLDS.elementRecentMedianHours) {
       elementFreshness = 'RECENT';
       reasons.push(`Median orbital element age is ${(medianNum / 24).toFixed(1)}d.`);
     } else {

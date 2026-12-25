@@ -29,21 +29,28 @@ let statusOk = false;
 let socratesOk = false;
 let lastAiAnalysis = null;
 
-function fmtNum(val) {
+function parseStrictFinite(val) {
+  if (val === null || val === undefined || typeof val === 'boolean') return NaN;
+  if (typeof val === 'string' && val.trim() === '') return NaN;
   const n = Number(val);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function fmtNum(val) {
+  const n = parseStrictFinite(val);
   return Number.isFinite(n) ? n.toLocaleString() : 'Unavailable';
 }
 
 function fmtAge(hours) {
-  const n = Number(hours);
+  const n = parseStrictFinite(hours);
   if (!Number.isFinite(n)) return 'Unavailable';
   return n < 48 ? `${n.toFixed(1)} h` : `${(n / 24).toFixed(1)} d (${n.toFixed(0)} h)`;
 }
 
 function fmtPct(part, total) {
-  const p = Number(part);
-  const t = Number(total);
-  if (!Number.isFinite(p) || !Number.isFinite(t) || t <= 0) return '—';
+  const p = parseStrictFinite(part);
+  const t = parseStrictFinite(total);
+  if (!Number.isFinite(p) || !Number.isFinite(t) || t <= 0) return 'Unavailable';
   return `${((p / t) * 100).toFixed(1)}%`;
 }
 

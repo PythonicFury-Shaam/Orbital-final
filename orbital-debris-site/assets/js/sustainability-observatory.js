@@ -439,12 +439,12 @@ function renderScenario() {
   }
 
   const avgDelta = totalDelta / dimensions.length;
-  if (Math.abs(avgDelta) < 0.5) {
+  if (avgDelta === 0) {
     el('susPressureSummary').textContent = 'Scenario B currently matches the qualitative Legacy Baseline (0 average relative pressure shift).';
   } else if (avgDelta < 0) {
-    el('susPressureSummary').textContent = `Directional comparison: Scenario B shifts average qualitative pressure index by ${avgDelta.toFixed(1)} points lower than the Legacy Baseline. This is NOT a predicted reduction in physical debris count.`;
+    el('susPressureSummary').textContent = `Directional comparison: Scenario B's average qualitative pressure index is ${Math.abs(avgDelta).toFixed(1)} points lower than the Legacy Baseline. This is NOT a predicted reduction in physical debris count.`;
   } else {
-    el('susPressureSummary').textContent = `Directional comparison: Scenario B shifts average qualitative pressure index by +${avgDelta.toFixed(1)} points higher than the Legacy Baseline. This is NOT a predicted increase in physical debris count.`;
+    el('susPressureSummary').textContent = `Directional comparison: Scenario B's average qualitative pressure index is ${avgDelta.toFixed(1)} points higher than the Legacy Baseline. This is NOT a predicted increase in physical debris count.`;
   }
 
   // Assumptions audit table

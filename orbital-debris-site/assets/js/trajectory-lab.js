@@ -275,7 +275,7 @@ function updateMetricsUI() {
 
   el('metricAlt').textContent = Number.isFinite(modStats.apKm) ? `~ ${Math.round(modStats.apKm).toLocaleString()} km` : '—';
   el('metricApsides').textContent = Number.isFinite(modStats.peKm) && Number.isFinite(modStats.apKm) && Number.isFinite(meanAlt)
-    ? `Pe ${Math.round(modStats.peKm)} · Ap ${Math.round(modStats.apKm)} km · Mean ${Math.round(meanAlt)}`
+    ? `Pe ${Math.round(modStats.peKm)} · Ap ${Math.round(modStats.apKm)} km · Mean ${Math.round(meanAlt)} km (a − Earth radius)`
     : 'Unavailable';
   el('metricPeriod').textContent = Number.isFinite(modStats.periodMin) ? `~ ${modStats.periodMin.toFixed(1)} min` : '—';
   el('metricDeltaInc').textContent = Number.isFinite(modStats.incDeg) && Number.isFinite(modStats.e)
