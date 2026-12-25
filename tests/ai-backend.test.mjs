@@ -184,14 +184,180 @@ describe('Node/Express POST SSE disconnect regression check', () => {
 });
 
 describe('AI SDK retry & stream timeout regression checks', () => {
-  test('disables hidden SDK retry backoff and reports aborted stream as TIMEOUT instead of EMPTY_RESPONSE', async () => {
+  test('real @google/genai SDK honors retries: { strategy: "none" } with exactly 1 attempt on 429 for both stream and non-stream', async () => {
+    const { GoogleGenAI } = require('@google/genai');
+    let hitCount = 0;
+    const mockUpstream = http.createServer((_req, res) => {
+      hitCount += 1;
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 429, message: 'RESOURCE_EXHAUSTED test', status: 'RESOURCE_EXHAUSTED' } }));
+    });
+    await new Promise((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${mockUpstream.address().port}`;
+    try {
+      const client = new GoogleGenAI({ apiKey: 'test-only', httpOptions: { baseUrl } });
+      await assert.rejects(
+        () => client.interactions.create({ model: 'gemini-helium', input: 'hi', store: false }, { retries: { strategy: 'none' } }),
+        (err) => err?.status === 429
+      );
+      assert.equal(hitCount, 1, 'non-streaming 429 must not trigger hidden SDK retries');
+
+      hitCount = 0;
+      await assert.rejects(
+        () => client.interactions.create({ model: 'gemini-helium', input: 'hi', stream: true, store: false }, { retries: { strategy: 'none' } }),
+        (err) => err?.status === 429
+      );
+      assert.equal(hitCount, 1, 'streaming 429 must not trigger hidden SDK retries');
+    } finally {
+      await new Promise((resolve) => mockUpstream.close(resolve));
+    }
+  });
+
+  test('handleAnalyze passes retries: { strategy: "none" }, classifies abort as TIMEOUT, empty stream as EMPTY_RESPONSE, and preserves happy paths', async () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const src = fs.readFileSync(path.resolve(process.cwd(), 'server/ai.js'), 'utf8');
-    const disableMatches = src.match(/retries:\s*\{\s*strategy:\s*'none'\s*\}/g) || [];
-    assert.equal(disableMatches.length, 2, 'both streaming and non-streaming interactions.create calls must disable hidden SDK retries');
-    assert.match(src, /if \(abortController\.signal\.aborted\)[\s\S]*?else if \(!emittedAny\)/, 'stream abort must be reported before EMPTY_RESPONSE');
-    assert.match(src, /setTimeout\(\(\) => \{\s*abortController\.abort\(new Error\('Upstream AI stream timeout'\)\);\s*\}, 48000\);/);
-    assert.match(src, /setTimeout\(\(\) => abortController\.abort\(new Error\('Upstream AI request timeout'\)\), 28000\);/);
+    const aiModulePath = require.resolve('../server/ai.js');
+    const genaiPath = require.resolve('@google/genai');
+    const origAiEntry = require.cache[aiModulePath];
+    const origGenaiEntry = require.cache[genaiPath];
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-only-key';
+
+    const recordedCalls = [];
+    let mockBehavior = 'ok-nonstream';
+
+    function makeMockRes() {
+      const chunks = [];
+      const headers = {};
+      const listeners = new Map();
+      return {
+        statusCode: 200,
+        writableEnded: false,
+        destroyed: false,
+        jsonBody: null,
+        status(code) { this.statusCode = code; return this; },
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+        flushHeaders() {},
+        on(ev, fn) { listeners.set(ev, fn); },
+        off(ev) { listeners.delete(ev); },
+        write(chunk) { chunks.push(String(chunk)); },
+        end(chunk) {
+          if (chunk) chunks.push(String(chunk));
+          this.writableEnded = true;
+        },
+        json(obj) {
+          this.jsonBody = obj;
+          this.writableEnded = true;
+        },
+        text() { return chunks.join(''); }
+      };
+    }
+
+    class MockGoogleGenAI {
+      constructor() {
+        this.interactions = {
+          create: async (params, options) => {
+            recordedCalls.push({ params, options });
+            if (mockBehavior === '429') {
+              const err = new Error('RESOURCE_EXHAUSTED');
+              err.status = 429;
+              throw err;
+            }
+            if (mockBehavior === 'ok-nonstream') {
+              return { output_text: 'Prograde raises apoapsis.' };
+            }
+            if (mockBehavior === 'ok-stream') {
+              return (async function* () {
+                yield { event_type: 'interaction.created' };
+                yield { event_type: 'step.delta', delta: { type: 'text', text: 'Hello ' } };
+                yield { event_type: 'step.delta', delta: { type: 'text', text: 'orbit.' } };
+                yield { event_type: 'interaction.completed' };
+              })();
+            }
+            if (mockBehavior === 'empty-stream') {
+              return (async function* () {
+                yield { event_type: 'interaction.created' };
+                yield { event_type: 'interaction.completed' };
+              })();
+            }
+            if (mockBehavior === 'abort-silent-stream') {
+              return (async function* () {
+                // Simulate an iterator that exits cleanly after AbortSignal fires without throwing
+                await new Promise((resolve) => setTimeout(resolve, 25));
+                yield { event_type: 'interaction.created' };
+              })();
+            }
+            throw new Error(`unknown mock behavior: ${mockBehavior}`);
+          }
+        };
+      }
+    }
+
+    try {
+      require.cache[genaiPath] = { id: genaiPath, filename: genaiPath, loaded: true, exports: { GoogleGenAI: MockGoogleGenAI } };
+      delete require.cache[aiModulePath];
+      const mockedAi = require('../server/ai.js');
+
+      // 1. Non-streaming happy path
+      mockBehavior = 'ok-nonstream';
+      const r1 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Effect of prograde?' }, headers: {} }, r1);
+      assert.equal(r1.statusCode, 200);
+      assert.equal(r1.jsonBody.answer, 'Prograde raises apoapsis.');
+      assert.deepEqual(recordedCalls.at(-1).options.retries, { strategy: 'none' });
+
+      // 2. Non-streaming 429 surfaces immediately as 429 RATE_LIMIT with 1 call
+      const before429 = recordedCalls.length;
+      mockBehavior = '429';
+      const r2 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Rate limit?' }, headers: {} }, r2);
+      assert.equal(r2.statusCode, 429);
+      assert.equal(r2.jsonBody.code, 'RATE_LIMIT');
+      assert.equal(recordedCalls.length - before429, 1);
+      assert.deepEqual(recordedCalls.at(-1).options.retries, { strategy: 'none' });
+
+      // 3. Streaming happy path emits meta -> delta -> done with retries disabled
+      mockBehavior = 'ok-stream';
+      const r3 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Hi', stream: true }, headers: { accept: 'text/event-stream' } }, r3);
+      assert.match(r3.text(), /event: meta/);
+      assert.match(r3.text(), /event: delta[\s\S]*Hello /);
+      assert.match(r3.text(), /event: done/);
+      assert.deepEqual(recordedCalls.at(-1).options.retries, { strategy: 'none' });
+
+      // 4. Genuine empty stream still reports EMPTY_RESPONSE
+      mockBehavior = 'empty-stream';
+      const r4 = makeMockRes();
+      await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Empty?', stream: true }, headers: { accept: 'text/event-stream' } }, r4);
+      assert.match(r4.text(), /"code":"EMPTY_RESPONSE"/);
+
+      // 5. Stream aborted before any delta reports TIMEOUT (not EMPTY_RESPONSE)
+      const origSetTimeout = globalThis.setTimeout;
+      globalThis.setTimeout = (fn, ms, ...args) => {
+        if (ms === 48000) return origSetTimeout(fn, 10, ...args);
+        return origSetTimeout(fn, ms, ...args);
+      };
+      try {
+        mockBehavior = 'abort-silent-stream';
+        const r5 = makeMockRes();
+        await mockedAi.handleAnalyze({ body: { mode: 'trajectory', question: 'Slow?', stream: true }, headers: { accept: 'text/event-stream' } }, r5);
+        assert.match(r5.text(), /"code":"TIMEOUT"/);
+        assert.doesNotMatch(r5.text(), /"code":"EMPTY_RESPONSE"/);
+      } finally {
+        globalThis.setTimeout = origSetTimeout;
+      }
+
+      // 6. Timeout ceilings remain unchanged
+      const src = fs.readFileSync(path.resolve(process.cwd(), 'server/ai.js'), 'utf8');
+      assert.match(src, /setTimeout\(\(\) => \{\s*abortController\.abort\(new Error\('Upstream AI stream timeout'\)\);\s*\}, 48000\);/);
+      assert.match(src, /setTimeout\(\(\) => abortController\.abort\(new Error\('Upstream AI request timeout'\)\), 28000\);/);
+    } finally {
+      if (origGenaiEntry) require.cache[genaiPath] = origGenaiEntry;
+      else delete require.cache[genaiPath];
+      if (origAiEntry) require.cache[aiModulePath] = origAiEntry;
+      else delete require.cache[aiModulePath];
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+      else delete process.env.GEMINI_API_KEY;
+    }
   });
 });
