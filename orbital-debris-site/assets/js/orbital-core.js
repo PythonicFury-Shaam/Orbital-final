@@ -865,6 +865,7 @@ export async function askOrbitalAnalyst({ mode = 'general', question, context = 
     const err = new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
     err.code = json.code || `HTTP_${response.status}`;
     err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
+    if (Number.isFinite(Number(json.retryAfterSeconds))) err.retryAfterSeconds = Number(json.retryAfterSeconds);
     throw err;
   }
   return json;
@@ -885,7 +886,11 @@ export async function askOrbitalAnalystStream({
 }) {
   const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const timeoutCtrl = new AbortController();
-  const timer = setTimeout(() => timeoutCtrl.abort(new Error('AI request timed out.')), 52000);
+  let clientTimedOut = false;
+  const timer = setTimeout(() => {
+    clientTimedOut = true;
+    timeoutCtrl.abort(new Error('AI request timed out.'));
+  }, 52000);
   const cleanupFns = [];
   let combinedSignal = timeoutCtrl.signal;
   if (signal) {
@@ -973,6 +978,7 @@ export async function askOrbitalAnalystStream({
         err.code = json.code || `HTTP_${response.status}`;
         err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
         err.requestId = json.requestId || response.headers.get('x-request-id') || null;
+        if (Number.isFinite(Number(json.retryAfterSeconds))) err.retryAfterSeconds = Number(json.retryAfterSeconds);
         // Only fall back when the streaming route itself is missing (404) or returned an unstructured 502/504 gateway error.
         if (response.status === 404 || (!json.code && (response.status === 502 || response.status === 504))) {
           return await tryNonStreamingFallback(err);
@@ -1042,6 +1048,7 @@ export async function askOrbitalAnalystStream({
         err.code = parsed?.code || 'STREAM_ERROR';
         err.retryable = Boolean(parsed?.retryable ?? true);
         err.requestId = parsed?.requestId || metaInfo.requestId || response.headers.get('x-request-id') || null;
+        if (Number.isFinite(Number(parsed?.retryAfterSeconds))) err.retryAfterSeconds = Number(parsed.retryAfterSeconds);
         err.fromServerEvent = true;
         throw err;
       }
@@ -1081,6 +1088,12 @@ export async function askOrbitalAnalystStream({
       totalMs: doneInfo.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
     };
   } catch (err) {
+    if (clientTimedOut && !signal?.aborted) {
+      const timeoutErr = new Error('AI request timed out. Please retry.');
+      timeoutErr.code = 'TIMEOUT';
+      timeoutErr.retryable = true;
+      throw timeoutErr;
+    }
     // Never issue a redundant non-streaming request after an explicit server SSE error event.
     if (err?.fromServerEvent || receivedAnyDelta || signal?.aborted || err?.name === 'AbortError') {
       throw err;

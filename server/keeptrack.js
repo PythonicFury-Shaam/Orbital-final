@@ -248,7 +248,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     const source = String(raw.source || extra?.source || 'spacetrack').toLowerCase();
     const objectType = classifyObjectType(raw.type ?? extra?.type ?? raw.OBJECT_TYPE, name, source);
     const status = classifyStatus(raw.status ?? extra?.status, objectType);
-    const constellation = classifyConstellation(name, altName);
+    const constellation = classifyConstellation(name, altName, objectType);
     const purpose = compactPurpose(raw.purpose || extra?.purpose || '');
     const category = classifyCategory(objectType, status, constellation, purpose, name);
 
@@ -408,7 +408,7 @@ function parseCelesTrakTleFallback(text) {
     // Never assume every fallback TLE is an Operational PAYLOAD.
     const objectType = classifyObjectType(undefined, name, 'celestrak');
     const status = classifyStatus('', objectType);
-    const constellation = classifyConstellation(name, '');
+    const constellation = classifyConstellation(name, '', objectType);
     const category = classifyCategory(objectType, status, constellation, '', name);
     const regime = classifyRegime(elements);
     const epoch = parseTleEpochIso(tle1);

@@ -123,6 +123,10 @@ Copy `.env.example` to your local/host environment (never commit secrets or pref
 | --- | --- | --- |
 | `KEEPTRACK_API_KEY` | Recommended | Server-side KeepTrack API V4 key for full catalogue and SOCRATES feeds. Without it, ORBITAL falls back to limited CelesTrak GP stations. |
 | `GEMINI_API_KEY` | For AI Analyst | Server-side Gemini API key enabling `/api/ai/stream` and `/api/ai/analyze`. Without it, AI endpoints return HTTP `503 KEY_MISSING`. |
+| `GEMINI_MODEL` | Optional | Primary AI model alias (default `gemini-helium`). Set to a model available to your Gemini project/key if the default is rate-limited or unavailable. |
+| `GEMINI_FALLBACK_MODEL` | Optional | Single fallback model tried once only on upstream HTTP 429. Disabled when unset (no default second billable call). |
+| `GEMINI_STREAM_TIMEOUT_MS` | Optional | Streaming request ceiling in ms (default `48000`, bounded 5000–50000; client timeout is 52000 ms). |
+| `GEMINI_ANALYZE_TIMEOUT_MS` | Optional | Non-streaming JSON request ceiling in ms (default `28000`, bounded 5000–38000). |
 | `ALLOWED_ORIGINS` | Optional | Comma-separated cross-origin frontend allowlist (no trailing slash) when hosting backend separately from static pages. |
 | `PORT` | Optional | HTTP port for `server.js` (defaults to `3000`). |
 

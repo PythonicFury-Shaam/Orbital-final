@@ -24,6 +24,7 @@ import {
   buildLocalScreeningProvenance
 } from './traffic-integrity.js';
 import { classifyDataFreshness } from './observatory-status.js';
+import { getCategoryKey } from './catalogue-categories.js';
 import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
 import {
   computeComposition,
@@ -429,7 +430,7 @@ function openWheelGroup(group) {
   try {
     reportLearnInteraction('constellation-filtered', { label: group.label, count: group.count });
   } catch {}
-  window.location.href = `/visualiser?constellation=${encodeURIComponent(group.param)}`;
+  window.location.href = `/visualiser?group=${encodeURIComponent(group.drilldownGroup || group.key)}`;
 }
 
 function focusWheelSliceByOffset(fromEl, delta) {
@@ -1538,7 +1539,7 @@ function buildTrafficContext() {
     referenceFrame: REFERENCE_FRAME,
     totalObjects: allObjects.length,
     payloadStatusBreakdown: lastPayloadBreakdown || computePayloadStatusBreakdown(allObjects),
-    starlinkCount: allObjects.filter((o) => o.constellation === 'Starlink').length,
+    starlinkCount: allObjects.filter((o) => getCategoryKey(o) === 'Starlink').length,
     debrisCount: allObjects.filter((o) => o.objectType === 'DEBRIS').length,
     rocketBodyCount: allObjects.filter((o) => o.objectType === 'ROCKET BODY').length,
     socratesCount: socratesEvents.length,
