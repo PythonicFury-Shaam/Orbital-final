@@ -23,39 +23,11 @@ import { openReportPreview } from './report-export.js';
 import { computeVisualiserCounters } from './visualiser-counters.js';
 import { classifyDataFreshness } from './observatory-status.js';
 import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
+import { CATEGORY_DEFS, CATEGORY_LABEL_BY_KEY, getCategoryKey, resolveCategoryFilter } from './catalogue-categories.js';
 
 const REFERENCE_FRAME = 'TEME / GMST / UTC';
 let lastAiAnalysis = null;
 
-// Mutually exclusive categories: precedence ensures every parsed object belongs to EXACTLY one bucket
-function getCategoryKey(o) {
-  if (o.objectType === 'DEBRIS') return 'Debris';
-  if (o.objectType === 'ROCKET BODY') return 'RocketBody';
-  if (o.constellation === 'Starlink') return 'Starlink';
-  if (o.constellation === 'OneWeb') return 'OneWeb';
-  if (o.constellation === 'GPS') return 'GPS';
-  if (o.constellation === 'Galileo') return 'Galileo';
-  if (o.constellation === 'GLONASS') return 'GLONASS';
-  if (o.constellation === 'BeiDou') return 'BeiDou';
-  if (o.constellation === 'Space Stations') return 'Stations';
-  if (o.status === 'Defunct' && o.objectType === 'PAYLOAD') return 'Defunct';
-  return 'Other';
-}
-
-const CATEGORY_DEFS = [
-  { key: 'Starlink', label: 'Starlink', color: '#38d9f5' },
-  { key: 'OneWeb', label: 'OneWeb', color: '#60a5fa' },
-  { key: 'GPS', label: 'GPS', color: '#34d399' },
-  { key: 'Galileo', label: 'Galileo', color: '#2dd4bf' },
-  { key: 'GLONASS', label: 'GLONASS', color: '#4ade80' },
-  { key: 'BeiDou', label: 'BeiDou', color: '#10b981' },
-  { key: 'Debris', label: 'Debris', color: '#fb7185' },
-  { key: 'RocketBody', label: 'Rocket Bodies', color: '#f59e0b' },
-  { key: 'Stations', label: 'Space Stations', color: '#fde68a' },
-  { key: 'Defunct', label: 'Defunct', color: '#c084fc' },
-  { key: 'Other', label: 'Other Payloads', color: '#93c5fd' }
-];
-const CATEGORY_LABEL_BY_KEY = Object.fromEntries(CATEGORY_DEFS.map((d) => [d.key, d.label]));
 
 const el = (id) => document.getElementById(id);
 const canvas = el('orbitalCanvas');
@@ -293,16 +265,15 @@ const attrFilters = {
 };
 
 const urlParams = new URLSearchParams(window.location.search);
+const initialGroupParam = (urlParams.get('group') || '').trim();
 const initialConstParam = (urlParams.get('constellation') || '').trim();
 const initialSelectId = (urlParams.get('select') || '').trim();
 
-if (initialConstParam) {
-  const match = CATEGORY_DEFS.find(
-    (d) => d.key.toLowerCase() === initialConstParam.toLowerCase() || d.label.toLowerCase() === initialConstParam.toLowerCase()
-  );
-  if (match) {
-    enabledCategories.clear();
-    enabledCategories.add(match.key);
+const initialCategoryFilter = resolveCategoryFilter({ group: initialGroupParam, constellation: initialConstParam });
+if (initialCategoryFilter && initialCategoryFilter.length) {
+  enabledCategories.clear();
+  for (const key of initialCategoryFilter) {
+    if (CATEGORY_DEFS.some((d) => d.key === key)) enabledCategories.add(key);
   }
 }
 

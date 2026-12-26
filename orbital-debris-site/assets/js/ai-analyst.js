@@ -525,6 +525,8 @@ export function mountAiAnalyst(container, {
         statusLine.classList.add('error');
         if (error?.code === 'KEY_MISSING') {
           statusLine.textContent = 'AI Orbital Analyst is currently unavailable: GEMINI_API_KEY is not configured on the server. All orbital data, screening, modelling, and Explore & Understand learning tools remain active.';
+        } else if (error?.code === 'RATE_LIMIT' && Number.isFinite(error?.retryAfterSeconds)) {
+          statusLine.textContent = `${error instanceof Error ? error.message : 'AI rate limit reached upstream.'} Suggested wait: ~${Math.round(error.retryAfterSeconds)}s.`;
         } else {
           statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
         }

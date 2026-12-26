@@ -87,7 +87,8 @@ test('Composition wheel: counts and shares are derived from the live catalogue (
   const shareSum = comp.groups.reduce((a, g) => a + g.share, 0);
   assert.ok(Math.abs(shareSum - 1) < 1e-9, 'shares sum to the whole catalogue');
 
-  // Category rules are unchanged: independent predicates, remainder can never go negative.
+  // Categories are mutually exclusive: debris/rocket bodies take precedence over
+  // constellation tags so a Starlink-launch fragment is counted in Debris & R/B only.
   const overlap = computeComposition([
     { constellation: 'Starlink', objectType: 'DEBRIS' },
     { constellation: 'GLONASS', objectType: 'ROCKET BODY' },
@@ -95,10 +96,10 @@ test('Composition wheel: counts and shares are derived from the live catalogue (
     { constellation: 'Starlink', objectType: 'DEBRIS' }
   ]);
   const overlapByKey = Object.fromEntries(overlap.groups.map((g) => [g.key, g]));
-  assert.equal(overlapByKey.starlink.count, 3, 'Starlink matches on constellation alone');
-  assert.equal(overlapByKey['debris-rb'].count, 4, 'Debris & R/B matches on objectType alone');
-  assert.equal(overlapByKey.other.count, 0, 'Other clamps at zero when named groups overlap');
-  assert.ok(overlapByKey.other.count >= 0);
+  assert.equal(overlapByKey.starlink.count, 0, 'Starlink debris records are not counted as Starlink satellites');
+  assert.equal(overlapByKey['debris-rb'].count, 4, 'Debris & R/B contains every debris/rocket-body object once');
+  assert.equal(overlapByKey.other.count, 0, 'Other is the exact remainder with no overlap');
+  assert.equal(overlap.assigned, 4, 'mutually exclusive groups cover each object once');
 
   // Empty / malformed input stays honest.
   for (const bad of [[], null, undefined]) {

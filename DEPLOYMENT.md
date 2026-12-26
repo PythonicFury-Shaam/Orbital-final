@@ -10,6 +10,7 @@ The previous production 404s on `/api/catalogue`, `/api/catalogue/summary`, `/ap
 3. In **Vercel → Project Settings → Environment Variables**, add:
    - `KEEPTRACK_API_KEY` — your KeepTrack API V4 key (server-side only; never commit to Git or prefix with `VITE_`).
    - `GEMINI_API_KEY` — your Gemini API key for the AI Orbital Analyst (server-side only).
+   - `GEMINI_MODEL` (optional) — primary model alias if your key is rate-limited/unavailable on the default; `GEMINI_FALLBACK_MODEL` (optional) — single model tried on upstream HTTP 429 only; timeout env overrides `GEMINI_STREAM_TIMEOUT_MS` / `GEMINI_ANALYZE_TIMEOUT_MS` are bounded (48 s / 28 s defaults).
 4. Redeploy from `main`.
 
 > **Payload size note**: Raw `/api/catalogue` JSON is ~11.5 MB, which exceeds Vercel's 4.5 MB serverless response limit if uncompressed. `server/keeptrack.js` pre-gzips the cached payload once per refresh (~2.55 MB) and `server.js` streams it with `Content-Encoding: gzip` when `Accept-Encoding: gzip` is present (all modern browsers).

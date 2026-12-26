@@ -9,50 +9,42 @@
  * module already loaded — this file performs no network calls and holds no data.
  */
 
-/** Category definitions, in draw order. Identical rules to the historical donut. */
-export const COMPOSITION_GROUP_DEFS = Object.freeze([
-  Object.freeze({
-    key: 'starlink',
-    label: 'Starlink',
-    param: 'Starlink',
-    color: '#38d9f5',
-    pattern: 'ta-pat-starlink',
-    test: (o) => o?.constellation === 'Starlink'
-  }),
-  Object.freeze({
-    key: 'oneweb',
-    label: 'OneWeb',
-    param: 'OneWeb',
-    color: '#f59e0b',
-    pattern: 'ta-pat-oneweb',
-    test: (o) => o?.constellation === 'OneWeb'
-  }),
-  Object.freeze({
-    key: 'gnss',
-    label: 'GNSS',
-    param: 'GPS',
-    color: '#34d399',
-    pattern: 'ta-pat-gnss',
-    test: (o) => ['GPS', 'Galileo', 'GLONASS', 'BeiDou'].includes(o?.constellation)
-  }),
-  Object.freeze({
-    key: 'debris-rb',
-    label: 'Debris & R/B',
-    param: 'Debris',
-    color: '#fb7185',
-    pattern: 'ta-pat-debris',
-    test: (o) => o?.objectType === 'DEBRIS' || o?.objectType === 'ROCKET BODY'
-  })
-]);
+import {
+  WHEEL_GROUP_DEFS,
+  getCategoryKey,
+  getWheelGroupKeyForCategory
+} from './catalogue-categories.js';
 
-/** Remainder bucket — objects not matched by any named category. */
-export const COMPOSITION_OTHER_DEF = Object.freeze({
-  key: 'other',
-  label: 'Other',
-  param: 'Other',
-  color: '#93c5fd',
-  pattern: 'ta-pat-other'
-});
+/* Category definitions, in draw order, derived from the shared catalogue
+ * classification used by the Visualiser and wheel drill-down. Every object is
+ * classified into exactly one Visualiser category, then mapped to exactly one
+ * mutually exclusive wheel group (including the Other remainder group). */
+export const COMPOSITION_GROUP_DEFS = Object.freeze(
+  WHEEL_GROUP_DEFS.filter((d) => !d.isOther).map((d) => Object.freeze({
+    key: d.key,
+    label: d.label,
+    param: d.key,
+    drilldownGroup: d.key,
+    categoryKeys: d.categoryKeys,
+    color: d.color,
+    pattern: d.pattern,
+    test: (o) => d.categoryKeys.includes(getCategoryKey(o))
+  }))
+);
+
+/** Remainder bucket — objects whose Visualiser category falls in Stations / Defunct / Other. */
+export const COMPOSITION_OTHER_DEF = Object.freeze((() => {
+  const other = WHEEL_GROUP_DEFS.find((d) => d.isOther);
+  return {
+    key: other.key,
+    label: other.label,
+    param: other.key,
+    drilldownGroup: other.key,
+    categoryKeys: other.categoryKeys,
+    color: other.color,
+    pattern: other.pattern
+  };
+})());
 
 export const WHEEL_GEOMETRY = Object.freeze({
   viewBox: 200,
@@ -66,46 +58,48 @@ export const WHEEL_GEOMETRY = Object.freeze({
 /**
  * Compute the composition of the loaded catalogue.
  *
- * Semantics preserved from the previous implementation:
- *   - categories are matched independently against every object (no first-match-wins)
- *   - "Other" is the remainder: max(0, total - sum(named category counts))
- *   - shares use the full catalogue length as the denominator
- *   - an empty catalogue yields total 0 and no slices (never a fabricated chart)
+ * Every object is assigned to EXACTLY one wheel group (via the shared
+ * Visualiser category classification, getCategoryKey) so categories are
+ * mutually exclusive and cannot double count debris or rocket bodies that
+ * also carry a launch-programme/constellation tag. Shares use the full
+ * catalogue length as the denominator; an empty catalogue yields total 0
+ * and no slices (never a fabricated chart).
  *
  * @param {Array<object>} objects catalogue objects
  */
 export function computeComposition(objects) {
   const list = Array.isArray(objects) ? objects : [];
   const total = list.length;
-  const counts = COMPOSITION_GROUP_DEFS.map(() => 0);
-  if (total > 0) {
-    for (const o of list) {
-      for (let i = 0; i < COMPOSITION_GROUP_DEFS.length; i += 1) {
-        if (COMPOSITION_GROUP_DEFS[i].test(o)) counts[i] += 1;
-      }
-    }
-  }
-  const groups = COMPOSITION_GROUP_DEFS.map((def, i) => ({
+  const groups = WHEEL_GROUP_DEFS.map((def) => ({
     key: def.key,
     label: def.label,
-    param: def.param,
+    param: def.key,
+    drilldownGroup: def.key,
+    categoryKeys: def.categoryKeys,
     color: def.color,
     pattern: def.pattern,
-    count: counts[i],
-    share: total > 0 ? counts[i] / total : 0
+    count: 0,
+    share: 0
   }));
-  const assigned = counts.reduce((a, b) => a + b, 0);
-  const otherCount = Math.max(0, total - assigned);
-  groups.push({
-    key: COMPOSITION_OTHER_DEF.key,
-    label: COMPOSITION_OTHER_DEF.label,
-    param: COMPOSITION_OTHER_DEF.param,
-    color: COMPOSITION_OTHER_DEF.color,
-    pattern: COMPOSITION_OTHER_DEF.pattern,
-    count: otherCount,
-    share: total > 0 ? otherCount / total : 0
-  });
-  return { total, assigned, other: otherCount, groups };
+  const groupIndex = new Map(groups.map((g, i) => [g.key, i]));
+  if (total > 0) {
+    for (const o of list) {
+      const categoryKey = getCategoryKey(o);
+      const groupKey = getWheelGroupKeyForCategory(categoryKey);
+      const idx = groupIndex.get(groupKey);
+      if (idx !== undefined) groups[idx].count += 1;
+    }
+  }
+  for (const g of groups) {
+    g.share = total > 0 ? g.count / total : 0;
+  }
+  const named = groups.filter((g) => g.key !== COMPOSITION_OTHER_DEF.key);
+  const assigned = named.reduce((sum, g) => sum + g.count, 0);
+  const otherGroup = groups.find((g) => g.key === COMPOSITION_OTHER_DEF.key);
+  const otherCount = otherGroup ? otherGroup.count : 0;
+  // ordered output: named groups then Other (matches COMPOSITION_GROUP_DEFS order + Other)
+  const ordered = [...named, ...(otherGroup ? [otherGroup] : [])];
+  return { total, assigned, other: otherCount, groups: ordered };
 }
 
 /** Angle convention: 0° at 12 o'clock, increasing clockwise. */

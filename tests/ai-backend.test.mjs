@@ -348,10 +348,12 @@ describe('AI SDK retry & stream timeout regression checks', () => {
         globalThis.setTimeout = origSetTimeout;
       }
 
-      // 6. Timeout ceilings remain unchanged
+      // 6. Timeout ceilings remain bounded via the shared timeout constants (defaults 48s / 28s)
       const src = fs.readFileSync(path.resolve(process.cwd(), 'server/ai.js'), 'utf8');
-      assert.match(src, /setTimeout\(\(\) => \{\s*abortController\.abort\(new Error\('Upstream AI stream timeout'\)\);\s*\}, 48000\);/);
-      assert.match(src, /setTimeout\(\(\) => abortController\.abort\(new Error\('Upstream AI request timeout'\)\), 28000\);/);
+      assert.match(src, /const STREAM_TIMEOUT_MS = readTimeoutMs\('GEMINI_STREAM_TIMEOUT_MS', 48000, 5000, 50000\);/);
+      assert.match(src, /const ANALYZE_TIMEOUT_MS = readTimeoutMs\('GEMINI_ANALYZE_TIMEOUT_MS', 28000, 5000, 38000\);/);
+      assert.match(src, /setTimeout\(\(\) => \{\s*abortController\.abort\(new Error\('Upstream AI stream timeout'\)\);\s*\}, STREAM_TIMEOUT_MS\);/);
+      assert.match(src, /setTimeout\(\(\) => abortController\.abort\(new Error\('Upstream AI request timeout'\)\), ANALYZE_TIMEOUT_MS\);/);
     } finally {
       if (origGenaiEntry) require.cache[genaiPath] = origGenaiEntry;
       else delete require.cache[genaiPath];

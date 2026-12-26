@@ -175,7 +175,13 @@ function classifyStatus(rawStatus, objectType) {
   return 'Unknown';
 }
 
-function classifyConstellation(name, altName) {
+function classifyConstellation(name, altName, objectType) {
+  const objectTypeUpper = String(objectType || '').trim().toUpperCase();
+  // Debris and rocket bodies are fragments/hardware, not spacecraft belonging to
+  // a constellation. They keep their altName/deployment association but must not
+  // be counted in constellation navigation groups (e.g. FALCON 9 DEB with
+  // altName "Starlink deployment rail" is DEBRIS, not a Starlink satellite).
+  if (objectTypeUpper === 'DEBRIS' || objectTypeUpper === 'ROCKET BODY') return 'Other';
   const text = `${name || ''} ${altName || ''}`.toUpperCase();
   if (/\bSTARLINK\b/.test(text)) return 'Starlink';
   if (/\bONEWEB\b/.test(text)) return 'OneWeb';

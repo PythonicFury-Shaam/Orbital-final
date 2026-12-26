@@ -180,3 +180,49 @@ test('user abort mid-stream -> rejects with AbortError and issues no fallback re
   );
   assert.equal(calls.length, 1, 'no fallback after the user cancels');
 });
+
+test('server RATE_LIMIT error carries explicit retryAfterSeconds to the caller', async () => {
+  const calls = mockFetch(() => sseResponse([
+    sseBlock('error', {
+      error: 'AI rate limit reached upstream. Please wait briefly and retry.',
+      code: 'RATE_LIMIT',
+      retryable: true,
+      retryAfterSeconds: 30,
+      requestId: 'fe-429-ra'
+    })
+  ]));
+  await assert.rejects(ask(), (err) => {
+    assert.equal(err.code, 'RATE_LIMIT');
+    assert.equal(err.retryAfterSeconds, 30);
+    return true;
+  });
+  assert.equal(calls.length, 1, 'explicit server error never triggers a hidden fallback');
+});
+
+test('client-side stream timeout rejects with TIMEOUT (not a user cancel) and issues no fallback request', async () => {
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 52000) return origSetTimeout(fn, 10, ...args);
+    return origSetTimeout(fn, ms, ...args);
+  };
+  const calls = mockFetch((_url, init) => new Promise((_resolve, reject) => {
+    const onAbort = () => {
+      const err = new DOMException('Aborted', 'AbortError');
+      reject(err);
+    };
+    if (init.signal.aborted) onAbort();
+    else init.signal.addEventListener('abort', onAbort, { once: true });
+  }));
+  try {
+    await assert.rejects(ask(), (err) => {
+      assert.equal(err.code, 'TIMEOUT');
+      assert.equal(err.retryable, true);
+      assert.notEqual(err.name, 'AbortError');
+      assert.match(err.message, /timed out/i);
+      return true;
+    });
+    assert.equal(calls.length, 1, 'timeout is not retried with a second backend request');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});

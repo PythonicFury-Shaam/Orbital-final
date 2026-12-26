@@ -334,3 +334,56 @@ test('AI Analyst lifecycle: a new question resets a previous unavailable state a
     resetIntelligenceState();
   }
 });
+
+test('AI Analyst UX: duplicate submission while busy is ignored; timeout/rate-limit states clear busy and never fabricate an answer', async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const { doc, win, body } = createMiniDom();
+  globalThis.document = doc;
+  globalThis.window = win;
+  resetIntelligenceState();
+  try {
+    const ai = await import('../orbital-debris-site/assets/js/ai-analyst.js');
+    const container = doc.createElement('section');
+    body.append(container);
+    const api = ai.mountAiAnalyst(container, { mode: 'traffic', title: 'AI Orbital Analyst' });
+    const status = container.querySelector('.ai-status');
+    const output = container.querySelector('.ai-output');
+    const retryBtn = container.querySelector('.ai-retry-btn');
+
+    const calls = [];
+    let pending = null;
+    globalThis.__aiTest = { ask: (opts) => { calls.push(opts); return new Promise((resolve, reject) => { pending = { resolve, reject, opts }; }); } };
+
+    const p1 = api.runQuestion('First question');
+    const duplicate = api.runQuestion('Second question while busy');
+    await duplicate;
+    assert.equal(calls.length, 1, 'second submission while busy must not start another backend request');
+    assert.equal(pending.opts.question, 'First question');
+
+    pending.reject(Object.assign(new Error('AI rate limit reached upstream. Please wait briefly and retry.'), {
+      code: 'RATE_LIMIT', retryable: true, retryAfterSeconds: 30
+    }));
+    await p1;
+    assert.equal(getIntelligenceState(), 'unavailable');
+    assert.match(status.textContent, /Suggested wait: ~30s/);
+    assert.equal(retryBtn.hidden, false, 'retry is offered for a retryable rate limit');
+    assert.equal(output.hidden, true, 'no fabricated or stale answer is shown after failure');
+    assert.equal(output.children.length, 0, 'failed request leaves the output empty');
+
+    // A subsequent question starts cleanly (busy state was cleared) and timeout is shown truthfully.
+    const p2 = api.runQuestion('Timeout question');
+    assert.equal(calls.length, 2, 'busy state clears after failure');
+    pending.reject(Object.assign(new Error('AI request timed out. Please retry.'), { code: 'TIMEOUT', retryable: true }));
+    await p2;
+    assert.equal(status.getAttribute('role'), 'alert');
+    assert.match(status.textContent, /timed out/i);
+    assert.equal(getIntelligenceState(), 'unavailable');
+    assert.equal(retryBtn.hidden, false);
+    assert.equal(output.hidden, true);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    resetIntelligenceState();
+  }
+});

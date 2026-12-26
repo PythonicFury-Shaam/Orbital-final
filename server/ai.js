@@ -2,12 +2,20 @@ const crypto = require('node:crypto');
 const { GoogleGenAI } = require('@google/genai');
 const { ensureCatalogue, getCachedSummary, getStatus, getObjectById } = require('./keeptrack.js');
 
-const DEFAULT_MODEL = 'gemini-helium';
-// Optional single fallback tried once on HTTP 429. Off unless GEMINI_FALLBACK_MODEL is set,
+function readTimeoutMs(envName, fallbackMs, minMs, maxMs) {
+  const raw = Number(process.env[envName]);
+  if (!Number.isFinite(raw) || raw <= 0) return fallbackMs;
+  return Math.max(minMs, Math.min(maxMs, Math.round(raw)));
+}
+
+// Primary model is configurable per deployment (GEMINI_MODEL); default preserves the existing alias.
+const DEFAULT_MODEL = (process.env.GEMINI_MODEL || '').trim() || 'gemini-helium';
+// Optional single fallback tried once on upstream HTTP 429. Off unless GEMINI_FALLBACK_MODEL is set,
 // so no second billable call happens by default. Example: gemini-3.5-flash-lite.
 const FALLBACK_MODEL = (process.env.GEMINI_FALLBACK_MODEL || '').trim() || null;
-const STREAM_TIMEOUT_MS = 48000;
-const ANALYZE_TIMEOUT_MS = 28000;
+// Timeouts are bounded below the Vercel function maxDuration (60s) and the client stream timeout (52s).
+const STREAM_TIMEOUT_MS = readTimeoutMs('GEMINI_STREAM_TIMEOUT_MS', 48000, 5000, 50000);
+const ANALYZE_TIMEOUT_MS = readTimeoutMs('GEMINI_ANALYZE_TIMEOUT_MS', 28000, 5000, 38000);
 const MIN_FALLBACK_BUDGET_MS = 3000;
 
 const SYSTEM_INSTRUCTION = [
@@ -709,6 +717,43 @@ function classifyTerminalStatus(status) {
     : null;
 }
 
+function isUpstreamRateLimit(error) {
+  if (!error) return false;
+  if (extractUpstreamStatus(error) === 429) return true;
+  const message = error instanceof Error
+    ? error.message
+    : (typeof error?.message === 'string' ? error.message : String(error));
+  return /\b429\b|RESOURCE_EXHAUSTED|Too Many Requests/i.test(message);
+}
+
+function extractRetryAfterSeconds(error) {
+  if (!error) return null;
+  const headerCandidates = [
+    error?.headers?.['retry-after'],
+    error?.response?.headers?.['retry-after'],
+    error?.response?.headers?.get?.('retry-after'),
+    error?.cause?.headers?.['retry-after']
+  ];
+  for (const candidate of headerCandidates) {
+    const n = Number(candidate);
+    if (Number.isFinite(n) && n > 0) return Math.min(300, Math.max(1, Math.ceil(n)));
+  }
+  const message = error instanceof Error ? error.message : String(error?.message || error || '');
+  const match = /retry\s+in\s+([0-9]+(?:\.[0-9]+)?)\s*s/i.exec(message)
+    || /retry-after["':\s]+([0-9]+(?:\.[0-9]+)?)/i.exec(message);
+  if (match) {
+    const n = Number(match[1]);
+    if (Number.isFinite(n) && n > 0) return Math.min(300, Math.max(1, Math.ceil(n)));
+  }
+  return null;
+}
+
+function computeRetryDelayMs(attempt, baseMs = 450, maxMs = 1800) {
+  const exponential = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt - 1)));
+  const jitter = exponential * (0.25 * Math.random());
+  return Math.round(exponential + jitter);
+}
+
 function classifyUpstreamError(error, modelName = DEFAULT_MODEL) {
   const effectiveModel = typeof modelName === 'string' && modelName.trim() ? modelName.trim() : DEFAULT_MODEL;
   const message = error instanceof Error
@@ -717,12 +762,14 @@ function classifyUpstreamError(error, modelName = DEFAULT_MODEL) {
   const upstreamStatus = extractUpstreamStatus(error);
   const name = String(error?.name || '');
 
-  if (upstreamStatus === 429 || /\b429\b|RESOURCE_EXHAUSTED/i.test(message)) {
+  if (isUpstreamRateLimit(error)) {
+    const retryAfterSeconds = extractRetryAfterSeconds(error);
     return {
       statusCode: 429,
       upstreamStatus,
       code: 'RATE_LIMIT',
       retryable: true,
+      retryAfterSeconds,
       message: 'AI rate limit reached upstream. Please wait briefly and retry.'
     };
   }
@@ -947,7 +994,7 @@ async function handleAnalyze(req, res) {
     const streamDeadlineMs = Date.now() + STREAM_TIMEOUT_MS;
     const totalTimer = setTimeout(() => {
       abortController.abort(new Error('Upstream AI stream timeout'));
-    }, 48000);
+    }, STREAM_TIMEOUT_MS);
 
     let firstTokenMs = null;
     let emittedAny = false;
@@ -996,7 +1043,7 @@ async function handleAnalyze(req, res) {
         } catch (err) {
           const remainingMs = streamDeadlineMs - Date.now();
           if (!clientClosed && !abortController.signal.aborted && FALLBACK_MODEL
-              && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429
+              && currentModel !== FALLBACK_MODEL && isUpstreamRateLimit(err)
               && remainingMs >= MIN_FALLBACK_BUDGET_MS) {
             const fromModel = currentModel;
             currentModel = FALLBACK_MODEL;
@@ -1049,7 +1096,7 @@ async function handleAnalyze(req, res) {
             retryable: retryInfo.retryable,
             aborted: abortController.signal.aborted
           });
-          await new Promise((r) => setTimeout(r, 450));
+          await new Promise((r) => setTimeout(r, computeRetryDelayMs(attempt)));
         }
       }
 
@@ -1140,6 +1187,7 @@ async function handleAnalyze(req, res) {
             error: info.message,
             code: info.code,
             retryable: info.retryable,
+            ...(info.retryAfterSeconds ? { retryAfterSeconds: info.retryAfterSeconds } : {}),
             mode,
             requestId
           });
@@ -1171,6 +1219,7 @@ async function handleAnalyze(req, res) {
             error: info.message,
             code: info.code,
             retryable: info.retryable,
+            ...(info.retryAfterSeconds ? { retryAfterSeconds: info.retryAfterSeconds } : {}),
             mode,
             requestId
           });
@@ -1279,6 +1328,7 @@ async function handleAnalyze(req, res) {
           error: info.message,
           code: info.code,
           retryable: info.retryable,
+          ...(info.retryAfterSeconds ? { retryAfterSeconds: info.retryAfterSeconds } : {}),
           mode,
           requestId
         });
@@ -1295,7 +1345,7 @@ async function handleAnalyze(req, res) {
   // --- NON-STREAMING JSON PATH (backward compatible) ---
   const abortController = new AbortController();
   const analyzeDeadlineMs = Date.now() + ANALYZE_TIMEOUT_MS;
-  const timer = setTimeout(() => abortController.abort(new Error('Upstream AI request timeout')), 28000);
+  const timer = setTimeout(() => abortController.abort(new Error('Upstream AI request timeout')), ANALYZE_TIMEOUT_MS);
   let attempt = 0;
   let maxAttempts = 2;
   let currentModel = DEFAULT_MODEL;
@@ -1319,7 +1369,7 @@ async function handleAnalyze(req, res) {
       } catch (err) {
         const remainingMs = analyzeDeadlineMs - Date.now();
         if (!abortController.signal.aborted && FALLBACK_MODEL
-            && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429
+            && currentModel !== FALLBACK_MODEL && isUpstreamRateLimit(err)
             && remainingMs >= MIN_FALLBACK_BUDGET_MS) {
           const fromModel = currentModel;
           currentModel = FALLBACK_MODEL;
@@ -1372,7 +1422,7 @@ async function handleAnalyze(req, res) {
           retryable: retryInfo.retryable,
           aborted: abortController.signal.aborted
         });
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, computeRetryDelayMs(attempt)));
       }
     }
     const text = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
@@ -1437,15 +1487,21 @@ async function handleAnalyze(req, res) {
       retryable: info.retryable,
       aborted: abortController.signal.aborted
     });
-    res.status(info.statusCode).json({ error: info.message, code: info.code, retryable: info.retryable, mode, requestId });
+    res.status(info.statusCode).json({ error: info.message, code: info.code, retryable: info.retryable, ...(info.retryAfterSeconds ? { retryAfterSeconds: info.retryAfterSeconds } : {}), mode, requestId });
   } finally {
     clearTimeout(timer);
   }
 }
 
 module.exports = {
+  DEFAULT_MODEL,
   FALLBACK_MODEL,
+  STREAM_TIMEOUT_MS,
+  ANALYZE_TIMEOUT_MS,
   MIN_FALLBACK_BUDGET_MS,
+  isUpstreamRateLimit,
+  extractRetryAfterSeconds,
+  computeRetryDelayMs,
   handleAnalyze,
   ALLOWED_MODES,
   getThinkingLevel,
