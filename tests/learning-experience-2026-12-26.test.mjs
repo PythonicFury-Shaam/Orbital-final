@@ -706,4 +706,8 @@ test('Contextual invitation: compact safe-corner layout, accessible beacon state
   assert.ok(ui.includes("'aria-controls': 'euInviteCard'"), 'beacon is programmatically tied to the card');
   assert.ok(ui.includes("'aria-label': `${LEARN_INVITE_COPY.title} ${LEARN_INVITE_COPY.body} Open the learning invitation`"), 'beacon has an understandable screen-reader label');
   assert.equal(/eu-invite[^{]*\{[^}]*width\s*:\s*100vw/.test(css), false, 'invitation is never a full-width mobile banner');
+  assert.ok(css.includes('.eu-invite.eu-invite-away{opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8px)}'), 'narrow-layout signal fades out when the canvas leaves view');
+  assert.ok(ui.includes('function guardInviteOverCanvas()'), 'invitation guards the canvas/panel boundary on stacked mobile layouts');
+  assert.ok(ui.includes("if (currentModule !== 'visualiser' || typeof IntersectionObserver !== 'function'"), 'canvas fade only applies to the Visualiser and when observation is supported');
+  assert.ok(ui.includes('inviteCanvasObserver.disconnect()'), 'observer is cleaned up with the learning UI');
 });

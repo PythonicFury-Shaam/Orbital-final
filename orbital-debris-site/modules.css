@@ -2923,7 +2923,8 @@ html[data-eu-module="visualiser"] .eu-invite[data-open="true"]{width:314px}
   html[data-eu-module="visualiser"] .eu-invite-text{font-size:10px}
 }
 @media(max-width:1199px){
-  html[data-eu-module="visualiser"] .eu-invite{left:12px;right:auto;bottom:12px}
+  html[data-eu-module="visualiser"] .eu-invite{left:12px;right:auto;bottom:12px;transition:opacity .2s ease,transform .2s ease,width .22s ease,border-radius .22s ease,padding .22s ease,border-color .22s ease}
+  html[data-eu-module="visualiser"] .eu-invite.eu-invite-away{opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8px)}
   .eu-invite[data-open="false"] .eu-signal-kicker{display:none}
   .eu-invite[data-open="false"] .eu-signal-beacon-label{font-size:10px}
   .eu-invite[data-open="false"]{padding:4px 8px 4px 4px;gap:5px}

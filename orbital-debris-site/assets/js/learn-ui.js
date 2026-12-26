@@ -173,6 +173,7 @@ let interactionDebounceTimer = null;
 let companionStateUnsub = null;
 let companionLauncherEl = null;
 let companionLiveEl = null;
+let inviteCanvasObserver = null;
 let companionMissionProgress = null;
 let pendingCompanionTabFocus = null;
 let learnInviteEl = null;
@@ -700,6 +701,32 @@ function renderLearnInvite() {
     if (inviteWideDefault()) return;
     if (learnInviteEl.dataset.open !== 'true') setOpen(true);
   });
+  guardInviteOverCanvas();
+}
+
+// On narrow stacked layouts, fade the corner signal out once the Visualiser
+// canvas leaves view so it never sits over the categories/data panels below.
+function guardInviteOverCanvas() {
+  if (inviteCanvasObserver) {
+    try { inviteCanvasObserver.disconnect(); } catch {}
+    inviteCanvasObserver = null;
+  }
+  if (!learnInviteEl) return;
+  learnInviteEl.classList.remove('eu-invite-away');
+  if (currentModule !== 'visualiser' || typeof IntersectionObserver !== 'function' || typeof window === 'undefined') return;
+  const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1199px)').matches;
+  if (!narrow) return;
+  const canvas = document.querySelector?.('#canvasHost');
+  if (!canvas) return;
+  try {
+    inviteCanvasObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!learnInviteEl) return;
+        learnInviteEl.classList.toggle('eu-invite-away', !entry.isIntersecting);
+      }
+    }, { threshold: 0.04 });
+    inviteCanvasObserver.observe(canvas);
+  } catch { inviteCanvasObserver = null; }
 }
 
 function mountCompanionLauncher() {
@@ -1796,6 +1823,10 @@ export function cleanupExploreAndUnderstand() {
   resetIntelligenceState();
   companionLiveEl = null;
   companionMissionProgress = null;
+  if (inviteCanvasObserver) {
+    try { inviteCanvasObserver.disconnect(); } catch {}
+    inviteCanvasObserver = null;
+  }
   for (const node of [guidanceBarEl, missionCardEl, drawerEl, modeToggleBtn, companionLauncherEl, learnInviteEl]) {
     try { node?.remove?.(); } catch {}
   }
