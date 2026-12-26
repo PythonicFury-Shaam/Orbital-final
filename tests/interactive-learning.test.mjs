@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { register } from 'node:module';
 
 import {
   CONCEPTS,
@@ -442,5 +443,323 @@ test('Interactive Learning: listener cleanup, debouncing, offline safety, CSS re
     for (const marker of ['learn-ui', 'learn-content', 'learn-state', 'eu-companion', 'eu-ai-guide', 'euGuidanceBar']) {
       assert.ok(!src.includes(marker), `Homepage file ${file} must not contain ${marker}`);
     }
+  }
+});
+
+// ---------------- Minimal DOM harness for behavioral regression tests ----------------
+function createMiniDom() {
+  class MiniClassList {
+    constructor() { this.set = new Set(); }
+    add(...cls) { cls.forEach((c) => { if (c) this.set.add(c); }); }
+    remove(...cls) { cls.forEach((c) => this.set.delete(c)); }
+    toggle(c, force) {
+      const next = force === undefined ? !this.set.has(c) : Boolean(force);
+      if (next) this.set.add(c); else this.set.delete(c);
+      return next;
+    }
+    contains(c) { return this.set.has(c); }
+    toString() { return Array.from(this.set).join(' '); }
+  }
+
+  class MiniElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.attrs = new Map();
+      this.listeners = new Map();
+      this.classList = new MiniClassList();
+      this.style = {};
+      this.hidden = false;
+      this.disabled = false;
+      this.value = '';
+      this.textContent = '';
+      this.parentElement = null;
+      this.dataset = {};
+    }
+    get id() { return this.attrs.get('id') || ''; }
+    set id(v) { this.attrs.set('id', String(v)); }
+    get className() { return this.classList.toString(); }
+    set className(v) {
+      this.classList = new MiniClassList();
+      String(v || '').split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n === null || n === undefined) continue;
+        if (typeof n === 'object') { n.parentElement = this; this.children.push(n); }
+        else { this.children.push({ nodeType: 3, textContent: String(n) }); }
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    insertBefore(node, ref) {
+      node.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, node);
+      else this.children.push(node);
+    }
+    get firstChild() { return this.children[0] || null; }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      this.listeners.set(type, list.filter((f) => f !== fn));
+    }
+    click() {
+      const list = this.listeners.get('click') || [];
+      for (const fn of list) fn({ preventDefault() {}, stopPropagation() {}, target: this });
+    }
+    focus() {}
+    scrollIntoView() {}
+    matches(sel) {
+      if (sel.startsWith('#')) return this.id === sel.slice(1);
+      if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+      return this.tagName === sel.toUpperCase();
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children || []) {
+          if (ch.matches?.(sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches?.(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    allText() {
+      if (this.nodeType === 3) return this.textContent;
+      return [this.textContent, ...this.children.map((c) => c.allText ? c.allText() : (c.textContent || ''))].filter(Boolean).join(' ');
+    }
+  }
+
+  const documentElement = new MiniElement('html');
+  const body = new MiniElement('body');
+  documentElement.append(body);
+  const storage = createMemoryStorage();
+  const doc = {
+    documentElement,
+    body,
+    createElement: (tag) => new MiniElement(tag),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    getElementById: (id) => body.querySelector(`#${id}`),
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  const win = {
+    localStorage: storage,
+    matchMedia: () => ({ matches: false }),
+    dispatchEvent() {}
+  };
+  return { doc, win, body, storage, MiniElement };
+}
+
+test('Fix 1: active mission becomes compact tracker when Learn mode is off and resumes at the same step', async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const { doc, win, body } = createMiniDom();
+  const targetNode = doc.createElement('button');
+  targetNode.id = 'searchInput';
+  body.append(targetNode);
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const { learnStore } = await import('../orbital-debris-site/assets/js/learn-state.js');
+    const learnUi = await import('../orbital-debris-site/assets/js/learn-ui.js');
+    learnStore.exitMission();
+    learnStore.resetMission('mission-01');
+    learnStore.setLearnMode(false);
+    learnUi.cleanupExploreAndUnderstand();
+    learnUi.initExploreAndUnderstand({ module: 'visualiser', getLiveContext: () => ({}) });
+
+    const companion = body.querySelector('#euGuidanceBar');
+    const card = body.querySelector('#euMissionCard');
+    assert.ok(companion && card);
+
+    // No active mission => no tracker shown
+    assert.equal(card.hidden, true);
+    assert.equal(card.classList.contains('is-tracker'), false);
+
+    // Start mission, advance to step 2 (index 1), enable Learn mode
+    learnStore.setLearnMode(true);
+    learnStore.startMission('mission-01', 1);
+    learnStore.markMissionStepDone('mission-01', 'm1-s1', 5);
+    assert.equal(companion.hidden, false);
+    assert.equal(card.hidden, false);
+    assert.equal(card.classList.contains('is-tracker'), false);
+    assert.equal(card.getAttribute('data-mission-mode'), 'full');
+    assert.ok(card.allText().includes('Step 2 of'));
+
+    // Disable Learn mode while mission is active
+    targetNode.classList.add('eu-learn-pulse');
+    learnStore.setLearnMode(false);
+    assert.equal(companion.hidden, true, 'Teaching companion must hide in Explore mode');
+    assert.equal(card.hidden, false, 'Active mission must stay available as a compact tracker');
+    assert.equal(card.classList.contains('is-tracker'), true);
+    assert.equal(card.getAttribute('data-mission-mode'), 'tracker');
+    assert.equal(targetNode.classList.contains('eu-mission-target'), false, 'Mission highlight must clear when Learn mode is off');
+    assert.ok(card.allText().includes('Step 2/'), 'Tracker must preserve current step');
+    const snapOff = learnStore.snapshot();
+    assert.equal(snapOff.mission.activeMissionId, 'mission-01');
+    assert.equal(snapOff.mission.stepIndex, 1);
+    assert.deepEqual(snapOff.mission.completedStepsByMission['mission-01'], ['m1-s1']);
+
+    // Resume via tracker button => restores full companion and full mission card at exact same step
+    const resumeBtn = card.querySelector('#euMissionResumeBtn');
+    assert.ok(resumeBtn, 'Tracker must expose a Resume button');
+    resumeBtn.click();
+    assert.equal(learnStore.isLearnMode(), true);
+    assert.equal(companion.hidden, false);
+    assert.equal(card.classList.contains('is-tracker'), false);
+    assert.equal(card.getAttribute('data-mission-mode'), 'full');
+    assert.ok(card.allText().includes('Step 2 of'));
+
+    // Explicit exit removes the tracker completely
+    learnStore.setLearnMode(false);
+    const exitBtn = card.querySelector('#euMissionExitBtn');
+    assert.ok(exitBtn, 'Tracker must expose an Exit button');
+    exitBtn.click();
+    assert.equal(learnStore.getMissionState().activeMissionId, null);
+    assert.equal(card.hidden, true);
+    assert.equal(card.classList.contains('is-tracker'), false);
+    learnUi.cleanupExploreAndUnderstand();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+});
+
+test('Fix 2: sustainability scenario reset updates learning context with actual reset values', () => {
+  const susSrc = fs.readFileSync(path.join(SITE, 'assets/js/sustainability-observatory.js'), 'utf8');
+  const resetStart = susSrc.indexOf("el('susResetScenarioBtn')?.addEventListener('click'");
+  assert.ok(resetStart >= 0, 'Expected susResetScenarioBtn click handler');
+  const resetSnippet = susSrc.slice(resetStart, resetStart + 900);
+  assert.ok(resetSnippet.includes("reportLearnInteraction('sustainability-scenario-reset'"), 'Reset handler must emit sustainability-scenario-reset');
+  assert.ok(resetSnippet.includes('sc.selected.pmdRule') && resetSnippet.includes('avgDelta'), 'Reset handler must pass actual computed values');
+  assert.ok(resetSnippet.includes('if (!pmdEl || !cadEl || !fragEl || !adrEl) return;'), 'Reset handler must guard missing controls before notifying');
+
+  // Verify teaching moment replaces a stale pre-reset explanation with actual reset values
+  const stale = buildTeachingMoment({
+    module: 'sustainability',
+    event: 'frag-sensitivity-changed',
+    detail: { pmdLabel: 'Low Compliance', valueLabel: 'Very High', avgDelta: 19.5 },
+    level: 1
+  });
+  assert.ok(stale.title.includes('Very High'));
+
+  const resetMoment = buildTeachingMoment({
+    module: 'sustainability',
+    event: 'sustainability-scenario-reset',
+    detail: {
+      pmdLabel: '5-year rule',
+      cadenceLevel: 'Moderate',
+      fragSensitivity: 'Baseline',
+      adrEffort: 'Moderate (targeted)',
+      avgDelta: -6.25
+    },
+    level: 1
+  });
+  assert.equal(resetMoment.badge, 'SCENARIO RESET');
+  assert.equal(resetMoment.conceptId, 'debris-mitigation');
+  assert.ok(resetMoment.explain.includes('5-year rule'));
+  assert.ok(resetMoment.explain.includes('-6.3'));
+  assert.ok(!resetMoment.explain.includes('Very High'), 'Stale pre-reset explanation must not remain');
+  assert.ok(!/NaN|undefined|null/i.test(resetMoment.explain));
+});
+
+test('Fix 3: AI learning prompts update immediately on mode change without resetting question or making API calls', async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error('Should not call API on mode switch'); };
+
+  const { doc, win, body } = createMiniDom();
+  const host = doc.createElement('div');
+  host.id = 'aiAnalyst';
+  body.append(host);
+  globalThis.document = doc;
+  globalThis.window = win;
+
+  try {
+    const vendorSatUrl = pathToFileURL(path.join(SITE, 'assets/vendor/satellite.es.js')).href;
+    const hookSource = `
+      export async function resolve(specifier, context, nextResolve) {
+        if (specifier === 'satellite.js') {
+          return { url: ${JSON.stringify(vendorSatUrl)}, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      }
+    `;
+    register(`data:text/javascript;base64,${Buffer.from(hookSource).toString('base64')}`);
+    const { mountAiAnalyst } = await import(pathToFileURL(path.join(SITE, 'assets/js/ai-analyst.js')).href);
+    const handle = mountAiAnalyst(host, {
+      title: 'AI Orbital Analyst',
+      mode: 'sustainability',
+      modes: [
+        { key: 'sustainability', label: 'Sustainability', env: 'mixed', presets: ['Preset S'] },
+        { key: 'observatory', label: 'Data Limits', env: 'observed', presets: ['Preset O'] }
+      ]
+    });
+
+    const promptRow = host.querySelector('.eu-ai-prompt-row');
+    const modeBar = host.querySelector('.ai-mode-bar');
+    const input = host.querySelector('.ai-input');
+    const output = host.querySelector('.ai-output');
+
+    const getPromptTexts = () => promptRow.children.map((c) => c.textContent);
+    assert.deepEqual(getPromptTexts(), AI_LEARNING_PROMPTS.sustainability);
+
+    // Simulate an in-progress question & displayed answer
+    input.value = 'Keep my custom question';
+    output.hidden = false;
+    const savedAnswerNode = doc.createElement('p');
+    savedAnswerNode.textContent = 'Existing answer stays put';
+    output.append(savedAnswerNode);
+
+    // Click the Data Limits (observatory) mode tab
+    const obsTab = modeBar.children.find((b) => b.textContent === 'Data Limits');
+    assert.ok(obsTab);
+    obsTab.click();
+
+    assert.deepEqual(getPromptTexts(), AI_LEARNING_PROMPTS.observatory, 'Prompts must update to observatory mode immediately');
+    assert.equal(input.value, 'Keep my custom question', 'User question must not be reset on mode change');
+    assert.equal(output.hidden, false, 'Existing conversation output must remain intact');
+    assert.ok(output.allText().includes('Existing answer stays put'));
+    assert.equal(fetchCalls, 0, 'Mode switch must not trigger any API calls');
+
+    // Programmatic setMode back to sustainability keeps prompts synced without duplicating chips/listeners
+    handle.setMode('sustainability');
+    assert.deepEqual(getPromptTexts(), AI_LEARNING_PROMPTS.sustainability);
+    assert.equal(promptRow.children.length, AI_LEARNING_PROMPTS.sustainability.length);
+    assert.equal(modeBar.children.length, 2, 'Mode tabs must not duplicate');
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.fetch = prevFetch;
   }
 });

@@ -600,11 +600,27 @@ for (const id of ['susPmdRule', 'susCadence', 'susFrag', 'susAdr']) {
 }
 
 el('susResetScenarioBtn')?.addEventListener('click', () => {
-  el('susPmdRule').value = '5yr';
-  el('susCadence').value = '3';
-  el('susFrag').value = '3';
-  el('susAdr').value = '2';
+  const pmdEl = el('susPmdRule');
+  const cadEl = el('susCadence');
+  const fragEl = el('susFrag');
+  const adrEl = el('susAdr');
+  if (!pmdEl || !cadEl || !fragEl || !adrEl) return;
+  pmdEl.value = '5yr';
+  cadEl.value = '3';
+  fragEl.value = '3';
+  adrEl.value = '2';
   renderScenario();
+  const sc = computeQualitativeScenario();
+  if (!sc?.selected?.scores || !sc?.baseline?.scores) return;
+  const keys = ['congestion', 'legacy', 'frag', 'coord'];
+  const avgDelta = keys.reduce((acc, k) => acc + (sc.selected.scores[k] - sc.baseline.scores[k]), 0) / keys.length;
+  reportLearnInteraction('sustainability-scenario-reset', {
+    pmdLabel: sc.selected.pmdRule,
+    cadenceLevel: sc.selected.cadenceLevel,
+    fragSensitivity: sc.selected.fragSensitivity,
+    adrEffort: sc.selected.adrEffort,
+    avgDelta
+  });
 });
 
 document.querySelectorAll('[data-sus-preset]').forEach((btn) => {

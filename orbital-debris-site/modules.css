@@ -2503,7 +2503,15 @@ html[data-learn-mode="learn"] .obs-main{
   gap:9px;
 }
 .eu-mission-card[hidden]{display:none}
-.eu-mission-mini{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.eu-mission-card.is-tracker{
+  width:fit-content;
+  max-width:calc(100vw - 24px);
+  padding:8px 12px;
+  border-radius:10px;
+  border-color:rgba(56,217,245,.34);
+  gap:0;
+}
+.eu-mission-mini{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .eu-mc-hint{
   padding:7px 10px;
   border-radius:8px;

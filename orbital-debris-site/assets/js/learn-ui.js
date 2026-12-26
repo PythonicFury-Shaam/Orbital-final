@@ -1086,6 +1086,8 @@ function renderMissionCard() {
   const mission = missionId ? getMission(missionId) : null;
   if (!mission) {
     missionCardEl.hidden = true;
+    missionCardEl.classList.remove('is-tracker');
+    missionCardEl.removeAttribute('data-mission-mode');
     clearMissionHighlight();
     return;
   }
@@ -1095,6 +1097,39 @@ function renderMissionCard() {
 
   const doneIds = snap.mission.completedStepsByMission[mission.id] || [];
   const prog = evaluateMissionProgress(mission.id, doneIds);
+
+  if (!snap.learnEnabled) {
+    clearMissionHighlight();
+    clearPulseHighlight();
+    missionCardEl.classList.add('is-tracker');
+    missionCardEl.setAttribute('data-mission-mode', 'tracker');
+    const idx = Math.max(0, Math.min(mission.steps.length - 1, snap.mission.stepIndex));
+    const tracker = mk('div', { className: 'eu-mission-mini eu-mission-tracker' });
+    tracker.append(
+      mk('span', { className: 'eu-kicker' }, `${mission.code} · ${prog.isComplete ? 'Complete' : `Step ${idx + 1}/${mission.steps.length}`}`)
+    );
+    const trackerBtns = mk('div', { className: 'eu-mc-head-btns' });
+    const resumeBtn = mk('button', {
+      type: 'button',
+      className: 'cr-btn cr-btn-sm cr-btn-primary',
+      id: 'euMissionResumeBtn',
+      title: 'Turn Learn mode back on and continue this mission'
+    }, 'Resume');
+    resumeBtn.addEventListener('click', () => learnStore.setLearnMode(true));
+    const exitBtn = mk('button', {
+      type: 'button',
+      className: 'cr-btn cr-btn-sm',
+      id: 'euMissionExitBtn'
+    }, 'Exit');
+    exitBtn.addEventListener('click', () => learnStore.exitMission());
+    trackerBtns.append(resumeBtn, exitBtn);
+    tracker.append(trackerBtns);
+    missionCardEl.append(tracker);
+    return;
+  }
+
+  missionCardEl.classList.remove('is-tracker');
+  missionCardEl.setAttribute('data-mission-mode', snap.mission.minimized ? 'mini' : 'full');
 
   if (snap.mission.minimized) {
     clearMissionHighlight();

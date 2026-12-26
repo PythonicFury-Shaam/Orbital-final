@@ -181,27 +181,36 @@ export function mountAiAnalyst(container, {
   learnGuideNote.textContent = 'The AI reads only the real snapshot shown on this page—it never computes new trajectories or collision probabilities. Curated Explore & Understand lessons work even if AI is offline.';
   const learnPromptRow = document.createElement('div');
   learnPromptRow.className = 'eu-ai-prompt-row';
-  const moduleKeyGuess = (() => {
-    const k = String(activeModeObj.key || mode || '').toLowerCase();
+  function resolveLearnModuleKey(modeKey, fallbackMode) {
+    const k = String(modeKey || fallbackMode || '').toLowerCase();
     if (k.includes('traffic') || k.includes('conjunction')) return 'traffic';
     if (k.includes('trajectory') || k.includes('lab')) return 'trajectory';
     if (k.includes('observatory')) return 'observatory';
     if (k.includes('sustainability')) return 'sustainability';
     return 'visualiser';
-  })();
-  const learnPrompts = AI_LEARNING_PROMPTS[moduleKeyGuess] || AI_LEARNING_PROMPTS.visualiser;
-  learnPrompts.forEach((qText) => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'eu-chip-btn';
-    chip.textContent = qText;
-    chip.addEventListener('click', () => {
-      input.value = qText;
-      input.focus();
-      reportLearnInteraction('ai-interacted', { moduleKey: moduleKeyGuess });
+  }
+
+  let currentLearnModuleKey = resolveLearnModuleKey(activeModeObj.key, mode);
+
+  function renderLearnPrompts() {
+    currentLearnModuleKey = resolveLearnModuleKey(activeModeObj.key, mode);
+    const learnPrompts = AI_LEARNING_PROMPTS[currentLearnModuleKey] || AI_LEARNING_PROMPTS.visualiser;
+    learnPromptRow.replaceChildren();
+    learnPrompts.forEach((qText) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'eu-chip-btn';
+      chip.textContent = qText;
+      chip.addEventListener('click', () => {
+        input.value = qText;
+        input.focus();
+        reportLearnInteraction('ai-interacted', { moduleKey: currentLearnModuleKey });
+      });
+      learnPromptRow.append(chip);
     });
-    learnPromptRow.append(chip);
-  });
+  }
+
+  renderLearnPrompts();
   learnGuide.append(learnGuideTitle, learnGuideNote, learnPromptRow);
 
   // Learn-mode only: explainable scientific term chips detected locally in AI answers
@@ -295,6 +304,7 @@ export function mountAiAnalyst(container, {
         syncEnvBadge(m.env || environment);
         renderModeTabs();
         renderPresets(m.presets);
+        renderLearnPrompts();
       });
       modeBar.append(btn);
     });
@@ -341,7 +351,7 @@ export function mountAiAnalyst(container, {
 
     activeController = new AbortController();
     termChipsWrap.hidden = true;
-    reportLearnInteraction('ai-interacted', { moduleKey: moduleKeyGuess });
+    reportLearnInteraction('ai-interacted', { moduleKey: currentLearnModuleKey });
     let streamMeta = null;
     let receivedAny = false;
     const context = typeof getContext === 'function' ? getContext() : null;
@@ -480,6 +490,7 @@ export function mountAiAnalyst(container, {
       syncEnvBadge(found.env || environment);
       renderModeTabs();
       renderPresets(found.presets);
+      renderLearnPrompts();
     },
     getLastAnalysis: () => lastAnalysis,
     cancel: () => activeController?.abort()

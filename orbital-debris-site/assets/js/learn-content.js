@@ -2459,6 +2459,41 @@ export function buildTeachingMoment({
   // ---------------- SUSTAINABILITY OBSERVATORY ----------------
   if (module === 'sustainability') {
     const pmdLabel = safeDetail.pmdLabel || safeCtx.pmdLabel || 'Selected policy';
+    if (event === 'sustainability-scenario-reset') {
+      const hasAvg = Number.isFinite(Number(safeDetail.avgDelta));
+      const avgVal = hasAvg ? Number(safeDetail.avgDelta) : null;
+      const parts = [
+        safeDetail.pmdLabel ? `PMD: ${safeDetail.pmdLabel}` : null,
+        safeDetail.cadenceLevel ? `cadence: ${safeDetail.cadenceLevel}` : null,
+        safeDetail.fragSensitivity ? `breakup sensitivity: ${safeDetail.fragSensitivity}` : null,
+        safeDetail.adrEffort ? `ADR: ${safeDetail.adrEffort}` : null
+      ].filter(Boolean);
+      const settingsNote = parts.length ? ` (${parts.join(', ')})` : '';
+      const deltaNote = hasAvg
+        ? (avgVal === 0
+          ? ' Average qualitative pressure shift: 0.0 (matches the fixed 25-year Legacy Baseline).'
+          : ` Average qualitative pressure shift: ${avgVal > 0 ? '+' : ''}${avgVal.toFixed(1)} vs the fixed 25-year Legacy Baseline (dimensionless 8–98 index, NOT physical debris count).`)
+        : '';
+      return make({
+        badge: 'SCENARIO RESET',
+        title: hasAvg && avgVal === 0 ? 'Scenario returned to Legacy Baseline' : 'Scenario reset to default baseline',
+        conceptId: 'debris-mitigation',
+        evidenceTag: 'Illustrative',
+        explain: `Scenario B has been reset to its default settings${settingsNote}.${deltaNote}`,
+        explore: {
+          text: 'Compare the reset Scenario B bars against the fixed 25-year Legacy Baseline, then adjust one slider at a time.',
+          targetSelector: '#susPressureList',
+          actionLabel: 'Inspect reset bars'
+        },
+        discover: {
+          text: 'Notice how even a moderate disposal rule and ADR effort differ from the fixed 25-year Legacy Baseline across four pressure dimensions.',
+          relatedConceptId: 'sustainability-limitations',
+          relatedLabel: 'Model Limitations'
+        },
+        challengeId: 'chk-sus-pmd',
+        highlightSelector: '#susPressureList'
+      });
+    }
     if (event === 'pmd-changed' || event === 'cadence-changed' || event === 'frag-sensitivity-changed' || event === 'adr-changed' || event === 'preset-selected') {
       const avg = Number.isFinite(Number(safeDetail.avgDelta))
         ? ` Average illustrative pressure shift: ${Number(safeDetail.avgDelta) > 0 ? '+' : ''}${Number(safeDetail.avgDelta).toFixed(1)} vs Legacy Baseline (dimensionless 8–98 index, NOT physical debris count).`
