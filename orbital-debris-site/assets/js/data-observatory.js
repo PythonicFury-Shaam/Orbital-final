@@ -8,6 +8,7 @@ import {
   formatUtcTimestamp,
   FRESHNESS_DEFINITIONS
 } from './observatory-status.js';
+import { initExploreAndUnderstand, refreshLearnContext } from './learn-ui.js';
 
 initOrbitalTransitions({ page: 'observatory' });
 
@@ -421,6 +422,7 @@ async function loadAll() {
   }
 
   render();
+  refreshLearnContext();
 }
 
 el('obsRefreshBtn')?.addEventListener('click', loadAll);
@@ -548,6 +550,25 @@ mountAiAnalyst(el('aiAnalyst'), {
     };
   },
   onAnalysisComplete: (analysis) => { lastAiAnalysis = analysis; }
+});
+
+initExploreAndUnderstand({
+  module: 'observatory',
+  getLiveContext: () => {
+    const resolved = resolveObservatoryStatus({
+      summary: summaryData,
+      status: statusData,
+      socrates: socratesData,
+      summaryOk,
+      statusOk,
+      socratesOk
+    });
+    return {
+      source: fmtSourceName(resolved.source),
+      freshnessState: resolved.freshness?.state || 'UNKNOWN',
+      usable: Number.isFinite(Number(resolved.totalObjects)) ? Number(resolved.totalObjects) : null
+    };
+  }
 });
 
 loadAll();

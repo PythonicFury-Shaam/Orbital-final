@@ -11,6 +11,7 @@ import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
+import { initExploreAndUnderstand, refreshLearnContext } from './learn-ui.js';
 
 const MU_KM3_S2 = 398600.4418;
 
@@ -312,7 +313,9 @@ function updateMetricsUI() {
 // Run Maneuver (Orbital Change tab)
 el('dvRange').addEventListener('input', (e) => {
   el('dvOut').textContent = `${e.target.value} m/s`;
+  refreshLearnContext();
 });
+el('dvDir')?.addEventListener('change', () => refreshLearnContext());
 
 function runManeuver() {
   const dv = parseStrictInputNumber(el('dvRange').value);
@@ -346,6 +349,7 @@ function runManeuver() {
       ? `Note: idealised perigee drops to ${Math.round(pe)} km. This two-body model omits atmospheric drag and does not simulate re-entry or predict de-orbit lifetime.`
       : `Applied ${lastAppliedDv} m/s ${lastAppliedDir} in RSW frame. New Pe ${Math.round(pe)} km / Ap ${Math.round(ap)} km.`;
     rebuildOrbits();
+    refreshLearnContext();
     return true;
   } catch (err) {
     el('maneuverNote').textContent = err?.message || 'Maneuver failed.';
@@ -804,6 +808,15 @@ el('labExportReportBtn')?.addEventListener('click', () => {
       'Sustainability indices are illustrative educational comparisons — not certified multi-decade debris evolutionary forecasts.'
     ]
   });
+});
+
+initExploreAndUnderstand({
+  module: 'trajectory',
+  getLiveContext: () => ({
+    dvMs: Number(el('dvRange')?.value ?? lastAppliedDv),
+    direction: el('dvDir')?.value || 'prograde',
+    directionLabel: el('dvDir')?.selectedOptions?.[0]?.textContent || lastAppliedDir
+  })
 });
 
 // Initial run matching reference screenshot (100 m/s prograde)

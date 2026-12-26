@@ -24,6 +24,7 @@ import {
   buildLocalScreeningProvenance
 } from './traffic-integrity.js';
 import { classifyDataFreshness } from './observatory-status.js';
+import { initExploreAndUnderstand, notifyLearnAction, refreshLearnContext } from './learn-ui.js';
 
 const el = (id) => document.getElementById(id);
 const STALE_MS = 14 * 86400000;
@@ -953,6 +954,8 @@ function runClosestApproach() {
     el('sepScrubVal').textContent = formatDisplayTimeOnly(result.series[0].date, { mode: timeMode });
     drawSepChart();
     renderPairScene(objA, objB, result);
+    notifyLearnAction('ca-computed');
+    refreshLearnContext();
   } catch (err) {
     lastMissingSocratesIds = [];
     clearComparisonState({
@@ -1623,7 +1626,21 @@ async function loadDataFeeds() {
     el('feedWarning').textContent = currentWarnings.join(' · ');
     renderSocrates({ events: [], source: 'unavailable', unavailable: true, warning: socMsg });
   }
+  refreshLearnContext();
 }
+
+initExploreAndUnderstand({
+  module: 'traffic',
+  getLiveContext: () => ({
+    totalObjects: allObjects.length,
+    activePair: lastCaPair ? {
+      nameA: lastCaPair.objA?.name || 'Object A',
+      nameB: lastCaPair.objB?.name || 'Object B',
+      minDistKm: lastCaResult?.closest?.separationKm ?? null,
+      relSpeedKmS: lastCaResult?.closest?.relativeVelocityKmS ?? null
+    } : null
+  })
+});
 
 el('retryFeedBtn')?.addEventListener('click', loadDataFeeds);
 loadDataFeeds();

@@ -2,6 +2,7 @@ import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
 import { classifyDataFreshness } from './observatory-status.js';
+import { initExploreAndUnderstand, refreshLearnContext } from './learn-ui.js';
 
 initOrbitalTransitions({ page: 'sustainability' });
 
@@ -542,6 +543,7 @@ function renderScenario() {
       mBody.append(tr);
     }
   }
+  refreshLearnContext();
 }
 
 async function loadAll() {
@@ -708,6 +710,16 @@ mountAiAnalyst(el('aiAnalyst'), {
     ]
   }),
   onAnalysisComplete: (analysis) => { lastAiAnalysis = analysis; }
+});
+
+initExploreAndUnderstand({
+  module: 'sustainability',
+  getLiveContext: () => {
+    const key = el('susPmdRule')?.value || '5yr';
+    return {
+      pmdLabel: PMD_MODIFIERS[key]?.label || '5-Year Disposal Policy Scenario'
+    };
+  }
 });
 
 renderScenario();

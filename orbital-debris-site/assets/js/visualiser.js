@@ -22,6 +22,7 @@ import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
 import { computeVisualiserCounters } from './visualiser-counters.js';
 import { classifyDataFreshness } from './observatory-status.js';
+import { initExploreAndUnderstand, notifyLearnAction, refreshLearnContext } from './learn-ui.js';
 
 const REFERENCE_FRAME = 'TEME / GMST / UTC';
 let lastAiAnalysis = null;
@@ -715,6 +716,7 @@ function clearSelection() {
   el('objSvgWrap').replaceChildren();
   el('compareObjLink').href = '/traffic-analysis';
   renderSearchResults();
+  refreshLearnContext();
 }
 
 function selectObject(obj, focusCamera = false) {
@@ -762,6 +764,8 @@ function selectObject(obj, focusCamera = false) {
   el('compareObjLink').href = `/traffic-analysis?objectA=${encodeURIComponent(obj.id)}`;
   updateSelectedLiveTelemetry();
   renderSearchResults();
+  notifyLearnAction('object-selected');
+  refreshLearnContext();
 }
 
 function updateSelectedLiveTelemetry() {
@@ -1634,6 +1638,43 @@ async function hydrateCatalogueSnapshot() {
 syncTzButtonUI();
 updateClockModeBadge();
 el('utcClock').textContent = formatClock(simDate);
+initExploreAndUnderstand({
+  module: 'visualiser',
+  getLiveContext: () => {
+    let selectedCtx = null;
+    if (selectedObject) {
+      const state = propagateObject(selectedObject, simDate);
+      const geo = state ? eciToGeodetic(state.position, simDate) : null;
+      const altKm = geo && Number.isFinite(geo.heightKm)
+        ? geo.heightKm
+        : (state ? vectorMagnitude(state.position) - EARTH_RADIUS_KM : null);
+      const osc = state ? stateToElements(state) : null;
+      const periodSec = osc && Number.isFinite(osc.a) ? orbitalPeriodSeconds(osc.a) : null;
+      const peKm = osc && Number.isFinite(osc.a) && Number.isFinite(osc.e) ? osc.a * (1 - osc.e) - EARTH_RADIUS_KM : null;
+      const apKm = osc && Number.isFinite(osc.a) && Number.isFinite(osc.e) ? osc.a * (1 + osc.e) - EARTH_RADIUS_KM : null;
+      const age = selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate) : null;
+      selectedCtx = {
+        id: selectedObject.id,
+        name: selectedObject.name,
+        objectType: selectedObject.objectType,
+        regime: selectedObject.regime,
+        status: selectedObject.status,
+        altKm: Number.isFinite(altKm) ? Math.round(altKm) : null,
+        perigeeKm: Number.isFinite(peKm) ? peKm : null,
+        apogeeKm: Number.isFinite(apKm) ? apKm : null,
+        incDeg: osc && Number.isFinite(osc.i) ? (osc.i * 180) / Math.PI : selectedObject.meanElements?.inclinationDeg,
+        ecc: osc && Number.isFinite(osc.e) ? osc.e : selectedObject.meanElements?.eccentricity,
+        periodMin: Number.isFinite(periodSec) ? periodSec / 60 : null,
+        elementAge: age?.text || null
+      };
+    }
+    return {
+      totalLoaded: allObjects.length,
+      statusLabel: catalogData ? deriveDataStatusLabel(catalogData) : 'LOADING',
+      selectedObject: selectedCtx
+    };
+  }
+});
 requestAnimationFrame(tick);
 void hydrateCatalogueSnapshot();
 loadCatalogueAndMount({ refresh: false });
