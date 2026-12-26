@@ -1,12 +1,12 @@
 /* ORBITAL — Explore & Understand: the animated learning companion ("Kepler").
  *
- * Kepler is the visual identity of the existing Explore & Understand companion:
- * a small orbital nucleus with a slow satellite orbit. It reacts to the
- * learning events the site already reports — it does not add a chatbot, a
- * backend or any network call.
+ * Kepler is an original animated orbital character: a circular, clock-dial face
+ * with expressive eyes and brows, a talking mouth, a satellite orbiting on its
+ * arm, and six animation states driven by the learning events the site already
+ * reports. It does not add a chatbot, a backend or any network call.
  *
- * Pure parts (state derivation, labels) are DOM-free and unit-testable.
- * `createCompanionAvatar` builds the SVG with safe DOM calls only.
+ * Pure parts (state derivation, labels, invite decision) are DOM-free and
+ * unit-testable. `createCompanionAvatar` builds the SVG with safe DOM calls.
  */
 
 export const COMPANION_NAME = 'Kepler';
@@ -89,6 +89,25 @@ export function companionStatusText(state, name = COMPANION_NAME) {
   return `${name} — ${COMPANION_STATE_LABELS[safe]}`;
 }
 
+/**
+ * Learning is strictly opt-in. The first-visit invitation is shown only when:
+ *  - learning is not active,
+ *  - the visitor has not dismissed the invitation,
+ *  - the visitor has never chosen a learning mode (never toggled learning on/off).
+ * Dismissing the invitation never activates learning and is remembered.
+ */
+export function shouldShowLearnInvite(input = {}) {
+  const s = input && typeof input === 'object' ? input : {};
+  return !s.learnEnabled && !s.inviteDismissed && !s.hasChosenMode;
+}
+
+export const LEARN_INVITE_COPY = Object.freeze({
+  title: 'New to ORBITAL?',
+  body: 'Discover the platform as you explore with Learn as You Explore.',
+  accept: 'Learn as You Explore',
+  dismiss: 'Dismiss'
+});
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function svgNode(doc, tag, attrs = {}) {
@@ -100,8 +119,42 @@ function svgNode(doc, tag, attrs = {}) {
   return node;
 }
 
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+/** Build the twelve clock-dial tick marks (four longer hour ticks) around the face. */
+function buildDialTicks(doc, cx, cy) {
+  const group = svgNode(doc, 'g', { class: 'kc-ticks' });
+  for (let i = 0; i < 12; i += 1) {
+    const angle = (i * Math.PI) / 6 - Math.PI / 2;
+    const major = i % 3 === 0;
+    const rOut = 36;
+    const rIn = major ? 31.4 : 33.2;
+    group.append(svgNode(doc, 'line', {
+      x1: round2(cx + Math.cos(angle) * rIn),
+      y1: round2(cy + Math.sin(angle) * rIn),
+      x2: round2(cx + Math.cos(angle) * rOut),
+      y2: round2(cy + Math.sin(angle) * rOut),
+      class: major ? 'kc-tick kc-tick-major' : 'kc-tick'
+    }));
+  }
+  return group;
+}
+
+/** One eye: bright eye shape, pupil, catch-light. */
+function buildEye(doc, cls, cx, cy) {
+  const g = svgNode(doc, 'g', { class: `kc-eye ${cls}` });
+  g.append(
+    svgNode(doc, 'ellipse', { cx, cy, rx: 4.6, ry: 5.6, class: 'kc-eye-white' }),
+    svgNode(doc, 'circle', { cx, cy: cy + 0.9, r: 2.5, class: 'kc-pupil' }),
+    svgNode(doc, 'circle', { cx: cx - 1.1, cy: cy - 1.1, r: 0.85, class: 'kc-eye-glint' })
+  );
+  return g;
+}
+
 /**
- * Build the animated companion emblem.
+ * Build the animated companion character.
  * Returns a span.kc-avatar[data-state=…] whose inner SVG is decoration only
  * (aria-hidden) — the text around it carries the accessible state.
  *
@@ -121,62 +174,75 @@ export function createCompanionAvatar(doc, { state = COMPANION_STATES.IDLE, size
   if (typeof d.createElementNS !== 'function') return wrap;
 
   const svg = svgNode(d, 'svg', {
-    viewBox: '0 0 64 64',
+    viewBox: '0 0 96 96',
     class: 'kc-avatar-svg',
     focusable: 'false'
   });
 
-  // Soft halo + orbital track + attention ping ring
+  const cx = 48;
+  const cy = 48;
+
+  // Soft halo, orbit path and the expanding attention/concern ping ring.
   svg.append(
-    svgNode(d, 'circle', { cx: 32, cy: 32, r: 27, class: 'kc-halo' }),
-    svgNode(d, 'circle', { cx: 32, cy: 32, r: 24, class: 'kc-ring' }),
-    svgNode(d, 'circle', { cx: 32, cy: 32, r: 13, class: 'kc-ping' })
+    svgNode(d, 'circle', { cx, cy, r: 45, class: 'kc-halo' }),
+    svgNode(d, 'circle', { cx, cy, r: 42, class: 'kc-orbit-path' }),
+    svgNode(d, 'circle', { cx, cy, r: 38, class: 'kc-ping' })
   );
 
-  // Orbiting satellite on its own rotating arm
+  // Orbiting satellite on its rotating arm (the "second hand").
   const arm = svgNode(d, 'g', { class: 'kc-orbit-arm' });
-  arm.append(svgNode(d, 'circle', { cx: 32, cy: 8, r: 2.4, class: 'kc-moon' }));
+  arm.append(
+    svgNode(d, 'circle', { cx, cy: 6, r: 3.4, class: 'kc-moon-glow' }),
+    svgNode(d, 'circle', { cx, cy: 6, r: 2.1, class: 'kc-moon' })
+  );
   svg.append(arm);
 
-  // Nucleus (the companion's core)
-  const nucleus = svgNode(d, 'g', { class: 'kc-nucleus' });
-  nucleus.append(
-    svgNode(d, 'circle', { cx: 32, cy: 32, r: 12, class: 'kc-core' }),
-    svgNode(d, 'circle', { cx: 27.6, cy: 27.4, r: 4.2, class: 'kc-core-shine' })
+  // Clock-dial rim + face disc.
+  svg.append(
+    svgNode(d, 'circle', { cx, cy, r: 30, class: 'kc-face' }),
+    svgNode(d, 'circle', { cx, cy, r: 30, class: 'kc-face-rim' }),
+    svgNode(d, 'circle', { cx, cy, r: 26.2, class: 'kc-face-inner' })
   );
-  svg.append(nucleus);
+  svg.append(buildDialTicks(d, cx, cy));
 
-  // State glyphs — one group per transient state; CSS shows only the active one.
-  const glyphs = svgNode(d, 'g', { class: 'kc-glyphs' });
-
-  const gAttention = svgNode(d, 'g', { class: 'kc-glyph kc-glyph-attention' });
-  gAttention.append(svgNode(d, 'path', {
-    d: 'M32 23.4l1.9 5.7 5.7 1.9-5.7 1.9L32 38.6l-1.9-5.7-5.7-1.9 5.7-1.9z',
-    class: 'kc-glyph-fill'
-  }));
-  glyphs.append(gAttention);
-
-  const gExplaining = svgNode(d, 'g', { class: 'kc-glyph kc-glyph-explaining' });
-  for (const [i, cx] of [[1, 26.4], [2, 32], [3, 37.6]]) {
-    gExplaining.append(svgNode(d, 'circle', { cx, cy: 32, r: 1.7, class: `kc-dot kc-dot-${i}` }));
-  }
-  glyphs.append(gExplaining);
-
-  const gSuccess = svgNode(d, 'g', { class: 'kc-glyph kc-glyph-success' });
-  gSuccess.append(svgNode(d, 'path', {
-    d: 'M26.4 32.4l4 4 7.2-8.2',
-    class: 'kc-glyph-stroke'
-  }));
-  glyphs.append(gSuccess);
-
-  const gConcern = svgNode(d, 'g', { class: 'kc-glyph kc-glyph-concern' });
-  gConcern.append(
-    svgNode(d, 'path', { d: 'M32 25.2v7.6', class: 'kc-glyph-stroke' }),
-    svgNode(d, 'circle', { cx: 32, cy: 37.6, r: 1.4, class: 'kc-glyph-fill' })
+  // Cheeks (very subtle).
+  svg.append(
+    svgNode(d, 'circle', { cx: 30, cy: 55.5, r: 2.2, class: 'kc-cheek' }),
+    svgNode(d, 'circle', { cx: 66, cy: 55.5, r: 2.2, class: 'kc-cheek' })
   );
-  glyphs.append(gConcern);
 
-  svg.append(glyphs);
+  // Eyes: open pair (idle/attention/explaining/thinking/concern) and happy arcs (success).
+  const eyes = svgNode(d, 'g', { class: 'kc-eyes' });
+  eyes.append(buildEye(d, 'kc-eye-left', 39.5, 47.5), buildEye(d, 'kc-eye-right', 56.5, 47.5));
+  svg.append(eyes);
+
+  const happy = svgNode(d, 'g', { class: 'kc-eyes-happy' });
+  happy.append(
+    svgNode(d, 'path', { d: 'M33.5 49 q6 -7 12 0', class: 'kc-eye-arc' }),
+    svgNode(d, 'path', { d: 'M50.5 49 q6 -7 12 0', class: 'kc-eye-arc' })
+  );
+  svg.append(happy);
+
+  // Brows.
+  const brows = svgNode(d, 'g', { class: 'kc-brows' });
+  brows.append(
+    svgNode(d, 'path', { d: 'M34 39.4 L44 38', class: 'kc-brow kc-brow-left' }),
+    svgNode(d, 'path', { d: 'M52 38 L62 39.4', class: 'kc-brow kc-brow-right' })
+  );
+  svg.append(brows);
+
+  // Mouth shapes — CSS reveals only the one belonging to the active state.
+  const mouths = svgNode(d, 'g', { class: 'kc-mouths' });
+  mouths.append(
+    svgNode(d, 'path', { d: 'M41 56.5 Q48 62.5 55 56.5', class: 'kc-mouth kc-mouth-smile' }),
+    svgNode(d, 'path', { d: 'M41.5 55.6 Q48 64 54.5 55.6 Q48 57.6 41.5 55.6 Z', class: 'kc-mouth kc-mouth-open' }),
+    svgNode(d, 'path', { d: 'M43 58.4 H53', class: 'kc-mouth kc-mouth-flat' }),
+    svgNode(d, 'path', { d: 'M40 55.2 Q48 64.5 56 55.2', class: 'kc-mouth kc-mouth-grin' }),
+    svgNode(d, 'ellipse', { cx: 48, cy: 58.4, rx: 2.6, ry: 3, class: 'kc-mouth kc-mouth-small' }),
+    svgNode(d, 'path', { d: 'M42.5 59.4 Q48 56.4 53.5 59.4', class: 'kc-mouth kc-mouth-worry' })
+  );
+  svg.append(mouths);
+
   wrap.append(svg);
   return wrap;
 }
