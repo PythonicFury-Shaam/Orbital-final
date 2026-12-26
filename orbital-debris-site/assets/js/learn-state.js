@@ -114,15 +114,21 @@ export function createLearnStore(storageOverride = undefined) {
     }
   };
 
+  const defaultCompanionPrefs = () => ({ mode: 'explain', minimized: false, dismissed: false, proactive: true });
   const getCompanionPrefs = () => {
     const raw = readStr(LEARN_COMPANION_KEY);
-    if (!raw) return { mode: 'explain', minimized: false };
+    if (!raw) return defaultCompanionPrefs();
     try {
       const parsed = JSON.parse(raw);
       const mode = VALID_COMPANION_MODES.has(parsed?.mode) ? parsed.mode : 'explain';
-      return { mode, minimized: Boolean(parsed?.minimized) };
+      return {
+        mode,
+        minimized: Boolean(parsed?.minimized),
+        dismissed: Boolean(parsed?.dismissed),
+        proactive: parsed?.proactive === false ? false : true
+      };
     } catch {
-      return { mode: 'explain', minimized: false };
+      return defaultCompanionPrefs();
     }
   };
 
@@ -305,6 +311,28 @@ export function createLearnStore(storageOverride = undefined) {
       const nextMin = Boolean(minimized);
       if (hasSaved && cur.minimized === nextMin) return snapshot();
       writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, minimized: nextMin }));
+      return emit();
+    },
+    isCompanionDismissed() {
+      return getCompanionPrefs().dismissed;
+    },
+    setCompanionDismissed(dismissed) {
+      const hasSaved = readStr(LEARN_COMPANION_KEY) !== null;
+      const cur = getCompanionPrefs();
+      const next = Boolean(dismissed);
+      if (hasSaved && cur.dismissed === next) return snapshot();
+      writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, dismissed: next }));
+      return emit();
+    },
+    isCompanionProactive() {
+      return getCompanionPrefs().proactive;
+    },
+    setCompanionProactive(enabled) {
+      const hasSaved = readStr(LEARN_COMPANION_KEY) !== null;
+      const cur = getCompanionPrefs();
+      const next = enabled !== false;
+      if (hasSaved && cur.proactive === next) return snapshot();
+      writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, proactive: next }));
       return emit();
     },
     snapshot,

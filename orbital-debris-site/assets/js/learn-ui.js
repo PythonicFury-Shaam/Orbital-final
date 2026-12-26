@@ -18,6 +18,17 @@ import {
   buildTeachingMoment
 } from './learn-content.js';
 import { learnStore, LEARN_COMPANION_KEY } from './learn-state.js';
+import {
+  COMPANION_NAME,
+  COMPANION_STATES,
+  createCompanionAvatar,
+  setCompanionAvatarState,
+  deriveCompanionState,
+  companionSignalForEvent,
+  companionSignalForAnswer,
+  companionStatusText,
+  isCompanionState
+} from './learning-companion.js';
 
 export const MODULE_TRIGGERS = Object.freeze({
   visualiser: [
@@ -151,6 +162,13 @@ let lastTeachingMoment = null;
 let challengeFeedback = null; // { checkId, optionId, isCorrect, text }
 let challengeOverrideId = null;
 let interactionDebounceTimer = null;
+let companionSignal = null;
+let companionSignalTimer = null;
+let companionLauncherEl = null;
+let companionLiveEl = null;
+let companionAvatarEls = [];
+let companionMissionProgress = null;
+let pendingCompanionTabFocus = null;
 const BOUND_LISTENER_CLEANUPS = [];
 
 const DEBOUNCED_EVENTS = new Set([
@@ -385,6 +403,7 @@ function renderChallengeBody(container, moment) {
       };
       learnStore.recordCheckAnswer(check.id, opt.id, opt.isCorrect);
       renderGuidanceStrip();
+      signalCompanion(companionSignalForAnswer(Boolean(opt.isCorrect)));
     });
     optsWrap.append(btn);
   }
@@ -435,6 +454,7 @@ function mountGuidanceStrip() {
     guidanceBarEl.classList.add('eu-guidance-visualiser');
   }
   document.body.append(guidanceBarEl);
+  mountCompanionLauncher();
   renderGuidanceStrip();
 }
 
@@ -493,18 +513,118 @@ function isNarrowViewport() {
   }
 }
 
+// ---------- Animated learning companion (Kepler) ----------
+function companionMissionProgressOf(snap) {
+  const mission = snap?.mission;
+  if (!mission || typeof mission !== 'object') return 0;
+  let steps = 0;
+  for (const arr of Object.values(mission.completedStepsByMission || {})) {
+    if (Array.isArray(arr)) steps += arr.length;
+  }
+  const done = Array.isArray(mission.completedMissions) ? mission.completedMissions.length : 0;
+  return steps + done;
+}
+
+function clearCompanionSignal() {
+  if (companionSignalTimer) {
+    clearTimeout(companionSignalTimer);
+    companionSignalTimer = null;
+  }
+  companionSignal = null;
+}
+
+function applyCompanionState() {
+  const state = currentCompanionState();
+  for (const node of companionAvatarEls) setCompanionAvatarState(node, state);
+  if (companionLiveEl && typeof companionLiveEl === 'object') {
+    companionLiveEl.textContent = companionStatusText(state);
+  }
+  if (companionLauncherEl) {
+    companionLauncherEl.setAttribute('data-state', state);
+    companionLauncherEl.setAttribute('aria-label', `${companionStatusText(state)} — open the learning companion`);
+  }
+}
+
+function currentCompanionState() {
+  let snap = null;
+  try { snap = learnStore.snapshot(); } catch { snap = null; }
+  const companion = snap?.companion || {};
+  return deriveCompanionState({
+    transient: companionSignal?.state || null,
+    drawerOpen: Boolean(drawerEl && drawerEl.open),
+    panelOpen: Boolean(snap?.learnEnabled) && !companion.minimized && !companion.dismissed,
+    mode: companion.mode || 'explain'
+  });
+}
+
+function signalCompanion(signal) {
+  if (!signal || !isCompanionState(signal.state)) return;
+  clearCompanionSignal();
+  companionSignal = signal;
+  if (typeof setTimeout === 'function') {
+    const ttl = Math.max(400, Number(signal.ttlMs) || 1600);
+    companionSignalTimer = setTimeout(() => {
+      companionSignalTimer = null;
+      companionSignal = null;
+      applyCompanionState();
+    }, ttl);
+    if (typeof companionSignalTimer?.unref === 'function') companionSignalTimer.unref();
+  }
+  applyCompanionState();
+}
+
+function companionAfterEvent(evt) {
+  let snap = null;
+  try { snap = learnStore.snapshot(); } catch { snap = null; }
+  const proactive = snap?.companion?.proactive !== false;
+  const evidenceTag = snap?.learnEnabled ? (lastTeachingMoment?.evidenceTag || null) : null;
+  const signal = companionSignalForEvent(evt, { evidenceTag, proactive });
+  if (signal) signalCompanion(signal);
+}
+
+function mountCompanionLauncher() {
+  if (companionLauncherEl || typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.id = 'euCompanionLauncher';
+  btn.className = 'kc-launcher';
+  btn.hidden = true;
+  btn.setAttribute('aria-label', `${companionStatusText(COMPANION_STATES.IDLE)} — open the learning companion`);
+  const avatar = createCompanionAvatar(document, { state: COMPANION_STATES.IDLE, size: 'lg' });
+  if (avatar) btn.append(avatar);
+  const label = document.createElement('span');
+  label.className = 'kc-launcher-label';
+  label.textContent = COMPANION_NAME;
+  btn.append(label);
+  btn.addEventListener('click', () => {
+    learnStore.setCompanionDismissed(false);
+    learnStore.setCompanionMinimized(false);
+    try { guidanceBarEl?.querySelector?.('#euCompanionMinBtn')?.focus?.(); } catch {}
+  });
+  document.body.append(btn);
+  companionLauncherEl = btn;
+}
+
+function renderCompanionLauncher(enabled, dismissed) {
+  if (!companionLauncherEl) return;
+  companionLauncherEl.hidden = !(enabled && dismissed);
+}
+
 function renderGuidanceStrip() {
   if (!guidanceBarEl) return;
-  const enabled = learnStore.isLearnMode();
-  guidanceBarEl.hidden = !enabled;
-  if (!enabled) {
+  const snap = learnStore.snapshot();
+  const enabled = Boolean(snap.learnEnabled);
+  const dismissed = Boolean(snap.companion?.dismissed);
+  guidanceBarEl.hidden = !enabled || dismissed;
+  renderCompanionLauncher(enabled, dismissed);
+  if (!enabled || dismissed) {
     clearPulseHighlight();
+    applyCompanionState();
     return;
   }
 
   const prevFocus = getFocusedInside(guidanceBarEl);
   const { moment } = computeCurrentTeachingMoment();
-  const snap = learnStore.snapshot();
   const compMode = snap.companion?.mode || 'explain';
   const isMinimized = hasSavedCompanionPref()
     ? Boolean(snap.companion?.minimized)
@@ -514,10 +634,14 @@ function renderGuidanceStrip() {
 
   guidanceBarEl.classList.toggle('is-minimized', isMinimized);
   guidanceBarEl.replaceChildren();
+  companionAvatarEls = [];
+  companionLiveEl = null;
 
   // Minimised compact pill bar (mobile sheet / desktop unobtrusive mode)
   if (isMinimized) {
     const mini = mk('div', { className: 'eu-comp-mini' });
+    const miniAvatar = createCompanionAvatar(document, { state: currentCompanionState(), size: 'sm' });
+    if (miniAvatar) companionAvatarEls.push(miniAvatar);
     const miniText = mk('div', { className: 'eu-comp-mini-copy' });
     miniText.append(
       mk('span', { className: 'eu-kicker' }, moment.badge),
@@ -530,16 +654,28 @@ function renderGuidanceStrip() {
       id: 'euCompanionExpandBtn'
     }, 'Expand guide');
     expandBtn.addEventListener('click', () => learnStore.setCompanionMinimized(false));
+    const miniDismissBtn = mk('button', {
+      type: 'button',
+      className: 'cr-btn cr-btn-sm eu-comp-icon-btn',
+      id: 'euCompanionDismissBtn',
+      'aria-label': `Dismiss ${COMPANION_NAME} (learning companion)`,
+      title: 'Dismiss companion — reopen from the Kepler button'
+    }, '×');
+    miniDismissBtn.addEventListener('click', () => {
+      learnStore.setCompanionDismissed(true);
+      try { companionLauncherEl?.focus?.(); } catch {}
+    });
     const exitBtn = mk('button', {
       type: 'button',
       className: 'cr-btn cr-btn-sm eu-btn-nowrap',
       id: 'euExitLearnBtn'
     }, 'Explore');
     exitBtn.addEventListener('click', () => learnStore.setLearnMode(false));
-    miniBtns.append(expandBtn, exitBtn);
-    mini.append(miniText, miniBtns);
+    miniBtns.append(expandBtn, miniDismissBtn, exitBtn);
+    mini.append(miniAvatar || mk('span', { className: 'kc-avatar-placeholder' }), miniText, miniBtns);
     guidanceBarEl.append(mini);
     restoreFocusedInside(guidanceBarEl, prevFocus);
+    applyCompanionState();
     return;
   }
 
@@ -576,6 +712,17 @@ function renderGuidanceStrip() {
     title: 'Minimise companion'
   }, '–');
   minBtn.addEventListener('click', () => learnStore.setCompanionMinimized(true));
+  const dismissBtn = mk('button', {
+    type: 'button',
+    className: 'cr-btn cr-btn-sm eu-comp-icon-btn',
+    id: 'euCompanionDismissBtn',
+    'aria-label': `Dismiss ${COMPANION_NAME} (learning companion)`,
+    title: 'Dismiss companion — reopen from the Kepler button'
+  }, '×');
+  dismissBtn.addEventListener('click', () => {
+    learnStore.setCompanionDismissed(true);
+    try { companionLauncherEl?.focus?.(); } catch {}
+  });
   const exitBtn = mk('button', {
     type: 'button',
     className: 'cr-btn cr-btn-sm eu-btn-nowrap',
@@ -583,11 +730,14 @@ function renderGuidanceStrip() {
     title: 'Return to clean technical Explore mode (preserves all page state)'
   }, 'Explore');
   exitBtn.addEventListener('click', () => learnStore.setLearnMode(false));
-  controls.append(levelPills, minBtn, exitBtn);
-  head.append(titleBlock, controls);
+  controls.append(levelPills, minBtn, dismissBtn, exitBtn);
+  const headAvatar = createCompanionAvatar(document, { state: currentCompanionState(), size: 'md' });
+  if (headAvatar) companionAvatarEls.push(headAvatar);
+  head.append(headAvatar || mk('span', { className: 'kc-avatar-placeholder' }), titleBlock, controls);
 
   // 4-mode interactive tabs: Explain | Explore | Discover | Challenge
   const tabRow = mk('div', { className: 'eu-comp-tabs', role: 'tablist', 'aria-label': 'Learning companion mode' });
+  const companionTabKeys = ['explain', 'explore', 'discover', 'challenge'];
   for (const t of [
     { key: 'explain', label: 'Explain' },
     { key: 'explore', label: 'Explore' },
@@ -607,6 +757,21 @@ function renderGuidanceStrip() {
     });
     tabRow.append(tb);
   }
+  // Arrow-key navigation between companion tabs (WAI-ARIA tabs pattern).
+  tabRow.addEventListener('keydown', (e) => {
+    if (!e || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    const focusedKey = e.target?.getAttribute?.('data-eu-comp-tab');
+    const fromFocused = companionTabKeys.indexOf(focusedKey);
+    const curIdx = fromFocused >= 0 ? fromFocused : Math.max(0, companionTabKeys.indexOf(compMode));
+    let nextIdx = curIdx;
+    if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % companionTabKeys.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + companionTabKeys.length) % companionTabKeys.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = companionTabKeys.length - 1;
+    e.preventDefault();
+    pendingCompanionTabFocus = companionTabKeys[nextIdx];
+    learnStore.setCompanionMode(companionTabKeys[nextIdx]);
+  });
 
   // Active tab panel body
   const body = mk('div', { className: 'eu-comp-body', role: 'tabpanel' });
@@ -624,6 +789,25 @@ function renderGuidanceStrip() {
       const hlBtn = mk('button', { type: 'button', className: 'eu-chip-btn' }, 'Show on page');
       hlBtn.addEventListener('click', () => pulseSelector(moment.highlightSelector));
       act.append(hlBtn);
+    }
+    const aiPanel = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+      ? document.querySelector('#aiAnalyst')
+      : null;
+    if (aiPanel) {
+      const askBtn = mk('button', {
+        type: 'button',
+        className: 'eu-chip-btn',
+        id: 'euAskAnalystBtn',
+        title: 'Hand a complex question to the AI Analyst with this page\'s context'
+      }, 'Ask the AI Analyst →');
+      askBtn.addEventListener('click', () => {
+        try { aiPanel.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' }); } catch {}
+        const field = aiPanel.querySelector?.('input[aria-label], textarea') || aiPanel.querySelector?.('input');
+        if (field && typeof field.focus === 'function') {
+          try { field.focus({ preventScroll: true }); } catch { try { field.focus(); } catch {} }
+        }
+      });
+      act.append(askBtn);
     }
     body.append(act);
   } else if (compMode === 'explore') {
@@ -679,12 +863,38 @@ function renderGuidanceStrip() {
   }, `Glossary (${getAllConcepts().length})`);
   glossaryBtn.addEventListener('click', () => openGlossaryDrawer({ opener: glossaryBtn }));
 
+  const proactiveOn = snap.companion?.proactive !== false;
+  const hintsBtn = mk('button', {
+    type: 'button',
+    className: proactiveOn ? 'eu-chip-btn active' : 'eu-chip-btn',
+    id: 'euCompanionHintsBtn',
+    'aria-pressed': String(proactiveOn),
+    title: 'Let Kepler quietly flag relevant learning moments (attention cues)'
+  }, proactiveOn ? `${COMPANION_NAME} hints: on` : `${COMPANION_NAME} hints: off`);
+  hintsBtn.addEventListener('click', () => {
+    let next = true;
+    try { next = learnStore.snapshot().companion?.proactive === false; } catch {}
+    learnStore.setCompanionProactive(next);
+  });
+
   const levelObj = EXPLAIN_LEVELS.find((l) => l.level === level) || EXPLAIN_LEVELS[0];
   const note = mk('span', { className: 'eu-comp-note' }, `L${levelObj.level} ${levelObj.label} · Offline ready`);
-  foot.append(missionsBtn, glossaryBtn, note);
+  foot.append(missionsBtn, glossaryBtn, hintsBtn, note);
 
-  guidanceBarEl.append(head, tabRow, body, foot);
+  const live = mk('span', { className: 'sr-only', id: 'euCompanionStatus', role: 'status', 'aria-live': 'polite' });
+  companionLiveEl = live;
+
+  guidanceBarEl.append(head, tabRow, body, foot, live);
   restoreFocusedInside(guidanceBarEl, prevFocus);
+  if (pendingCompanionTabFocus) {
+    const key = pendingCompanionTabFocus;
+    pendingCompanionTabFocus = null;
+    const tabEl = guidanceBarEl.querySelector?.(`[data-eu-comp-tab="${key}"]`);
+    if (tabEl && typeof tabEl.focus === 'function') {
+      try { tabEl.focus(); } catch {}
+    }
+  }
+  applyCompanionState();
 }
 
 // ---------- Universal Explain Triggers ----------
@@ -845,6 +1055,7 @@ function ensureDrawer() {
       try { lastOpener.focus(); } catch {}
     }
     lastOpener = null;
+    applyCompanionState();
   });
 
   // Backdrop click closes dialog safely
@@ -865,12 +1076,14 @@ function showDrawerDialog(opener) {
   } else {
     dlg.setAttribute('open', '');
   }
+  applyCompanionState();
 }
 
 function closeDrawer() {
   if (!drawerEl) return;
   if (typeof drawerEl.close === 'function' && drawerEl.open) drawerEl.close();
   else drawerEl.removeAttribute('open');
+  applyCompanionState();
 }
 
 function renderExplainView() {
@@ -1379,10 +1592,12 @@ export function reportLearnInteraction(eventType, detail = {}) {
     interactionDebounceTimer = setTimeout(() => {
       interactionDebounceTimer = null;
       refreshLearnContext();
+      companionAfterEvent(evt);
     }, 120);
     return;
   }
   refreshLearnContext();
+  companionAfterEvent(evt);
 }
 
 export function refreshLearnContext() {
@@ -1454,7 +1669,11 @@ export function cleanupExploreAndUnderstand() {
     const fn = BOUND_LISTENER_CLEANUPS.pop();
     try { fn(); } catch {}
   }
-  for (const node of [guidanceBarEl, missionCardEl, drawerEl, modeToggleBtn]) {
+  clearCompanionSignal();
+  companionAvatarEls = [];
+  companionLiveEl = null;
+  companionMissionProgress = null;
+  for (const node of [guidanceBarEl, missionCardEl, drawerEl, modeToggleBtn, companionLauncherEl]) {
     try { node?.remove?.(); } catch {}
   }
   guidanceBarEl = null;
@@ -1463,6 +1682,7 @@ export function cleanupExploreAndUnderstand() {
   drawerBodyEl = null;
   drawerTitleEl = null;
   modeToggleBtn = null;
+  companionLauncherEl = null;
   initialized = false;
 }
 
@@ -1488,6 +1708,7 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
   mountMissionCard();
   bindPassiveDomActions();
 
+  companionMissionProgress = companionMissionProgressOf(learnStore.snapshot());
   unsubscribeStore = learnStore.subscribe((snap) => {
     applyRootModeAttribute(snap.learnEnabled);
     if (modeToggleBtn) {
@@ -1496,6 +1717,11 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
     }
     renderGuidanceStrip();
     renderMissionCard();
+    const progress = companionMissionProgressOf(snap);
+    if (companionMissionProgress !== null && progress > companionMissionProgress) {
+      signalCompanion({ state: COMPANION_STATES.SUCCESS, ttlMs: 2600 });
+    }
+    companionMissionProgress = progress;
   });
 
   if (modeToggleBtn) {
