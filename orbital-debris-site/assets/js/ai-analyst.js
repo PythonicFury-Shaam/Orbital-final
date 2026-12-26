@@ -181,20 +181,36 @@ export function mountAiAnalyst(container, {
   learnGuideNote.textContent = 'The AI reads only the real snapshot shown on this page—it never computes new trajectories or collision probabilities. Curated Explore & Understand lessons work even if AI is offline.';
   const learnPromptRow = document.createElement('div');
   learnPromptRow.className = 'eu-ai-prompt-row';
-  function resolveLearnModuleKey(modeKey, fallbackMode) {
-    const k = String(modeKey || fallbackMode || '').toLowerCase();
+  const baseLearnModule = (() => {
+    const k = String(mode || normalizedModes[0]?.key || '').toLowerCase();
     if (k.includes('traffic') || k.includes('conjunction')) return 'traffic';
     if (k.includes('trajectory') || k.includes('lab')) return 'trajectory';
     if (k.includes('observatory')) return 'observatory';
     if (k.includes('sustainability')) return 'sustainability';
     return 'visualiser';
+  })();
+
+  function resolveLearnModuleKey(modeKey, fallbackMode = baseLearnModule) {
+    const k = String(modeKey || '').toLowerCase();
+    if (k === 'object') return 'object';
+    if (k === 'conjunction') return 'conjunction';
+    if (k === 'lab') return 'lab';
+    if (k.includes('traffic') || k.includes('conjunction')) return 'traffic';
+    if (k.includes('trajectory') || k.includes('lab')) return 'trajectory';
+    if (k.includes('observatory')) return 'observatory';
+    if (k.includes('sustainability')) return 'sustainability';
+    if (k === 'visualiser') return 'visualiser';
+    if (k === 'general' || k === 'overview') return fallbackMode;
+    return fallbackMode;
   }
 
-  let currentLearnModuleKey = resolveLearnModuleKey(activeModeObj.key, mode);
+  let currentLearnModuleKey = resolveLearnModuleKey(activeModeObj.key, baseLearnModule);
 
   function renderLearnPrompts() {
-    currentLearnModuleKey = resolveLearnModuleKey(activeModeObj.key, mode);
-    const learnPrompts = AI_LEARNING_PROMPTS[currentLearnModuleKey] || AI_LEARNING_PROMPTS.visualiser;
+    currentLearnModuleKey = resolveLearnModuleKey(activeModeObj.key, baseLearnModule);
+    const learnPrompts = AI_LEARNING_PROMPTS[currentLearnModuleKey]
+      || AI_LEARNING_PROMPTS[baseLearnModule]
+      || AI_LEARNING_PROMPTS.visualiser;
     learnPromptRow.replaceChildren();
     learnPrompts.forEach((qText) => {
       const chip = document.createElement('button');
@@ -439,9 +455,8 @@ export function mountAiAnalyst(container, {
           statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
         }
         reportLearnInteraction('ai-unavailable', { code: error?.code || 'UNAVAILABLE' });
-        if (error?.retryable !== false) {
-          retryBtn.hidden = false;
-        }
+        const canRetry = error?.code !== 'KEY_MISSING' && error?.retryable === true;
+        retryBtn.hidden = !canRetry;
       }
     } finally {
       activeController = null;

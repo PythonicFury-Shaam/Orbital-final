@@ -17,7 +17,7 @@ import {
   buildContextualInsight,
   buildTeachingMoment
 } from './learn-content.js';
-import { learnStore } from './learn-state.js';
+import { learnStore, LEARN_COMPANION_KEY } from './learn-state.js';
 
 export const MODULE_TRIGGERS = Object.freeze({
   visualiser: [
@@ -438,6 +438,61 @@ function mountGuidanceStrip() {
   renderGuidanceStrip();
 }
 
+function getFocusedInside(root) {
+  if (!root || typeof document === 'undefined') return null;
+  const active = document.activeElement;
+  if (!active || active === document.body) return null;
+  let cur = active;
+  let inside = false;
+  while (cur) {
+    if (cur === root) { inside = true; break; }
+    cur = cur.parentElement;
+  }
+  if (!inside) return null;
+  return {
+    id: active.id || active.getAttribute?.('id') || '',
+    compTab: active.getAttribute?.('data-eu-comp-tab') || '',
+    level: active.getAttribute?.('data-eu-level') || ''
+  };
+}
+
+function restoreFocusedInside(root, prev) {
+  if (!root || !prev) return;
+  let target = null;
+  if (prev.id === 'euCompanionMinBtn') {
+    target = root.querySelector('#euCompanionMinBtn') || root.querySelector('#euCompanionExpandBtn');
+  } else if (prev.id === 'euCompanionExpandBtn') {
+    target = root.querySelector('#euCompanionExpandBtn') || root.querySelector('#euCompanionMinBtn');
+  } else if (prev.id) {
+    target = root.querySelector(`#${prev.id}`);
+  } else if (prev.compTab) {
+    target = root.querySelector(`[data-eu-comp-tab="${prev.compTab}"]`);
+  } else if (prev.level) {
+    target = root.querySelector(`[data-eu-level="${prev.level}"]`);
+  }
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch {}
+  }
+}
+
+function hasSavedCompanionPref() {
+  try {
+    return typeof window !== 'undefined' && Boolean(window.localStorage?.getItem?.(LEARN_COMPANION_KEY));
+  } catch {
+    return false;
+  }
+}
+
+function isNarrowViewport() {
+  try {
+    return typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      Boolean(window.matchMedia('(max-width: 920px)')?.matches);
+  } catch {
+    return false;
+  }
+}
+
 function renderGuidanceStrip() {
   if (!guidanceBarEl) return;
   const enabled = learnStore.isLearnMode();
@@ -447,10 +502,13 @@ function renderGuidanceStrip() {
     return;
   }
 
+  const prevFocus = getFocusedInside(guidanceBarEl);
   const { moment } = computeCurrentTeachingMoment();
   const snap = learnStore.snapshot();
   const compMode = snap.companion?.mode || 'explain';
-  const isMinimized = Boolean(snap.companion?.minimized);
+  const isMinimized = hasSavedCompanionPref()
+    ? Boolean(snap.companion?.minimized)
+    : (Boolean(snap.companion?.minimized) || isNarrowViewport());
   const completedCount = snap.mission.completedMissions.length;
   const level = snap.explainLevel;
 
@@ -481,6 +539,7 @@ function renderGuidanceStrip() {
     miniBtns.append(expandBtn, exitBtn);
     mini.append(miniText, miniBtns);
     guidanceBarEl.append(mini);
+    restoreFocusedInside(guidanceBarEl, prevFocus);
     return;
   }
 
@@ -500,6 +559,7 @@ function renderGuidanceStrip() {
     const lb = mk('button', {
       type: 'button',
       className: lv.level === level ? 'eu-comp-lv active' : 'eu-comp-lv',
+      'data-eu-level': String(lv.level),
       'aria-pressed': String(lv.level === level),
       title: `${lv.label}: ${lv.description}`
     }, `L${lv.level}`);
@@ -624,6 +684,7 @@ function renderGuidanceStrip() {
   foot.append(missionsBtn, glossaryBtn, note);
 
   guidanceBarEl.append(head, tabRow, body, foot);
+  restoreFocusedInside(guidanceBarEl, prevFocus);
 }
 
 // ---------- Universal Explain Triggers ----------
@@ -932,16 +993,18 @@ function renderMissionsView() {
   const list = mk('div', { className: 'eu-mission-list' });
   for (const m of getAllMissions()) {
     const doneIds = snap.mission.completedStepsByMission[m.id] || [];
-    const prog = evaluateMissionProgress(m.id, doneIds);
+    const skippedIds = snap.mission.skippedStepsByMission?.[m.id] || [];
+    const prog = evaluateMissionProgress(m.id, doneIds, skippedIds, snap.mission.completedMissions);
     const isActive = snap.mission.activeMissionId === m.id;
     const card = mk('article', { className: isActive ? 'eu-mission-item is-active' : 'eu-mission-item' });
 
+    const statusLabel = prog.isComplete
+      ? (prog.skipped > 0 ? `Completed (${prog.skipped} skipped)` : 'Completed')
+      : `${prog.resolved}/${prog.total} steps${prog.skipped > 0 ? ` (${prog.skipped} skipped)` : ''}`;
     const top = mk('div', { className: 'eu-mission-item-top' });
     top.append(
       mk('span', { className: 'eu-kicker' }, `${m.code} · ~${m.estimatedMinutes} min`),
-      mk('span', { className: prog.isComplete ? 'eu-ev-tag eu-ev-observed' : 'eu-cat-tag' },
-        prog.isComplete ? 'Completed' : `${prog.done}/${prog.total} steps`
-      )
+      mk('span', { className: prog.isComplete ? 'eu-ev-tag eu-ev-observed' : 'eu-cat-tag' }, statusLabel)
     );
     card.append(
       top,
@@ -955,14 +1018,17 @@ function renderMissionsView() {
     track.append(fill);
     card.append(track);
 
+    const firstUnresolvedIdx = m.steps.findIndex((s) => !doneIds.includes(s.id) && !skippedIds.includes(s.id));
     const btnRow = mk('div', { className: 'eu-mission-item-actions' });
     const startBtn = mk('button', {
       type: 'button',
       className: 'cr-btn cr-btn-sm cr-btn-primary'
-    }, isActive ? 'Resume here' : (prog.isComplete ? 'Replay mission' : (prog.done > 0 ? 'Resume mission' : 'Start mission')));
+    }, isActive ? 'Resume here' : (prog.isComplete ? 'Replay mission' : (prog.resolved > 0 ? 'Resume mission' : 'Start mission')));
     startBtn.addEventListener('click', () => {
       if (prog.isComplete) learnStore.resetMission(m.id);
-      const startIdx = isActive ? snap.mission.stepIndex : (prog.isComplete ? 0 : Math.min(m.steps.length - 1, prog.done));
+      const startIdx = isActive
+        ? snap.mission.stepIndex
+        : (prog.isComplete ? 0 : (firstUnresolvedIdx >= 0 ? firstUnresolvedIdx : 0));
       learnStore.setLearnMode(true);
       learnStore.startMission(m.id, startIdx);
       closeDrawer();
@@ -977,7 +1043,7 @@ function renderMissionsView() {
     if (m.module !== currentModule) {
       btnRow.append(mk('a', { href: m.startHref, className: 'cr-btn cr-btn-sm' }, 'Open module →'));
     }
-    if (prog.done > 0 || prog.isComplete) {
+    if (prog.resolved > 0 || prog.isComplete) {
       const resetBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm' }, 'Reset');
       resetBtn.addEventListener('click', () => {
         learnStore.resetMission(m.id);
@@ -1096,7 +1162,8 @@ function renderMissionCard() {
   missionCardEl.replaceChildren();
 
   const doneIds = snap.mission.completedStepsByMission[mission.id] || [];
-  const prog = evaluateMissionProgress(mission.id, doneIds);
+  const skippedIds = snap.mission.skippedStepsByMission?.[mission.id] || [];
+  const prog = evaluateMissionProgress(mission.id, doneIds, skippedIds, snap.mission.completedMissions);
 
   if (!snap.learnEnabled) {
     clearMissionHighlight();
@@ -1105,9 +1172,10 @@ function renderMissionCard() {
     missionCardEl.setAttribute('data-mission-mode', 'tracker');
     const idx = Math.max(0, Math.min(mission.steps.length - 1, snap.mission.stepIndex));
     const tracker = mk('div', { className: 'eu-mission-mini eu-mission-tracker' });
-    tracker.append(
-      mk('span', { className: 'eu-kicker' }, `${mission.code} · ${prog.isComplete ? 'Complete' : `Step ${idx + 1}/${mission.steps.length}`}`)
-    );
+    const trackerLabel = prog.isComplete
+      ? `${mission.code} · Complete`
+      : `${mission.code} · Step ${idx + 1}/${mission.steps.length} (${prog.resolved}/${prog.total})`;
+    tracker.append(mk('span', { className: 'eu-kicker' }, trackerLabel));
     const trackerBtns = mk('div', { className: 'eu-mc-head-btns' });
     const resumeBtn = mk('button', {
       type: 'button',
@@ -1134,7 +1202,10 @@ function renderMissionCard() {
   if (snap.mission.minimized) {
     clearMissionHighlight();
     const mini = mk('div', { className: 'eu-mission-mini' });
-    mini.append(mk('span', { className: 'eu-kicker' }, `${mission.code} · ${prog.done}/${prog.total}`));
+    const miniLabel = prog.isComplete
+      ? `${mission.code} · Complete`
+      : `${mission.code} · ${prog.resolved}/${prog.total}${prog.skipped > 0 ? ` (${prog.skipped} skipped)` : ''}`;
+    mini.append(mk('span', { className: 'eu-kicker' }, miniLabel));
     const expBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm cr-btn-primary' }, 'Expand');
     expBtn.addEventListener('click', () => learnStore.setMissionMinimized(false));
     const exitBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm' }, 'Exit');
@@ -1168,10 +1239,13 @@ function renderMissionCard() {
       });
       actions.append(nextBtn);
     }
+    const completeNote = prog.skipped > 0
+      ? `${prog.done}/${prog.total} completed · ${prog.skipped} skipped. ${mission.objective}`
+      : mission.objective;
     missionCardEl.append(
       head,
       mk('h3', { className: 'eu-mc-title' }, `You completed: ${mission.title}`),
-      mk('p', { className: 'eu-body-text' }, mission.objective),
+      mk('p', { className: 'eu-body-text' }, completeNote),
       actions
     );
     return;
@@ -1180,13 +1254,15 @@ function renderMissionCard() {
   const idx = Math.max(0, Math.min(mission.steps.length - 1, snap.mission.stepIndex));
   const step = mission.steps[idx];
   const stepDone = doneIds.includes(step.id);
+  const stepSkipped = !stepDone && skippedIds.includes(step.id);
   const wrongModule = step.module && step.module !== currentModule;
 
   if (!wrongModule && step.targetSelector) highlightSelector(step.targetSelector);
   else clearMissionHighlight();
 
   const head = mk('div', { className: 'eu-mc-head' });
-  head.append(mk('span', { className: 'eu-kicker' }, `${mission.code} · Step ${idx + 1} of ${mission.steps.length}`));
+  const headLabel = `${mission.code} · Step ${idx + 1} of ${mission.steps.length} (${prog.resolved}/${prog.total})`;
+  head.append(mk('span', { className: 'eu-kicker' }, headLabel));
   const headBtns = mk('div', { className: 'eu-mc-head-btns' });
   const minBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm', id: 'euMissionMinBtn', 'aria-label': 'Minimise mission card' }, '–');
   minBtn.addEventListener('click', () => learnStore.setMissionMinimized(true));
@@ -1201,7 +1277,9 @@ function renderMissionCard() {
   track.append(fill);
 
   const statusLine = mk('div', { className: stepDone ? 'eu-mc-hint is-done' : 'eu-mc-hint' },
-    stepDone ? '✓ Interaction completed — ready for the next step.' : `Try it: ${step.actionHint}`
+    stepDone
+      ? '✓ Interaction completed — ready for the next step.'
+      : (stepSkipped ? '↷ Step skipped — you can still try it or continue.' : `Try it: ${step.actionHint}`)
   );
 
   const actions = mk('div', { className: 'eu-mc-actions' });
@@ -1221,10 +1299,9 @@ function renderMissionCard() {
   } else {
     const skipBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm', id: 'euMissionSkipBtn' }, 'Skip');
     skipBtn.addEventListener('click', () => {
-      if (idx + 1 < mission.steps.length) learnStore.setMissionStep(idx + 1, mission.steps.length);
-      else {
-        learnStore.markMissionStepDone(mission.id, step.id, mission.steps.length);
-        learnStore.completeMission(mission.id);
+      learnStore.skipMissionStep(mission.id, step.id, mission.steps.length);
+      if (idx + 1 < mission.steps.length) {
+        learnStore.setMissionStep(idx + 1, mission.steps.length);
       }
     });
     actions.append(skipBtn);
@@ -1377,6 +1454,15 @@ export function cleanupExploreAndUnderstand() {
     const fn = BOUND_LISTENER_CLEANUPS.pop();
     try { fn(); } catch {}
   }
+  for (const node of [guidanceBarEl, missionCardEl, drawerEl, modeToggleBtn]) {
+    try { node?.remove?.(); } catch {}
+  }
+  guidanceBarEl = null;
+  missionCardEl = null;
+  drawerEl = null;
+  drawerBodyEl = null;
+  drawerTitleEl = null;
+  modeToggleBtn = null;
   initialized = false;
 }
 

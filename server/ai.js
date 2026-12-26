@@ -204,6 +204,73 @@ function sanitizeValue(value, depth = 0) {
   return null;
 }
 
+const ALLOWED_SUSTAINABILITY_SCORE_KEYS = new Set(['congestion', 'legacy', 'frag', 'coord']);
+const ALLOWED_SUSTAINABILITY_META_KEYS = new Set([
+  'modelType',
+  'isForecast',
+  'empiricallyCalibrated',
+  'label',
+  'pmdRule',
+  'pmdKey',
+  'cadenceLevel',
+  'cadenceStep',
+  'fragSensitivity',
+  'fragStep',
+  'adrEffort',
+  'adrStep'
+]);
+
+function sanitizeSustainabilityScores(rawScores) {
+  if (!rawScores || typeof rawScores !== 'object' || Array.isArray(rawScores)) return null;
+  const out = {};
+  for (const key of ALLOWED_SUSTAINABILITY_SCORE_KEYS) {
+    const val = rawScores[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = Number(val.toPrecision(8));
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function sanitizeSustainabilityProfile(rawProfile) {
+  if (!rawProfile || typeof rawProfile !== 'object' || Array.isArray(rawProfile)) return null;
+  const out = {};
+  for (const [key, val] of Object.entries(rawProfile)) {
+    if (key === 'scores') {
+      const scores = sanitizeSustainabilityScores(val);
+      if (scores) out.scores = scores;
+      continue;
+    }
+    if (!ALLOWED_SUSTAINABILITY_META_KEYS.has(key)) continue;
+    const cleaned = sanitizeValue(val, MAX_CONTEXT_DEPTH - 1);
+    if (cleaned !== null) out[key] = cleaned;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function sanitizeSustainabilityComparison(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (key === 'baseline' || key === 'selected') {
+      const profile = sanitizeSustainabilityProfile(val);
+      if (profile) out[key] = profile;
+      continue;
+    }
+    if (key === 'scaleBounds' && val && typeof val === 'object' && !Array.isArray(val)) {
+      const bounds = {};
+      if (typeof val.min === 'number' && Number.isFinite(val.min)) bounds.min = Number(val.min.toPrecision(8));
+      if (typeof val.max === 'number' && Number.isFinite(val.max)) bounds.max = Number(val.max.toPrecision(8));
+      if (Object.keys(bounds).length) out.scaleBounds = bounds;
+      continue;
+    }
+    if (!ALLOWED_SUSTAINABILITY_META_KEYS.has(key)) continue;
+    const cleaned = sanitizeValue(val, 2);
+    if (cleaned !== null) out[key] = cleaned;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function sanitizeContext(rawContext) {
   if (!rawContext || typeof rawContext !== 'object' || Array.isArray(rawContext)) {
     return null;
@@ -211,7 +278,9 @@ function sanitizeContext(rawContext) {
   const out = {};
   for (const [key, val] of Object.entries(rawContext)) {
     if (!ALLOWED_TOP_CONTEXT_KEYS.has(key)) continue;
-    const cleaned = sanitizeValue(val, 1);
+    const cleaned = key === 'sustainabilityComparison'
+      ? sanitizeSustainabilityComparison(val)
+      : sanitizeValue(val, 1);
     if (cleaned !== null) out[key] = cleaned;
   }
   return Object.keys(out).length ? out : null;

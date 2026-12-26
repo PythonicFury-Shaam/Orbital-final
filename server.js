@@ -77,7 +77,7 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-// Block access to server internals, config, and dotfiles
+// Block access to server internals, config, archives, dev artifacts, and dotfiles
 app.use((req, res, next) => {
   const lower = req.path.toLowerCase();
   if (
@@ -91,8 +91,10 @@ app.use((req, res, next) => {
     lower === '/server.js' ||
     lower.startsWith('/server/') ||
     lower.startsWith('/database/') ||
+    lower.startsWith('/tests/') ||
     lower.startsWith('/.env') ||
-    /\/\.[^/]+/.test(lower)
+    /\/\.[^/]+/.test(lower) ||
+    /\.(?:zip|tar|tgz|tar\.gz|gz|7z|rar|sql|bak|orig|old|patch|log|db|sqlite|sqlite3)$/.test(lower)
   ) {
     res.status(404).end('Not found');
     return;

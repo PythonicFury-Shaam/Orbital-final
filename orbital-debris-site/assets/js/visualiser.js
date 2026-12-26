@@ -1196,7 +1196,7 @@ function buildSelectedObjectContext() {
     argpDeg: m ? normDeg(m.argPericenterDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.argp * 180) / Math.PI) : null),
     meanAnomalyDeg: m ? normDeg(m.meanAnomalyDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.meanAnomaly * 180) / Math.PI) : null),
     meanMotionRevDay: Number.isFinite(m?.meanMotionRevPerDay) ? Number(m.meanMotionRevPerDay.toFixed(4)) : null,
-    periodMin: Number.isFinite(periodSec) ? Number((periodSec / 60).toFixed(2)) : null,
+    periodMin: Number.isFinite(periodSec) ? Number((periodSec / 60).toFixed(1)) : null,
     modelClass: classifySpacecraftModel(selectedObject).label,
     epoch: selectedObject.epoch?.toISOString?.() || null,
     elementAge: ageObj?.text || null,

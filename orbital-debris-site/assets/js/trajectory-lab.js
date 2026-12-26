@@ -530,29 +530,35 @@ const BAND_FACTORS = { '550': 1.0, '850': 1.38, '1200': 1.65 };
 function drawComparisonChart() {
   const scKey = el('compScenario').value;
   const bandKey = el('compBand').value;
-  const sc = SCENARIOS[scKey];
-  const bf = BAND_FACTORS[bandKey];
+  const baselineSc = SCENARIOS['25yr'];
+  const sc = SCENARIOS[scKey] || baselineSc;
+  const bf = BAND_FACTORS[bandKey] || 1.0;
+  // Illustrative educational sensitivity index normalised to 100 at 550 km baseline
   const baseIdx = Math.round(100 * bf);
   const scIdx = Math.round(baseIdx * sc.residual);
   const baseRisk = Math.round(100 * bf);
   const scRisk = Math.round(baseRisk * sc.risk);
+  const baseCompliancePct = Math.round(baselineSc.dragClear * 100);
+  const scCompliancePct = Math.round(sc.dragClear * 100);
 
   lastSustainabilitySnap = {
     scenario: sc.label,
+    baselineLabel: `${baselineSc.label} (illustrative, normalised = 100 at 550 km)`,
     altitudeBandKm: `${bandKey} km`,
     baselineDebrisIndex: baseIdx,
     scenarioDebrisIndex: scIdx,
     baselineFluxIndex: baseRisk,
     scenarioFluxIndex: scRisk,
-    complianceScorePct: Math.round(sc.dragClear * 100)
+    baselineComplianceScorePct: baseCompliancePct,
+    complianceScorePct: scCompliancePct
   };
 
   const tbody = el('compTableBody');
   tbody.replaceChildren();
   [
-    ['Long-term debris index', baseIdx, scIdx],
-    ['Relative flux index', baseRisk, scRisk],
-    ['Decay compliance score', '38%', `${Math.round(sc.dragClear * 100)}%`]
+    ['Long-term debris index (illustrative)', baseIdx, scIdx],
+    ['Relative flux index (illustrative)', baseRisk, scRisk],
+    ['Disposal clearance index (vs 25-Yr)', `${baseCompliancePct}%`, `${scCompliancePct}%`]
   ].forEach(([m, b, s]) => {
     const tr = document.createElement('tr');
     [m, String(b), String(s)].forEach((v) => {

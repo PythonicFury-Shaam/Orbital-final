@@ -372,6 +372,23 @@ function validateSnapshot(sum, st) {
   };
 }
 
+export function aggregateInactiveDefunct(statuses) {
+  if (!statuses || typeof statuses !== 'object') return { count: null, breakdown: [] };
+  const parts = [];
+  let sum = 0;
+  let foundAny = false;
+  for (const key of ['Inactive', 'Defunct']) {
+    if (!Object.prototype.hasOwnProperty.call(statuses, key)) continue;
+    const n = Number(statuses[key]);
+    if (Number.isFinite(n) && n >= 0) {
+      sum += n;
+      foundAny = true;
+      parts.push(key);
+    }
+  }
+  return foundAny ? { count: sum, breakdown: parts } : { count: null, breakdown: [] };
+}
+
 function renderObserved() {
   const sum = summaryData || {};
   const st = statusData || {};
@@ -382,8 +399,7 @@ function renderObserved() {
 
   const total = Number.isFinite(Number(sum.totalObjects)) ? Number(sum.totalObjects) : Number(st.totalObjects);
   const leo = Number(sum.regimes?.LEO);
-  const hasInactive = sum.statuses && Number.isFinite(Number(sum.statuses.Inactive));
-  const hasDefunct = sum.statuses && Number.isFinite(Number(sum.statuses.Defunct));
+  const inactiveDefunct = aggregateInactiveDefunct(sum.statuses);
   const rocketBodies = Number(sum.objectTypes?.['ROCKET BODY']);
   const debrisCount = Number(sum.objectTypes?.DEBRIS);
   const operational = Number(sum.statuses?.Operational);
@@ -392,8 +408,8 @@ function renderObserved() {
   el('susLeoShare').textContent = Number.isFinite(leo) && Number.isFinite(total) && total > 0
     ? `${fmtPct(leo, total)} (${leo.toLocaleString()})`
     : 'Unavailable';
-  el('susInactiveDefunct').textContent = (hasInactive && hasDefunct && Number.isFinite(total) && total > 0)
-    ? `${(Number(sum.statuses.Inactive) + Number(sum.statuses.Defunct)).toLocaleString()} (${fmtPct(Number(sum.statuses.Inactive) + Number(sum.statuses.Defunct), total)})`
+  el('susInactiveDefunct').textContent = (inactiveDefunct.count !== null && Number.isFinite(total) && total > 0)
+    ? `${inactiveDefunct.count.toLocaleString()} (${fmtPct(inactiveDefunct.count, total)})`
     : 'Unavailable';
   el('susRocketBodies').textContent = Number.isFinite(rocketBodies) && rocketBodies >= 0 ? rocketBodies.toLocaleString() : 'Unavailable';
   el('susDebrisRatio').textContent = (Number.isFinite(debrisCount) && debrisCount >= 0 && Number.isFinite(operational) && operational > 0)

@@ -12,6 +12,7 @@ const DEFAULT_MISSION_STATE = Object.freeze({
   activeMissionId: null,
   stepIndex: 0,
   completedStepsByMission: {},
+  skippedStepsByMission: {},
   completedMissions: [],
   minimized: false
 });
@@ -48,10 +49,19 @@ function cloneMissionState(raw) {
       }
     }
   }
+  const skippedByMission = {};
+  if (s.skippedStepsByMission && typeof s.skippedStepsByMission === 'object') {
+    for (const [mid, arr] of Object.entries(s.skippedStepsByMission)) {
+      if (Array.isArray(arr)) {
+        skippedByMission[mid] = Array.from(new Set(arr.map((x) => String(x))));
+      }
+    }
+  }
   return {
     activeMissionId: typeof s.activeMissionId === 'string' && s.activeMissionId ? s.activeMissionId : null,
     stepIndex: Number.isInteger(s.stepIndex) && s.stepIndex >= 0 ? s.stepIndex : 0,
     completedStepsByMission: byMission,
+    skippedStepsByMission: skippedByMission,
     completedMissions: Array.isArray(s.completedMissions)
       ? Array.from(new Set(s.completedMissions.map((x) => String(x))))
       : [],
@@ -183,7 +193,9 @@ export function createLearnStore(storageOverride = undefined) {
       const cur = getMissionState();
       const existing = cur.completedStepsByMission[missionId] || [];
       const nextSteps = existing.includes(stepId) ? existing : [...existing, stepId];
-      const nextCompleted = totalSteps > 0 && nextSteps.length >= totalSteps && !cur.completedMissions.includes(missionId)
+      const skipped = (cur.skippedStepsByMission[missionId] || []).filter((id) => id !== stepId);
+      const resolvedCount = new Set([...nextSteps, ...skipped]).size;
+      const nextCompleted = totalSteps > 0 && resolvedCount >= totalSteps && !cur.completedMissions.includes(missionId)
         ? [...cur.completedMissions, missionId]
         : cur.completedMissions;
       return saveMissionState({
@@ -191,6 +203,30 @@ export function createLearnStore(storageOverride = undefined) {
         completedStepsByMission: {
           ...cur.completedStepsByMission,
           [missionId]: nextSteps
+        },
+        skippedStepsByMission: {
+          ...cur.skippedStepsByMission,
+          [missionId]: skipped
+        },
+        completedMissions: nextCompleted
+      });
+    },
+    skipMissionStep(missionId, stepId, totalSteps = 0) {
+      const cur = getMissionState();
+      const done = cur.completedStepsByMission[missionId] || [];
+      const existingSkipped = cur.skippedStepsByMission[missionId] || [];
+      const nextSkipped = (done.includes(stepId) || existingSkipped.includes(stepId))
+        ? existingSkipped
+        : [...existingSkipped, stepId];
+      const resolvedCount = new Set([...done, ...nextSkipped]).size;
+      const nextCompleted = totalSteps > 0 && resolvedCount >= totalSteps && !cur.completedMissions.includes(missionId)
+        ? [...cur.completedMissions, missionId]
+        : cur.completedMissions;
+      return saveMissionState({
+        ...cur,
+        skippedStepsByMission: {
+          ...cur.skippedStepsByMission,
+          [missionId]: nextSkipped
         },
         completedMissions: nextCompleted
       });
@@ -213,11 +249,14 @@ export function createLearnStore(storageOverride = undefined) {
     resetMission(missionId) {
       const cur = getMissionState();
       const nextBy = { ...cur.completedStepsByMission };
+      const nextSkipped = { ...cur.skippedStepsByMission };
       delete nextBy[missionId];
+      delete nextSkipped[missionId];
       return saveMissionState({
         ...cur,
         stepIndex: cur.activeMissionId === missionId ? 0 : cur.stepIndex,
         completedStepsByMission: nextBy,
+        skippedStepsByMission: nextSkipped,
         completedMissions: cur.completedMissions.filter((id) => id !== missionId)
       });
     },
@@ -261,9 +300,10 @@ export function createLearnStore(storageOverride = undefined) {
       return getCompanionPrefs().minimized;
     },
     setCompanionMinimized(minimized) {
+      const hasSaved = readStr(LEARN_COMPANION_KEY) !== null;
       const cur = getCompanionPrefs();
       const nextMin = Boolean(minimized);
-      if (cur.minimized === nextMin) return snapshot();
+      if (hasSaved && cur.minimized === nextMin) return snapshot();
       writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, minimized: nextMin }));
       return emit();
     },

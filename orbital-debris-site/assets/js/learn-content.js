@@ -1277,18 +1277,33 @@ export function getAllMissions() {
   return MISSIONS;
 }
 
-export function evaluateMissionProgress(missionId, completedStepIds = []) {
+export function evaluateMissionProgress(missionId, completedStepIds = [], skippedStepIds = undefined, completedMissions = undefined) {
   const mission = getMission(missionId);
-  if (!mission) return { done: 0, total: 0, pct: 0, isComplete: false };
-  const doneSet = new Set(Array.isArray(completedStepIds) ? completedStepIds : []);
-  const validDone = mission.steps.filter((s) => doneSet.has(s.id)).length;
+  const includeSkippedDetails = skippedStepIds !== undefined || completedMissions !== undefined;
+  if (!mission) {
+    return includeSkippedDetails
+      ? { done: 0, skipped: 0, resolved: 0, total: 0, pct: 0, isComplete: false }
+      : { done: 0, total: 0, pct: 0, isComplete: false };
+  }
+  const validIds = new Set(mission.steps.map((s) => s.id));
+  const doneSet = new Set(
+    (Array.isArray(completedStepIds) ? completedStepIds : []).filter((id) => validIds.has(id))
+  );
+  const skippedSet = new Set(
+    (Array.isArray(skippedStepIds) ? skippedStepIds : []).filter((id) => validIds.has(id) && !doneSet.has(id))
+  );
+  const done = doneSet.size;
+  const skipped = skippedSet.size;
+  const resolved = done + skipped;
   const total = mission.steps.length;
-  return {
-    done: validDone,
+  const markedComplete = Array.isArray(completedMissions) && completedMissions.includes(missionId);
+  const base = {
+    done,
     total,
-    pct: total > 0 ? Math.round((validDone / total) * 100) : 0,
-    isComplete: total > 0 && validDone >= total
+    pct: total > 0 ? Math.round((resolved / total) * 100) : 0,
+    isComplete: Boolean(markedComplete || (total > 0 && resolved >= total))
   };
+  return includeSkippedDetails ? { ...base, skipped, resolved } : base;
 }
 
 function fmtLive(val, suffix = '') {
@@ -1405,7 +1420,7 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     tryActionHint: 'Compare a Low Earth Orbit satellite (~90–100 min) against a GPS or GEO satellite in the Visualiser.',
     options: [
       { id: 'shorter', label: 'It completes each lap faster', isCorrect: false, feedback: 'Higher orbits have both a longer path around Earth and slower orbital speed under Kepler’s third law (T² ∝ a³).' },
-      { id: 'longer', label: 'Each lap takes longer', isCorrect: true, feedback: 'Exactly right. Higher altitude increases the semi-major axis a, so both path length grows and gravitational pull weakens—making orbital period longer.' },
+      { id: 'longer', label: 'Each lap takes longer to complete', isCorrect: true, feedback: 'Exactly right. Higher altitude increases the semi-major axis a, so both path length grows and gravitational pull weakens—making orbital period longer.' },
       { id: 'same', label: 'It stays around 90 minutes', isCorrect: false, feedback: 'Only satellites in Low Earth Orbit (~400–600 km) lap Earth roughly every 90–96 minutes. GEO satellites take almost 24 hours.' }
     ]
   },
@@ -1417,8 +1432,8 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'A satellite is reported at 550 km altitude. What does that number measure from?',
     tryActionHint: 'Compare “Altitude” and “Semi-major axis (a)” in the Visualiser inspector.',
     options: [
-      { id: 'center', label: 'From Earth’s centre', isCorrect: false, feedback: 'Distance from Earth’s centre is orbital radius (roughly 6,371 + 550 ≈ 6,921 km). Altitude subtracts Earth’s radius.' },
-      { id: 'surface', label: 'Above Earth’s reference surface', isCorrect: true, feedback: 'Correct. Altitude measures height above Earth’s mean/ellipsoidal surface. Orbital equations like Kepler’s laws use total radius from Earth’s centre.' },
+      { id: 'center', label: 'Measured out from Earth’s geometric centre', isCorrect: false, feedback: 'Distance from Earth’s centre is orbital radius (roughly 6,371 + 550 ≈ 6,921 km). Altitude subtracts Earth’s radius.' },
+      { id: 'surface', label: 'Above Earth’s surface', isCorrect: true, feedback: 'Correct. Altitude measures height above Earth’s mean/ellipsoidal surface. Orbital equations like Kepler’s laws use total radius from Earth’s centre.' },
       { id: 'atmosphere', label: 'Above the Karman line (100 km)', isCorrect: false, feedback: 'Spaceflight altitude is referenced to Earth’s surface (sea level / WGS-84 ellipsoid), not to 100 km.' }
     ]
   },
@@ -1430,9 +1445,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'What does an orbital inclination near 90° tell you about where a satellite flies?',
     tryActionHint: 'Toggle “Orbital plane” on a selected satellite in the Visualiser and notice its tilt relative to the equator.',
     options: [
-      { id: 'equator', label: 'It stays directly over the equator', isCorrect: false, feedback: 'Staying over the equator corresponds to an inclination near 0° (like classic GEO satellites).' },
-      { id: 'polar', label: 'It passes near both North and South Poles', isCorrect: true, feedback: 'Yes. Inclination measures tilt from Earth’s equator—near 90° sends the orbit over high latitudes and near the poles as Earth rotates beneath it.' },
-      { id: 'elliptical', label: 'Its orbit is sharply oval-shaped', isCorrect: false, feedback: 'Orbit shape (circle vs oval) is eccentricity (e), not inclination (i).' }
+      { id: 'equator', label: 'It stays directly over Earth’s equator', isCorrect: false, feedback: 'Staying over the equator corresponds to an inclination near 0° (like classic GEO satellites).' },
+      { id: 'polar', label: 'It passes near both poles', isCorrect: true, feedback: 'Yes. Inclination measures tilt from Earth’s equator—near 90° sends the orbit over high latitudes and near the poles as Earth rotates beneath it.' },
+      { id: 'elliptical', label: 'Its path is a sharply elongated ellipse', isCorrect: false, feedback: 'Orbit shape (circle vs oval) is eccentricity (e), not inclination (i).' }
     ]
   },
   {
@@ -1443,9 +1458,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'What are the moving satellite positions shown in the 3D Visualiser?',
     tryActionHint: 'Check the Element Age and Propagation Status rows inside the right-hand inspector.',
     options: [
-      { id: 'telemetry', label: 'Live GPS telemetry streamed from each craft', isCorrect: false, feedback: 'Public catalogues do not stream live spacecraft telemetry. Positions are computed mathematically in your browser.' },
-      { id: 'estimated', label: 'SGP4/SDP4 model estimates from mean elements', isCorrect: true, feedback: 'Exactly. Your browser propagates published mean orbital elements (TLE/OMM) using SGP4/SDP4. Accuracy degrades as element age grows.' },
-      { id: 'video', label: 'Pre-recorded replay of yesterday’s sky', isCorrect: false, feedback: 'ORBITAL computes positions dynamically for the clock time you select using orbital propagation math.' }
+      { id: 'telemetry', label: 'Live GPS telemetry streamed from each spacecraft', isCorrect: false, feedback: 'Public catalogues do not stream live spacecraft telemetry. Positions are computed mathematically in your browser.' },
+      { id: 'estimated', label: 'SGP4/SDP4 estimates from mean elements', isCorrect: true, feedback: 'Exactly. Your browser propagates published mean orbital elements (TLE/OMM) using SGP4/SDP4. Accuracy degrades as element age grows.' },
+      { id: 'video', label: 'Pre-recorded replay of yesterday’s sky positions', isCorrect: false, feedback: 'ORBITAL computes positions dynamically for the clock time you select using orbital propagation math.' }
     ]
   },
   {
@@ -1456,9 +1471,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'A close-approach screening shows two objects passing 3.5 km apart at TCA. Does that prove a collision will happen?',
     tryActionHint: 'Look at the Miss Distance and SOCRATES notes in Traffic Analysis.',
     options: [
-      { id: 'yes', label: 'Yes — anything under 10 km collides', isCorrect: false, feedback: 'Miss distance alone cannot prove collision. Operational probability (Pc) requires uncertainty covariances and object sizes.' },
-      { id: 'no', label: 'No — it is geometric screening without covariance Pc', isCorrect: true, feedback: 'Correct. Public TLE screening identifies close nominal passes so operators can examine higher-precision data (CDMs with covariance ellipsoids).' },
-      { id: 'ignore', label: 'It means both objects are stationary', isCorrect: false, feedback: 'Objects in LEO often pass at 7–15 km/s relative speed, making even small position uncertainties operationally important.' }
+      { id: 'yes', label: 'Yes — passes under 10 km collide', isCorrect: false, feedback: 'Miss distance alone cannot prove collision. Operational probability (Pc) requires uncertainty covariances and object sizes.' },
+      { id: 'no', label: 'No — it is geometric screening only', isCorrect: true, feedback: 'Correct. Public TLE screening identifies close nominal passes so operators can examine higher-precision data (CDMs with covariance ellipsoids).' },
+      { id: 'ignore', label: 'It means both craft are stationary', isCorrect: false, feedback: 'Objects in LEO often pass at 7–15 km/s relative speed, making even small position uncertainties operationally important.' }
     ]
   },
   {
@@ -1469,9 +1484,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'Why can relative speed between two LEO objects reach ~14 km/s when each travels around 7.5 km/s?',
     tryActionHint: 'Run a pair screening in Traffic Analysis and compare objects in differently tilted orbits.',
     options: [
-      { id: 'engines', label: 'Satellites fire boosters during passes', isCorrect: false, feedback: 'Relative speed comes from orbital geometry, not extra propulsion.' },
-      { id: 'geometry', label: 'Their paths cross near head-on directions', isCorrect: true, feedback: 'Right. Velocity is a vector with direction. Two ~7.5 km/s objects meeting nearly head-on add together toward ~15 km/s relative speed.' },
-      { id: 'drag', label: 'Earth’s rotation doubles their speed', isCorrect: false, feedback: 'Earth’s surface rotation (~0.46 km/s at the equator) is much smaller than orbital velocity (~7.5 km/s).' }
+      { id: 'engines', label: 'Satellites fire boosters during close passes', isCorrect: false, feedback: 'Relative speed comes from orbital geometry, not extra propulsion.' },
+      { id: 'geometry', label: 'Their paths cross near head-on', isCorrect: true, feedback: 'Right. Velocity is a vector with direction. Two ~7.5 km/s objects meeting nearly head-on add together toward ~15 km/s relative speed.' },
+      { id: 'drag', label: 'Earth’s rotation doubles their orbital speed', isCorrect: false, feedback: 'Earth’s surface rotation (~0.46 km/s at the equator) is much smaller than orbital velocity (~7.5 km/s).' }
     ]
   },
   {
@@ -1482,9 +1497,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'Why does ORBITAL separate historical (past TOCA) SOCRATES records from upcoming alerts?',
     tryActionHint: 'Check the SOCRATES table timestamps and compare them with current UTC.',
     options: [
-      { id: 'style', label: 'Only to shorten the table', isCorrect: false, feedback: 'Temporal separation prevents past passes from being mistaken for active upcoming collision threats.' },
-      { id: 'honesty', label: 'So past passes are not presented as live threats', isCorrect: true, feedback: 'Correct. A cached feed may contain events whose Time of Closest Approach already occurred; treating them as active alerts would mislead readers.' },
-      { id: 'ignore-past', label: 'Because past events violate physics', isCorrect: false, feedback: 'Historical events remain valid archived screenings, just not forward-looking alerts.' }
+      { id: 'style', label: 'Purely to make the table visually shorter on screen', isCorrect: false, feedback: 'Temporal separation prevents past passes from being mistaken for active upcoming collision threats.' },
+      { id: 'honesty', label: 'Past passes are not live threats', isCorrect: true, feedback: 'Correct. A cached feed may contain events whose Time of Closest Approach already occurred; treating them as active alerts would mislead readers.' },
+      { id: 'ignore-past', label: 'Because past events violate Kepler’s laws', isCorrect: false, feedback: 'Historical events remain valid archived screenings, just not forward-looking alerts.' }
     ]
   },
   {
@@ -1495,9 +1510,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'In an idealised circular orbit, if you add a prograde Δv burn (forward along motion), which side of the orbit rises most?',
     tryActionHint: 'Set Burn Direction to Prograde in Trajectory Lab, apply +100 m/s, and inspect the dashed vs solid orbits.',
     options: [
-      { id: 'same', label: 'Right where the engine fired', isCorrect: false, feedback: 'An instantaneous burn keeps your current position fixed while boosting speed—raising the point on the far side of Earth.' },
-      { id: 'opposite', label: 'The opposite side (180° away — apogee)', isCorrect: true, feedback: 'Spot on. Adding forward velocity raises orbital energy and lifts the opposite side of the ellipse, increasing apoapsis and orbital period.' },
-      { id: 'tilt', label: 'Only the tilt (inclination) changes', isCorrect: false, feedback: 'Pure prograde/retrograde burns stay in the same orbital plane. Plane tilt requires a normal/anti-normal burn.' }
+      { id: 'same', label: 'Right at the point where the engine fired', isCorrect: false, feedback: 'An instantaneous burn keeps your current position fixed while boosting speed—raising the point on the far side of Earth.' },
+      { id: 'opposite', label: 'The opposite side (apogee)', isCorrect: true, feedback: 'Spot on. Adding forward velocity raises orbital energy and lifts the opposite side of the ellipse, increasing apoapsis and orbital period.' },
+      { id: 'tilt', label: 'Only the plane tilt (inclination) changes', isCorrect: false, feedback: 'Pure prograde/retrograde burns stay in the same orbital plane. Plane tilt requires a normal/anti-normal burn.' }
     ]
   },
   {
@@ -1508,9 +1523,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'Which burn direction rotates (tilts) the orbital plane instead of just stretching it higher or lower?',
     tryActionHint: 'Switch Burn Direction to Normal in Trajectory Lab and watch the solid cyan plane tilt relative to the dashed baseline.',
     options: [
-      { id: 'prograde', label: 'Prograde (forward)', isCorrect: false, feedback: 'Prograde changes orbital energy and altitude, staying inside the original orbital plane.' },
-      { id: 'retrograde', label: 'Retrograde (backward)', isCorrect: false, feedback: 'Retrograde lowers energy and opposite-side altitude, without tilting the orbital plane.' },
-      { id: 'normal', label: 'Normal / Anti-normal (perpendicular to plane)', isCorrect: true, feedback: 'Yes. Pushing sideways perpendicular to the velocity/position plane tilts the orbit’s inclination—and is usually very expensive in Δv.' }
+      { id: 'prograde', label: 'Prograde — forward along velocity vector', isCorrect: false, feedback: 'Prograde changes orbital energy and altitude, staying inside the original orbital plane.' },
+      { id: 'retrograde', label: 'Retrograde — backward against velocity vector', isCorrect: false, feedback: 'Retrograde lowers energy and opposite-side altitude, without tilting the orbital plane.' },
+      { id: 'normal', label: 'Normal / Anti-normal (perpendicular)', isCorrect: true, feedback: 'Yes. Pushing sideways perpendicular to the velocity/position plane tilts the orbit’s inclination—and is usually very expensive in Δv.' }
     ]
   },
   {
@@ -1521,9 +1536,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'Why should Trajectory Lab maneuvers never be used as real spacecraft flight plans?',
     tryActionHint: 'Check the model assumption note under your latest maneuver result.',
     options: [
-      { id: 'ideal', label: 'It uses an idealised two-body model omitting drag, J2, and burn duration', isCorrect: true, feedback: 'Correct. Real operations require high-precision force models, finite thrust burns, spacecraft constraints, and covariance screening.' },
-      { id: 'wrong-mu', label: 'Earth’s gravity parameter is unknown', isCorrect: false, feedback: 'Earth’s standard gravitational parameter μ is known precisely. The simplification is omitting real-world perturbations and finite burns.' },
-      { id: 'too-slow', label: 'Orbits are actually straight lines', isCorrect: false, feedback: 'Bound orbits follow curved conic sections under gravity.' }
+      { id: 'ideal', label: 'It omits drag, J2, and burn duration', isCorrect: true, feedback: 'Correct. Real operations require high-precision force models, finite thrust burns, spacecraft constraints, and covariance screening.' },
+      { id: 'wrong-mu', label: 'Earth’s gravity parameter μ is still unknown', isCorrect: false, feedback: 'Earth’s standard gravitational parameter μ is known precisely. The simplification is omitting real-world perturbations and finite burns.' },
+      { id: 'too-slow', label: 'Real orbits travel in straight-line segments', isCorrect: false, feedback: 'Bound orbits follow curved conic sections under gravity.' }
     ]
   },
   {
@@ -1534,9 +1549,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'When the Data Observatory reports “Unavailable” for small untracked debris or covariance Pc, what does that mean?',
     tryActionHint: 'Open the UNKNOWN pillar in Data Observatory.',
     options: [
-      { id: 'zero', label: 'The true value is zero', isCorrect: false, feedback: 'Never treat missing data as zero. Many small fragments exist in orbit below public tracking thresholds.' },
-      { id: 'absent', label: 'That quantity is absent from this public feed', isCorrect: true, feedback: 'Exactly. Unavailable honestly signals a data gap—ORBITAL never invents or silently substitutes zero.' },
-      { id: 'safe', label: 'Collision risk is automatically safe', isCorrect: false, feedback: 'Missing covariance means risk cannot be quantified from this catalogue alone.' }
+      { id: 'zero', label: 'The true physical value is exactly zero', isCorrect: false, feedback: 'Never treat missing data as zero. Many small fragments exist in orbit below public tracking thresholds.' },
+      { id: 'absent', label: 'It is absent from this feed', isCorrect: true, feedback: 'Exactly. Unavailable honestly signals a data gap—ORBITAL never invents or silently substitutes zero.' },
+      { id: 'safe', label: 'Collision risk is confirmed completely safe', isCorrect: false, feedback: 'Missing covariance means risk cannot be quantified from this catalogue alone.' }
     ]
   },
   {
@@ -1547,9 +1562,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'Our server just downloaded a dataset 2 minutes ago, but the underlying orbital elements are 20 days old. Is the data “LIVE”?',
     tryActionHint: 'Check the Freshness rules beneath the Estimated pillar in Data Observatory.',
     options: [
-      { id: 'yes', label: 'Yes — the HTTP fetch was recent', isCorrect: false, feedback: 'Fetching an old file freshly does not make old orbital elements fresh!' },
-      { id: 'no', label: 'No — element age is stale (>14 days)', isCorrect: true, feedback: 'Correct. Data freshness separates retrieval time from upstream update time and orbital element age.' },
-      { id: 'synthetic', label: 'It automatically becomes synthetic', isCorrect: false, feedback: 'It remains real observed-catalogue data—just stale and less accurate to propagate forward.' }
+      { id: 'yes', label: 'Yes — the server fetched it recently', isCorrect: false, feedback: 'Fetching an old file freshly does not make old orbital elements fresh!' },
+      { id: 'no', label: 'No — orbital elements are stale (>14 days)', isCorrect: true, feedback: 'Correct. Data freshness separates retrieval time from upstream update time and orbital element age.' },
+      { id: 'synthetic', label: 'It turns into synthetic model data', isCorrect: false, feedback: 'It remains real observed-catalogue data—just stale and less accurate to propagate forward.' }
     ]
   },
   {
@@ -1560,9 +1575,9 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     prompt: 'Why do post-mission disposal (PMD) guidelines target a 5-year or 25-year clearing goal after a mission ends?',
     tryActionHint: 'Switch the PMD rule in Sustainability Observatory and compare the Legacy Mass Persistence pressure bar.',
     options: [
-      { id: 'limit-derelicts', label: 'To remove spent craft before they stay derelict for decades', isCorrect: true, feedback: 'Exactly. Leaving defunct satellites or rocket stages in crowded shells increases long-term collision and fragmentation potential.' },
-      { id: 'batteries', label: 'So solar panels generate free power forever', isCorrect: false, feedback: 'Defunct hardware cannot manoeuvre to avoid debris, making long orbital stay-times a congestion risk.' },
-      { id: 'forecast', label: 'Because sliders guarantee exact debris counts', isCorrect: false, feedback: 'Sustainability Observatory indices (8–98) are illustrative qualitative comparisons—not guaranteed future counts.' }
+      { id: 'limit-derelicts', label: 'To remove spent craft before staying derelict', isCorrect: true, feedback: 'Exactly. Leaving defunct satellites or rocket stages in crowded shells increases long-term collision and fragmentation potential.' },
+      { id: 'batteries', label: 'So solar panels generate free power', isCorrect: false, feedback: 'Defunct hardware cannot manoeuvre to avoid debris, making long orbital stay-times a congestion risk.' },
+      { id: 'forecast', label: 'So sliders forecast exact debris counts', isCorrect: false, feedback: 'Sustainability Observatory indices (8–98) are illustrative qualitative comparisons—not guaranteed future counts.' }
     ]
   },
   {
@@ -1574,8 +1589,8 @@ export const KNOWLEDGE_CHECKS = Object.freeze([
     tryActionHint: 'Expand “Evidence Snapshot Sent to Analyst” below any AI response to inspect what inputs it actually receives.',
     options: [
       { id: 'yes', label: 'Yes — AI can calculate missing covariances itself', isCorrect: false, feedback: 'Language models cannot invent missing physical measurements like radar covariance ellipsoids.' },
-      { id: 'no', label: 'No — it only interprets data present on the page', isCorrect: true, feedback: 'Correct. The AI Analyst summarises and explains the loaded catalogue/model snapshot. Curated Explore & Understand lessons also work even when AI is offline.' },
-      { id: 'offline', label: 'Only when the website is offline', isCorrect: false, feedback: 'The AI Analyst needs the server API, whereas Explore & Understand works completely offline.' }
+      { id: 'no', label: 'No — it only reads page data', isCorrect: true, feedback: 'Correct. The AI Analyst summarises and explains the loaded catalogue/model snapshot. Curated Explore & Understand lessons also work even when AI is offline.' },
+      { id: 'offline', label: 'Only when the website is completely offline', isCorrect: false, feedback: 'The AI Analyst needs the server API, whereas Explore & Understand works completely offline.' }
     ]
   }
 ]);
@@ -1596,15 +1611,30 @@ export const AI_LEARNING_PROMPTS = Object.freeze({
     'Which values on this screen are estimated by SGP4 rather than live telemetry?',
     'How old are these orbital elements and what uncertainty does that create?'
   ],
+  object: [
+    'Explain what this selected object’s altitude, eccentricity, and inclination tell us.',
+    'How can I tell if this object’s operational status is confirmed or unknown?',
+    'How fresh is this object’s TLE/OMM epoch and how does that affect accuracy?'
+  ],
   traffic: [
     'Explain the difference between this screening distance and collision probability (Pc).',
     'Which altitude shells show the highest tracked crowding and what is missing?',
     'Why do past SOCRATES events differ from upcoming forward-looking alerts?'
   ],
+  conjunction: [
+    'What does this pair’s miss distance and relative speed mean at TCA?',
+    'Why is geometric SGP4 screening not enough to calculate collision probability (Pc)?',
+    'How could element age shift the predicted separation for this pair?'
+  ],
   trajectory: [
     'Explain in simple terms why changing speed alters orbital height on the far side.',
     'Which real-world forces does this two-body simulation leave out?',
     'Compare a prograde burn with a normal plane-change burn for this baseline orbit.'
+  ],
+  lab: [
+    'What is the difference between a prograde burn and a normal plane-change burn?',
+    'Which physical effects does this idealised two-body sandbox omit?',
+    'Why does a fragmentation cloud spread around the orbit over time?'
   ],
   observatory: [
     'What separates Known, Estimated, and Unknown in this exact snapshot?',
@@ -1802,7 +1832,11 @@ export function buildTeachingMoment({
       title: 'AI Analyst unavailable — learning stays active',
       conceptId: 'ai-failures',
       evidenceTag: 'System Limit',
-      explain: 'The AI service could not answer right now, so no AI text was fabricated. Every Explore & Understand concept, mission, and interactive knowledge check continues working directly from ORBITAL’s local scientific library.',
+      explain: pickLevelText(level, {
+        simple: 'The AI helper could not answer right now, so nothing was made up. All Explore & Understand lessons, missions, and quizzes still work offline.',
+        understand: 'The server-side AI request failed or is unconfigured, so ORBITAL avoids fabricating an answer. The curated scientific library runs locally with zero network dependency.',
+        technical: 'Upstream LLM/proxy unavailability (timeout, quota, or missing server key) is surfaced explicitly. Local teaching content remains deterministic and decoupled from inference.'
+      }),
       explore: {
         text: 'Use the Glossary or click any control on this page to keep learning without relying on the AI service.',
         targetSelector: '#euOpenGlossaryBtn',
@@ -1825,9 +1859,17 @@ export function buildTeachingMoment({
       title: 'Interpret the AI answer carefully',
       conceptId: 'ai-verification',
       evidenceTag: 'System Limit',
-      explain: termList
-        ? `The answer mentions ${termList}. Tap the concept chips right beneath the AI answer to verify each term against ORBITAL’s curated scientific definitions.`
-        : 'Compare every claim in the AI answer against the actual page numbers and Evidence Snapshot. Treat prose interpretation separately from observed catalogue data.',
+      explain: pickLevelText(level, {
+        simple: termList
+          ? `The answer mentions ${termList}. Tap the concept chips below the reply to read plain-English definitions.`
+          : 'Double-check every sentence in the reply against the real numbers shown on this page.',
+        understand: termList
+          ? `Detected concepts (${termList}) link directly to curated entries so you can verify claims against observed counts and model assumptions.`
+          : 'Compare every claim in the AI reply against the Evidence Snapshot so prose interpretation stays separate from observed catalogue data.',
+        technical: termList
+          ? `Term chips (${termList}) are matched locally from a curated glossary without extra API calls. Verify all cited figures, epochs, and uncertainty caveats against the JSON Evidence Snapshot.`
+          : 'LLM output is probabilistic prose conditioned on the bounded context snapshot; independently verify provenance, element age, and non-covariance screening caveats.'
+      }),
       explore: {
         text: 'Expand “Evidence Snapshot Sent to Analyst” to check which real numbers backed the reply.',
         targetSelector: '#aiAnalyst .ai-evidence',
@@ -1998,7 +2040,11 @@ export function buildTeachingMoment({
         title: sel?.name ? `Tracking ${sel.name} in 3D` : 'Close-up 3D tracking view',
         conceptId: 'artificial-satellite',
         evidenceTag: 'Illustrative',
-        explain: 'Close-up spacecraft shapes are representative 3D visual models chosen by object class—their exact real-world dimensions or solar-panel orientation are not measured by TLEs.',
+        explain: pickLevelText(level, {
+          simple: 'The 3D spacecraft model is a stand-in shape based on its object type—not a real photo or exact blueprint.',
+          understand: 'Close-up meshes are representative models selected by class (payload, rocket body, debris). Public TLE data does not contain attitude, solar-panel orientation, or CAD dimensions.',
+          technical: 'Mesh geometry is rendered illustratively in the local object frame without attitude telemetry, RCS metrics, or optical phase data. Position still comes from SGP4/SDP4 mean elements.'
+        }),
         explore: {
           text: 'Drag around the spacecraft, then press “Exit” or Esc whenever you want to return to the full Earth view.',
           targetSelector: '#exitTrackBtn',
@@ -2018,7 +2064,11 @@ export function buildTeachingMoment({
         title: `Clock switched to ${safeDetail.mode === 'local' ? 'Local time' : 'UTC'}`,
         conceptId: 'data-freshness',
         evidenceTag: 'Established Science',
-        explain: 'Spaceflight uses Coordinated Universal Time (UTC) so ground stations and satellites worldwide agree on the exact same instant—independent of time zones.',
+        explain: pickLevelText(level, {
+          simple: 'Space teams use one shared world clock called UTC so nobody mixes up time zones when tracking fast satellites.',
+          understand: 'Coordinated Universal Time (UTC) lets ground stations and orbital catalogues align every prediction and epoch to the same instant regardless of observer longitude.',
+          technical: 'SGP4 propagation evaluates elapsed minutes since TLE epoch in UTC, converting TEME state vectors to Earth-fixed frames using GMST sidereal rotation.'
+        }),
         explore: {
           text: 'Check the Element Age row in the inspector to see how far the clock sits from the satellite’s last published epoch.',
           targetSelector: '#objAge',
@@ -2038,7 +2088,11 @@ export function buildTeachingMoment({
         title: 'Catalogue feed unavailable',
         conceptId: 'missing-value',
         evidenceTag: 'System Limit',
-        explain: 'Live orbital data could not be loaded right now. ORBITAL does not invent fake satellite positions to fill an empty screen—you can still learn concepts, run missions, and complete challenges offline.',
+        explain: pickLevelText(level, {
+          simple: 'Live orbital data could not load right now, so nothing fake is shown. You can still read lessons and quizzes offline.',
+          understand: 'When upstream catalogue endpoints are unreachable, ORBITAL leaves live object counts unavailable instead of inventing placeholder orbits. Curated learning remains active.',
+          technical: 'No synthetic ephemeris substitution occurs on catalogue failure. Offline concept explanations, missions, and knowledge checks operate independently of `/api/*` availability.'
+        }),
         explore: {
           text: 'Open the Glossary or try Trajectory Lab to experiment with idealised two-body orbits.',
           targetSelector: '#euOpenGlossaryBtn',
@@ -2058,7 +2112,11 @@ export function buildTeachingMoment({
         title: `Active object: ${sel.name}`,
         conceptId: 'orbit',
         evidenceTag: 'Derived',
-        explain: `Currently inspecting ${sel.name}${sel.regime ? ` in ${sel.regime}` : ''}${Number.isFinite(Number(sel.altKm)) ? ` (~${Math.round(sel.altKm).toLocaleString()} km)` : ''}. Click any dot, search a satellite, or toggle the orbital plane to see explanations update in real time.`,
+        explain: pickLevelText(level, {
+          simple: `You are looking at ${sel.name}${Number.isFinite(Number(sel.altKm)) ? ` (~${Math.round(sel.altKm).toLocaleString()} km up)` : ''}. Click any dot or toggle the orbital plane to see it update live.`,
+          understand: `Inspecting ${sel.name}${sel.regime ? ` in ${sel.regime}` : ''}${Number.isFinite(Number(sel.altKm)) ? ` (~${Math.round(sel.altKm).toLocaleString()} km)` : ''}. Status: ${sel.status || 'Unknown'}. Toggle filters, shells, or plane overlays to compare orbits.`,
+          technical: `Active SGP4/SDP4 target: ${sel.name}${sel.id ? ` (NORAD ${sel.id})` : ''}, regime ${sel.regime || 'Unknown'}, alt ${Number.isFinite(Number(sel.altKm)) ? `${Math.round(sel.altKm).toLocaleString()} km` : 'unavailable'}. Propagated from mean elements, not live telemetry.`
+        }),
         explore: {
           text: 'Click another satellite or toggle “Orbital plane” to compare how tilts differ around Earth.',
           targetSelector: '#togglePlane',
@@ -2077,9 +2135,17 @@ export function buildTeachingMoment({
       title: 'Welcome to Earth’s Orbital Environment',
       conceptId: 'orbit',
       evidenceTag: 'Established Science',
-      explain: safeCtx.totalLoaded
-        ? `Watching ${Number(safeCtx.totalLoaded).toLocaleString()} tracked objects (${safeCtx.statusLabel || 'loaded'}). Click any dot around Earth—or search “ISS”—and this companion will explain its actual orbit in real time.`
-        : 'Click any dot or toggle a control once data loads. Everything you touch updates this companion with live explanations, experiments, and quick checks.',
+      explain: pickLevelText(level, {
+        simple: safeCtx.totalLoaded
+          ? `There are ${Number(safeCtx.totalLoaded).toLocaleString()} tracked objects in view. Click any dot—or search “ISS”—to learn about its orbit.`
+          : 'Click any dot or switch on a layer once objects load. This guide updates right away as you explore.',
+        understand: safeCtx.totalLoaded
+          ? `Viewing ${Number(safeCtx.totalLoaded).toLocaleString()} tracked objects (${safeCtx.statusLabel || 'loaded'}). Select an object or toggle altitude shells to examine orbital regimes in real time.`
+          : 'Once catalogue objects load, every selection, filter, and display toggle generates a live explanation paired with quick checks.',
+        technical: safeCtx.totalLoaded
+          ? `Active snapshot: ${Number(safeCtx.totalLoaded).toLocaleString()} usable records (${safeCtx.statusLabel || 'loaded'}), propagated locally via SGP4/SDP4 mean elements without covariance matrices.`
+          : 'Awaiting usable TLE/OMM records for local SGP4/SDP4 propagation. Curated scientific content remains fully available offline.'
+      }),
       explore: {
         text: 'Try searching “ISS” or clicking a dot near Earth to start your first interactive inspection.',
         targetSelector: '#searchInput',
@@ -2116,7 +2182,7 @@ export function buildTeachingMoment({
           actionLabel: 'Highlight separation chart'
         },
         discover: {
-          text: 'Near head-on encounters in LEO can exceed 14 km/s—over 15× faster than a commercial jet.',
+          text: 'Near head-on encounters in LEO can exceed 14 km/s—~56× faster than a commercial jet cruising near ~900 km/h (0.25 km/s).',
           relatedConceptId: 'relative-velocity',
           relatedLabel: 'Relative Velocity'
         },
@@ -2154,7 +2220,11 @@ export function buildTeachingMoment({
         title: `Altitude chart set to ${String(safeDetail.mode || '').toUpperCase() || 'updated range'}`,
         conceptId: 'altitude',
         evidenceTag: 'Derived',
-        explain: 'Changing the altitude bin range zooms between dense Low Earth Orbit shells (where most tracked satellites and debris crowd) and the full orbital envelope out to GEO.',
+        explain: pickLevelText(level, {
+          simple: 'This switch zooms between crowded Low Earth Orbit shells and the full space out to GEO.',
+          understand: 'Changing the altitude bin range trades fine resolution inside dense LEO shells (~400–1,200 km) against full coverage of MEO and GEO populations.',
+          technical: 'Histogram binning aggregates propagated/mean altitude across mutually exclusive intervals; changing the range alters x-axis resolution without filtering the underlying catalogue.'
+        }),
         explore: {
           text: 'Notice which altitude bar spikes highest—then click a slice on the constellation donut to inspect who operates there.',
           targetSelector: '.ta-hist-card',
@@ -2174,7 +2244,11 @@ export function buildTeachingMoment({
         title: `Inspecting ${safeDetail.label || 'constellation group'}`,
         conceptId: 'orbital-congestion',
         evidenceTag: 'Observed',
-        explain: `You highlighted ${safeDetail.label || 'a subset'} in the tracked catalogue. Comparing large active constellations against debris and rocket bodies shows how traffic responsibility is shared.`,
+        explain: pickLevelText(level, {
+          simple: `You picked ${safeDetail.label || 'a group'} to see how large its share of tracked objects is.`,
+          understand: `Highlighting ${safeDetail.label || 'this subset'} compares active operator constellations with debris and rocket bodies sharing the same orbital shells.`,
+          technical: `Slice counts reflect mutually exclusive catalogue groupings for ${safeDetail.label || 'the selected group'}. Missing provider operational status remains Unknown rather than assumed Active.`
+        }),
         explore: {
           text: 'Check the Debris & Rocket Body share next to Operational payloads—remembering Unknown statuses are never counted as confirmed active.',
           targetSelector: '.ta-donut-card',
@@ -2189,12 +2263,17 @@ export function buildTeachingMoment({
       });
     }
     if (event === 'chart-selected') {
+      const baseChartExplain = safeDetail.explain || 'Each bar summarizes the currently loaded catalogue snapshot. Always verify source freshness and remember untracked small fragments do not appear in public bar charts.';
       return make({
         badge: 'CHART GUIDE',
         title: safeDetail.chartTitle || 'Reading traffic charts',
         conceptId: safeDetail.conceptId || 'orbital-congestion',
         evidenceTag: 'Derived',
-        explain: safeDetail.explain || 'Each bar summarizes the currently loaded catalogue snapshot. Always verify source freshness and remember untracked small fragments do not appear in public bar charts.',
+        explain: pickLevelText(level, {
+          simple: safeDetail.explain || 'Each bar counts objects currently loaded on this page—tiny untracked bits are missing from public charts.',
+          understand: baseChartExplain,
+          technical: `${baseChartExplain} Interpret counts relative to the active snapshot’s source coverage, object-type taxonomy, and epoch-age distribution.`
+        }),
         explore: {
           text: 'Open the Data Observatory to audit how many raw upstream records were excluded or marked Unknown.',
           href: '/data-observatory',
@@ -2213,9 +2292,17 @@ export function buildTeachingMoment({
       title: pair?.nameA ? `Ready: ${pair.nameA} ↔ ${pair.nameB}` : 'Explore orbital traffic & screenings',
       conceptId: 'orbital-congestion',
       evidenceTag: 'Observed',
-      explain: safeCtx.totalObjects
-        ? `Analysing ${Number(safeCtx.totalObjects).toLocaleString()} loaded objects. Pick any pair to compute a geometric close approach, switch altitude chart ranges, or inspect reported SOCRATES events.`
-        : 'Pick two objects or open a SOCRATES report to learn how orbital crowding and close-approach screening work.',
+      explain: pickLevelText(level, {
+        simple: safeCtx.totalObjects
+          ? `Looking at ${Number(safeCtx.totalObjects).toLocaleString()} objects. Pick two to check how close they pass.`
+          : 'Pick two objects or open a SOCRATES report to see how close-approach checks work.',
+        understand: safeCtx.totalObjects
+          ? `Analysing ${Number(safeCtx.totalObjects).toLocaleString()} loaded objects. Pick any pair to compute a geometric close approach, switch altitude ranges, or inspect SOCRATES events.`
+          : 'Select a pair or open a SOCRATES row to examine orbital crowding and geometric close-approach screening.',
+        technical: safeCtx.totalObjects
+          ? `Active catalogue size: ${Number(safeCtx.totalObjects).toLocaleString()} usable records. Local pair screening runs SGP4 TEME distance refinement without covariance matrices or Foster/Chan Pc.`
+          : 'No active catalogue count available yet. Screening tools compute geometric nominal separation only; operational Pc requires CDMs.'
+      }),
       explore: {
         text: 'Press Compute to screen the selected pair and watch this companion explain the exact miss distance and relative speed.',
         targetSelector: '#computeCaBtn',
@@ -2236,7 +2323,7 @@ export function buildTeachingMoment({
       const dAp = fmtSignedKm(safeDetail.deltaApKm);
       const dPe = fmtSignedKm(safeDetail.deltaPeKm);
       const dInc = fmtSignedUnit(safeDetail.deltaIncDeg, 2, '°');
-      const dT = fmtSignedUnit(safeDetail.deltaPeriodMin, 2, ' min');
+      const dT = fmtSignedUnit(safeDetail.deltaPeriodMin, 1, ' min');
       const lowPe = Number.isFinite(Number(safeDetail.peKm)) && Number(safeDetail.peKm) < 120;
       return make({
         badge: 'SIMULATION RESULT',
@@ -2267,25 +2354,65 @@ export function buildTeachingMoment({
     if (event === 'dir-changed') {
       const d = String(safeDetail.direction || safeCtx.direction || 'prograde').toLowerCase();
       const map = {
-        prograde: { title: 'Prograde: push forward', cid: 'prograde-burn', txt: 'Pushing forward speeds up the spacecraft, raising orbital energy and lifting the opposite side of the orbit (apoapsis).' },
-        retrograde: { title: 'Retrograde: push backward', cid: 'retrograde-burn', txt: 'Braking reduces orbital energy and drops the opposite side (perigee)—how spacecraft prepare for controlled re-entry.' },
-        normal: { title: 'Normal: push sideways (north)', cid: 'normal-antinormal', txt: 'A perpendicular push rotates (tilts) the orbital plane’s inclination while barely changing its height—very fuel-expensive.' },
-        antinormal: { title: 'Anti-normal: push sideways (south)', cid: 'normal-antinormal', txt: 'Pushing opposite the orbital angular momentum tilts the orbital plane in the reverse direction.' }
+        prograde: {
+          title: 'Prograde: push forward',
+          cid: 'prograde-burn',
+          levels: {
+            simple: 'Pushing forward speeds up the spacecraft and lifts the opposite side of its orbit higher.',
+            understand: 'A prograde burn adds velocity along the current track, increasing specific orbital energy and raising apoapsis on the far side of Earth.',
+            technical: 'Tangential impulse +Δv along +T̂ in the RSW frame increases specific energy ε = v²/2 − μ/r, expanding semi-major axis a and orbital period T while fixing the burn radius r.'
+          }
+        },
+        retrograde: {
+          title: 'Retrograde: push backward',
+          cid: 'retrograde-burn',
+          levels: {
+            simple: 'Braking slows the spacecraft down so the far side of its orbit drops closer to Earth.',
+            understand: 'A retrograde burn reduces orbital energy and lowers the opposite side (perigee)—how spacecraft prepare for controlled re-entry.',
+            technical: 'Tangential impulse −Δv along −T̂ lowers specific energy ε, shrinking a and perigee radius r_p without rotating the instantaneous orbital plane.'
+          }
+        },
+        normal: {
+          title: 'Normal: push sideways (north)',
+          cid: 'normal-antinormal',
+          levels: {
+            simple: 'Pushing sideways tilts the whole orbit ring instead of making it much higher or lower.',
+            understand: 'A perpendicular (normal) burn rotates the orbital plane’s inclination; at high orbital speeds it demands large Δv.',
+            technical: 'Impulse along +Ŵ (parallel to angular momentum h = r × v) rotates the velocity vector without changing speed first-order; pure plane change cost obeys Δv = 2v sin(Δi/2).'
+          }
+        },
+        antinormal: {
+          title: 'Anti-normal: push sideways (south)',
+          cid: 'normal-antinormal',
+          levels: {
+            simple: 'Pushing sideways the other way tilts the orbit ring in the opposite direction.',
+            understand: 'An anti-normal burn pushes opposite angular momentum, rotating inclination in the reverse sense while keeping height near the burn fixed.',
+            technical: 'Impulse along −Ŵ rotates the orbital plane opposite to +Ŵ; for a constant speed v, required Δv scales as Δv = 2v sin(Δi/2) and is cheaper near slower apoapsis.'
+          }
+        }
       };
-      const picked = map[d] || { title: `Direction: ${d}`, cid: 'orbital-maneuver', txt: 'Each RSW burn direction reshapes a different property of the orbit.' };
+      const picked = map[d] || {
+        title: `Direction: ${d}`,
+        cid: 'orbital-maneuver',
+        levels: {
+          simple: 'Each burn direction pushes the spacecraft a different way to reshape its orbit.',
+          understand: 'RSW burn axes (radial, along-track, cross-track) change orbit size, eccentricity, or plane tilt differently.',
+          technical: 'Impulsive Δv decomposed in the local RSW/RTN frame maps directly to changes in osculating Keplerian elements (a, e, i, Ω, ω, ν).'
+        }
+      };
       return make({
         badge: 'DIRECTION CHANGED',
         title: picked.title,
         conceptId: picked.cid,
         evidenceTag: 'Synthetic',
-        explain: picked.txt,
+        explain: pickLevelText(level, picked.levels),
         explore: {
           text: 'Press “Run Maneuver” to apply this direction and compare the dashed baseline with the new solid cyan orbit.',
           targetSelector: '#runManeuverBtn',
           actionLabel: 'Run Maneuver'
         },
         discover: {
-          text: 'Changing orbit direction requires much more Δv than changing altitude by the same percentage of fuel.',
+          text: 'Prograde and retrograde burns change orbital energy and speed magnitude, whereas pure plane changes rotate the velocity vector (Δv = 2v sin(Δi/2)). So plane-change cost depends strongly on both local speed v and tilt angle Δi—not one universal cost.',
           relatedConceptId: 'delta-v',
           relatedLabel: 'Understanding Δv'
         },
@@ -2325,7 +2452,11 @@ export function buildTeachingMoment({
         title: event === 'elements-applied' ? 'New baseline orbit applied' : 'Shaping initial orbital elements',
         conceptId: 'orbital-elements',
         evidenceTag: 'Synthetic',
-        explain: 'Altitude sets size (a), Eccentricity sets oval stretch (e), Inclination sets tilt from the equator (i), and RAAN twists where the tilted ring faces around Earth.',
+        explain: pickLevelText(level, {
+          simple: 'These sliders shape your starting orbit: height sets size, oval stretch sets shape, tilt angles it from the equator, and spin twists it around Earth.',
+          understand: 'Altitude sets size (a), Eccentricity sets oval stretch (e), Inclination sets tilt from the equator (i), and RAAN (Ω) rotates where the tilted plane crosses the equator.',
+          technical: 'Keplerian elements (a, e, i, Ω, ω, ν) define a unique two-body conic in ECI space (μ = 398,600.4418 km³/s²), omitting J2 nodal precession and atmospheric drag.'
+        }),
         explore: {
           text: 'Press “Apply Baseline” to move both the dashed reference and modified orbits to your new starting shape.',
           targetSelector: '#applyElementsBtn',
@@ -2369,7 +2500,11 @@ export function buildTeachingMoment({
         title: `Mitigation scenario: ${safeDetail.scenario || 'updated'}`,
         conceptId: 'debris-mitigation',
         evidenceTag: 'Illustrative',
-        explain: 'Comparing disposal rules across altitude bands (550 / 850 / 1,200 km) shows directionally why higher shells persist longer without atmospheric drag—these indices are educational illustrations, not certified forecasts.',
+        explain: pickLevelText(level, {
+          simple: 'Comparing disposal rules across heights shows why dead objects stay up much longer at higher altitudes.',
+          understand: 'Disposal rules across 550 / 850 / 1,200 km bands illustrate directionally how weaker atmospheric drag prolongs derelict persistence—these are illustrative indices, not forecasts.',
+          technical: 'Normalized policy weights compare qualitative persistence against the 25-year Legacy Baseline scenario (no coupled Monte Carlo breakup or solar-flux drag model).'
+        }),
         explore: {
           text: 'Visit the Sustainability Observatory to inspect live tracked LEO crowding alongside policy levers.',
           href: '/sustainability-observatory',
@@ -2388,7 +2523,11 @@ export function buildTeachingMoment({
       title: `Trajectory Sandbox (${safeCtx.dvMs ?? 100} m/s ${safeCtx.directionLabel || ''})`.trim(),
       conceptId: 'synthetic-scenario',
       evidenceTag: 'Synthetic',
-      explain: 'Experiment freely: drag Δv, pick a direction, or switch tabs to explore orbital elements and fragmentation clouds. All curves here use an idealised two-body model (not operational flight guidance).',
+      explain: pickLevelText(level, {
+        simple: 'Play freely with speed boost (Δv) and direction. Watch the solid cyan orbit pull away from the dashed starting orbit.',
+        understand: 'Adjust Δv, pick a burn direction, or switch tabs to explore orbital elements and breakup clouds using an idealised two-body model.',
+        technical: 'Interactive Keplerian two-body sandbox (μ = 398,600.4418 km³/s²) applying instantaneous RSW impulses. Omits J2, drag, SRP, and finite burns—not for flight planning.'
+      }),
       explore: {
         text: 'Try nudging Δv up or switching Direction to Normal, then watch the dashed vs cyan orbits diverge.',
         targetSelector: '#dvRange',
@@ -2406,14 +2545,86 @@ export function buildTeachingMoment({
   // ---------------- DATA OBSERVATORY ----------------
   if (module === 'observatory') {
     const topicMap = {
-      known: { title: 'KNOWN: Provider-reported facts', cid: 'observed-data', ev: 'Observed', txt: 'These numbers come straight from the upstream API response (counts, IDs, retrieval timestamps)—not guessed locally.' },
-      estimated: { title: 'ESTIMATED: Derived & modelled', cid: 'derived-data', ev: 'Derived', txt: 'Calculated from element epochs and classifications (freshness, median/mean age, stale share). SGP4 positions are estimates, not live telemetry.' },
-      unknown: { title: 'UNKNOWN: Honest data gaps', cid: 'missing-value', ev: 'System Limit', txt: 'Untracked small debris, radar covariances, and real-time manoeuvres are absent from public feeds. ORBITAL leaves them explicitly unavailable.' },
-      funnel: { title: 'Ingestion accounting funnel', cid: 'catalogue-coverage', ev: 'Observed', txt: 'Shows how many raw upstream records were excluded for missing IDs or invalid parameters before propagation. Note each row’s denominator (raw vs usable).' },
-      sources: { title: 'Upstream source composition', cid: 'data-source', ev: 'Observed', txt: 'Reveals which mirrored provider feeds built the active snapshot. Discrepancies across separate API endpoints are called out transparently.' },
-      types: { title: 'Object type classifications', cid: 'catalogue-object', ev: 'Observed', txt: 'Separates payloads, rocket bodies, debris, and UNKNOWN/UNCLASSIFIED records—an object’s type never proves active operational status.' },
-      statuses: { title: 'Reported operational status', cid: 'artificial-satellite', ev: 'Observed', txt: 'Shows provider-assigned operational tags. Missing status stays “Unknown” rather than being assumed inactive or active.' },
-      socrates: { title: 'SOCRATES temporal & quality audit', cid: 'socrates-feed', ev: 'Observed', txt: 'Separates upcoming forward-looking proximity reports from historical (past TOCA) records and flags uncalibrated probability fields.' }
+      known: {
+        title: 'KNOWN: Provider-reported facts',
+        cid: 'observed-data',
+        ev: 'Observed',
+        levels: {
+          simple: 'These are facts copied straight from the satellite data provider—not guessed by this website.',
+          understand: 'KNOWN figures come directly from upstream API responses (record counts, IDs, retrieval timestamps) without local modelling.',
+          technical: 'Primary upstream metadata reported by the active catalogue provider (NORAD IDs, OMM/TLE counts, fetch/update timestamps) prior to propagation.'
+        }
+      },
+      estimated: {
+        title: 'ESTIMATED: Derived & modelled',
+        cid: 'derived-data',
+        ev: 'Derived',
+        levels: {
+          simple: 'These values are worked out by math from published orbit files—like how old the data is or where a satellite probably is now.',
+          understand: 'Calculated locally from element epochs and classifications (freshness state, median/mean age, stale share). SGP4 positions are estimates, not live telemetry.',
+          technical: 'Derived metrics computed from mean-element epochs (T_now − T_epoch) and SGP4/SDP4 state estimation without operational ephemeris truth or covariance.'
+        }
+      },
+      unknown: {
+        title: 'UNKNOWN: Honest data gaps',
+        cid: 'missing-value',
+        ev: 'System Limit',
+        levels: {
+          simple: 'Some things—like tiny debris or sudden engine burns—are missing from public feeds, so ORBITAL marks them Unknown instead of guessing.',
+          understand: 'Untracked small debris, radar covariances, and real-time manoeuvres are absent from public feeds. Unavailable never means zero.',
+          technical: 'Public mean-element catalogues omit sub-threshold fragments, 3D state covariance matrices, manoeuvre plans, and atmospheric ballistic truth.'
+        }
+      },
+      funnel: {
+        title: 'Ingestion accounting funnel',
+        cid: 'catalogue-coverage',
+        ev: 'Observed',
+        levels: {
+          simple: 'Shows how many records arrived from the source and how many were skipped because details were missing or broken.',
+          understand: 'Separates raw upstream records from usable propagated records. Always check each row’s denominator (raw vs usable).',
+          technical: 'Audits parsing, ID completeness, and numeric validity losses between upstream ingestion and usable catalogue output; flags denominator switches explicitly.'
+        }
+      },
+      sources: {
+        title: 'Upstream source composition',
+        cid: 'data-source',
+        ev: 'Observed',
+        levels: {
+          simple: 'Shows which public space data feeds were combined to build the snapshot you are looking at right now.',
+          understand: 'Reveals which mirrored provider feeds built the active snapshot and calls out count differences across separate API endpoints.',
+          technical: 'Breaks down catalogue lineage by upstream feed provider; cross-endpoint discrepancies remain surfaced rather than silently reconciled.'
+        }
+      },
+      types: {
+        title: 'Object type classifications',
+        cid: 'catalogue-object',
+        ev: 'Observed',
+        levels: {
+          simple: 'Sorts objects into satellites, spent rocket parts, debris pieces, and unknown items.',
+          understand: 'Separates payloads, rocket bodies, debris, and UNKNOWN/UNCLASSIFIED records—object type alone never proves active operational status.',
+          technical: 'Mutually exclusive taxonomy distinguishing object class from provider-confirmed operational status; unclassified records are retained explicitly.'
+        }
+      },
+      statuses: {
+        title: 'Reported operational status',
+        cid: 'artificial-satellite',
+        ev: 'Observed',
+        levels: {
+          simple: 'Shows whether the provider says an object is working, inactive, or unknown.',
+          understand: 'Displays provider-assigned operational tags. Missing operational status stays “Unknown” rather than being assumed inactive or active.',
+          technical: 'Tracks provider-confirmed status tags separately from inferred object class so missing metadata never collapses into confirmed inactivity.'
+        }
+      },
+      socrates: {
+        title: 'SOCRATES temporal & quality audit',
+        cid: 'socrates-feed',
+        ev: 'Observed',
+        levels: {
+          simple: 'Checks which close-pass notices are still coming up and which ones already happened in the past.',
+          understand: 'Separates upcoming forward-looking proximity reports from historical (past TOCA) records and flags uncalibrated probability fields.',
+          technical: 'Audits /api/socrates rows for TOCA relative to UTC, anomalous MAX_PROB values, and missing dilution distances prior to display.'
+        }
+      }
     };
     if (event === 'card-inspected' && topicMap[safeDetail.section]) {
       const t = topicMap[safeDetail.section];
@@ -2422,7 +2633,7 @@ export function buildTeachingMoment({
         title: t.title,
         conceptId: t.cid,
         evidenceTag: t.ev,
-        explain: t.txt,
+        explain: pickLevelText(level, t.levels),
         explore: {
           text: 'Click any other panel (Known, Estimated, Unknown, Funnel, or SOCRATES Audit) to learn how to read it.',
           targetSelector: '.obs-pillars',
@@ -2441,7 +2652,11 @@ export function buildTeachingMoment({
       title: `Freshness: ${safeCtx.freshnessState || 'UNKNOWN'} (${safeCtx.source || 'Unavailable'})`,
       conceptId: 'observed-vs-estimated-vs-unknown',
       evidenceTag: 'Observed',
-      explain: `Data Observatory audits ${Number.isFinite(Number(safeCtx.usable)) ? `${Number(safeCtx.usable).toLocaleString()} usable records` : 'the active snapshot'}. Click any card, chart, or table below to understand what it shows, its denominator, and its limits.`,
+      explain: pickLevelText(level, {
+        simple: 'Click any box below to learn what is known for sure, what is estimated, and what data is missing.',
+        understand: `Data Observatory audits ${Number.isFinite(Number(safeCtx.usable)) ? `${Number(safeCtx.usable).toLocaleString()} usable records` : 'the active snapshot'}. Click any card, chart, or table to inspect its denominator and limits.`,
+        technical: `Auditing ${Number.isFinite(Number(safeCtx.usable)) ? `${Number(safeCtx.usable).toLocaleString()} usable records` : 'active snapshot'} (${safeCtx.source || 'source unavailable'}, freshness: ${safeCtx.freshnessState || 'UNKNOWN'}) separating retrieval time, upstream epoch, and unavailable covariance.`
+      }),
       explore: {
         text: 'Click the “UNKNOWN” pillar or Ingestion Accounting funnel to see why missing values are never shown as zero.',
         targetSelector: '.pillar-unknown',
@@ -2476,10 +2691,14 @@ export function buildTeachingMoment({
         : '';
       return make({
         badge: 'SCENARIO RESET',
-        title: hasAvg && avgVal === 0 ? 'Scenario returned to Legacy Baseline' : 'Scenario reset to default baseline',
+        title: hasAvg && avgVal === 0 ? 'Scenario returned to Legacy Baseline' : 'Scenario reset to default settings',
         conceptId: 'debris-mitigation',
         evidenceTag: 'Illustrative',
-        explain: `Scenario B has been reset to its default settings${settingsNote}.${deltaNote}`,
+        explain: pickLevelText(level, {
+          simple: `Scenario B has been reset to its default settings${settingsNote}.${deltaNote}`,
+          understand: `Default policy inputs restored${settingsNote}, recalibrating the four qualitative pressure bars.${deltaNote}`,
+          technical: `Scenario B state reset to default parameters${settingsNote}; pressure deltas recomputed on the dimensionless 8–98 heuristic scale relative to the fixed 25-year Legacy Baseline.${deltaNote}`
+        }),
         explore: {
           text: 'Compare the reset Scenario B bars against the fixed 25-year Legacy Baseline, then adjust one slider at a time.',
           targetSelector: '#susPressureList',
@@ -2499,11 +2718,51 @@ export function buildTeachingMoment({
         ? ` Average illustrative pressure shift: ${Number(safeDetail.avgDelta) > 0 ? '+' : ''}${Number(safeDetail.avgDelta).toFixed(1)} vs Legacy Baseline (dimensionless 8–98 index, NOT physical debris count).`
         : '';
       const map = {
-        'pmd-changed': { title: `PMD rule: ${pmdLabel}`, cid: 'post-mission-disposal', txt: `Post-mission disposal rules govern how quickly spent satellites leave crowded orbits.${avg}` },
-        'cadence-changed': { title: `Launch cadence: ${safeDetail.valueLabel || 'adjusted'}`, cid: 'orbital-congestion', txt: `Higher launch rates raise crowding and conjunction coordination burden inside popular shells.${avg}` },
-        'frag-sensitivity-changed': { title: `Breakup sensitivity: ${safeDetail.valueLabel || 'adjusted'}`, cid: 'kessler-syndrome', txt: `Higher breakup sensitivity reflects how one severe collision can multiply fragments across an entire shell.${avg}` },
-        'adr-changed': { title: `ADR effort: ${safeDetail.valueLabel || 'adjusted'}`, cid: 'active-debris-removal', txt: `Active Debris Removal targets large derelict rocket bodies and defunct craft before they break apart.${avg}` },
-        'preset-selected': { title: `Preset: ${safeDetail.valueLabel || pmdLabel}`, cid: 'debris-mitigation', txt: `Presets compare contrasting policy pathways against the fixed 25-year Legacy Baseline.${avg}` }
+        'pmd-changed': {
+          title: `PMD rule: ${pmdLabel}`,
+          cid: 'post-mission-disposal',
+          levels: {
+            simple: `Disposal rules decide how soon dead satellites must leave busy space lanes.${avg}`,
+            understand: `Post-mission disposal rules govern how quickly spent satellites leave crowded orbits.${avg}`,
+            technical: `PMD lever (${pmdLabel}) scales illustrative orbital-residence persistence weighting against the fixed 25-year Legacy Baseline.${avg}`
+          }
+        },
+        'cadence-changed': {
+          title: `Launch cadence: ${safeDetail.valueLabel || 'adjusted'}`,
+          cid: 'orbital-congestion',
+          levels: {
+            simple: `More launches mean busier orbits and more close passes to watch.${avg}`,
+            understand: `Higher launch rates raise crowding and conjunction coordination burden inside popular shells.${avg}`,
+            technical: `Cadence parameter (${safeDetail.valueLabel || 'adjusted'}) modulates relative shell-injection and screening-burden weights.${avg}`
+          }
+        },
+        'frag-sensitivity-changed': {
+          title: `Breakup sensitivity: ${safeDetail.valueLabel || 'adjusted'}`,
+          cid: 'kessler-syndrome',
+          levels: {
+            simple: `One bad crash in a busy lane can scatter lots of new debris pieces.${avg}`,
+            understand: `Higher breakup sensitivity reflects how one severe collision can multiply fragments across an entire shell.${avg}`,
+            technical: `Fragmentation sensitivity (${safeDetail.valueLabel || 'adjusted'}) scales the illustrative cascade-pressure pillar only (not a physical SBM simulation).${avg}`
+          }
+        },
+        'adr-changed': {
+          title: `ADR effort: ${safeDetail.valueLabel || 'adjusted'}`,
+          cid: 'active-debris-removal',
+          levels: {
+            simple: `Active Debris Removal means sending missions up to pull down large dead hardware.${avg}`,
+            understand: `Active Debris Removal targets large derelict rocket bodies and defunct craft before they break apart.${avg}`,
+            technical: `ADR lever (${safeDetail.valueLabel || 'adjusted'}) applies a bounded qualitative reduction to legacy derelict-mass persistence weighting.${avg}`
+          }
+        },
+        'preset-selected': {
+          title: `Preset: ${safeDetail.valueLabel || pmdLabel}`,
+          cid: 'debris-mitigation',
+          levels: {
+            simple: `Presets let you jump between different space-cleanup plans and compare the bars.${avg}`,
+            understand: `Presets compare contrasting policy pathways against the fixed 25-year Legacy Baseline.${avg}`,
+            technical: `Preset "${safeDetail.valueLabel || pmdLabel}" applies a coupled tuple of PMD, cadence, fragmentation-sensitivity, and ADR heuristic indices.${avg}`
+          }
+        }
       };
       const picked = map[event];
       return make({
@@ -2511,7 +2770,7 @@ export function buildTeachingMoment({
         title: picked.title,
         conceptId: picked.cid,
         evidenceTag: 'Illustrative',
-        explain: picked.txt,
+        explain: pickLevelText(level, picked.levels),
         explore: {
           text: 'Compare the dashed/grey Legacy Baseline bar against the cyan active bar across all four pressure dimensions.',
           targetSelector: '#susPressureList',
@@ -2527,12 +2786,17 @@ export function buildTeachingMoment({
       });
     }
     if (event === 'chart-selected') {
+      const baseSusExplain = safeDetail.explain || 'This chart reflects the current tracked snapshot only—not a multi-year historical trend or future debris forecast.';
       return make({
         badge: 'OBSERVED SNAPSHOT',
         title: safeDetail.chartTitle || 'Reading sustainability charts',
         conceptId: safeDetail.conceptId || 'orbital-congestion',
         evidenceTag: 'Observed',
-        explain: safeDetail.explain || 'This chart reflects the current tracked snapshot only—not a multi-year historical trend or future debris forecast.',
+        explain: pickLevelText(level, {
+          simple: safeDetail.explain || 'This chart shows a snapshot of tracked objects today—not a prediction of future years.',
+          understand: baseSusExplain,
+          technical: `${baseSusExplain} Counts reflect current catalogue snapshot composition without longitudinal time-series extrapolation.`
+        }),
         explore: {
           text: 'Try adjusting the PMD Rule slider below to compare qualitative policy directions against the Legacy Baseline.',
           targetSelector: '#susPmdRule',
@@ -2551,7 +2815,11 @@ export function buildTeachingMoment({
       title: `Policy scenario: ${pmdLabel}`,
       conceptId: 'debris-mitigation',
       evidenceTag: 'Illustrative',
-      explain: 'Top cards show real tracked snapshot counts; bottom sliders run an illustrative qualitative pressure comparison (8–98, not a debris forecast). Move any slider to see immediate cause-and-effect.',
+      explain: pickLevelText(level, {
+        simple: 'Top numbers show what is in orbit today. Bottom sliders let you compare cleanup choices—they are guides, not exact predictions.',
+        understand: 'Top cards show real tracked snapshot counts; bottom sliders run an illustrative qualitative pressure comparison (8–98, not a debris forecast).',
+        technical: 'Observed snapshot counts are strictly separated from the dimensionless 8–98 heuristic scenario comparison anchored to the fixed 25-year Legacy Baseline.'
+      }),
       explore: {
         text: 'Switch the PMD dropdown from 5-Year to Low Compliance to watch legacy mass persistence respond.',
         targetSelector: '#susPmdRule',
