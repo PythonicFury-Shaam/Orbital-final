@@ -18,6 +18,17 @@ import {
   LEARN_COMPANION_KEY,
   LEARN_INVITE_KEY
 } from '../orbital-debris-site/assets/js/learn-state.js';
+import {
+  INTELLIGENCE_STATES,
+  createIntelligenceCharacter,
+  applyIntelligenceState,
+  setIntelligenceBase,
+  setIntelligenceActivity,
+  pulseIntelligence,
+  getIntelligenceState,
+  resetIntelligenceState,
+  subscribeIntelligenceState
+} from '../orbital-debris-site/assets/js/orbital-intelligence.js';
 
 const ROOT = process.cwd();
 const SITE = path.join(ROOT, 'orbital-debris-site');
@@ -114,109 +125,205 @@ test('shouldShowLearnInvite logic covers enabled, dismissed and chosen-mode comb
 });
 
 // ---------------------------------------------------------------------------
-// Kepler character: visible animated face, six states, reduced motion
+// Orbital intelligence character: luminous canvas core, shared state, reduced motion
 // ---------------------------------------------------------------------------
 
-test('Kepler character: the avatar draws a clock-dial face with eyes, brows, mouths, ticks and an orbit', () => {
-  const js = readSite('assets/js/learning-companion.js');
-  for (const token of [
-    'kc-face',
-    'kc-face-rim',
-    'kc-ticks',
-    'kc-eye-white',
-    'kc-pupil',
-    'kc-brow',
-    'kc-mouth-smile',
-    'kc-mouth-open',
-    'kc-mouth-grin',
-    'kc-mouth-worry',
-    'kc-eyes-happy',
-    'kc-orbit-arm',
-    'kc-moon',
-    'viewBox: \'0 0 96 96\''
-  ]) {
-    assert.ok(js.includes(token), `learning-companion.js missing character part: ${token}`);
-  }
+function createMockCtx() {
+  const calls = { count: 0 };
+  const count = () => { calls.count += 1; };
+  const ctx = {
+    setTransform: count, clearRect: count, save: count, restore: count, beginPath: count,
+    arc: count, ellipse: count, fill: count, stroke: count, moveTo: count, closePath: count,
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt',
+    createRadialGradient: () => { count(); return { addColorStop: count }; },
+    __calls: calls
+  };
+  return ctx;
+}
 
-  // Build with a lightweight SVG-capable document and confirm the emblem is produced.
+function createCanvasDoc(opts = {}) {
+  const ctxs = [];
   const made = [];
-  const mkNode = (tag, ns) => {
-    const n = { tag, ns, attrs: new Map(), children: [], setAttribute(k, v) { this.attrs.set(k, String(v)); }, getAttribute(k) { return this.attrs.get(k) ?? null; }, append(...c) { this.children.push(...c); } };
-    made.push(n);
-    return n;
+  const mk = (tag) => {
+    const el = {
+      tag, attrs: new Map(), children: [], style: {}, className: '',
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      append(...c) { this.children.push(...c); }
+    };
+    made.push(el);
+    return el;
   };
   const doc = {
-    createElement(tag) { return mkNode(tag); },
-    createElementNS(ns, tag) { return mkNode(tag, ns); }
+    createElement(tag) {
+      if (tag === 'canvas' && opts.withContext !== false) {
+        const c = mk(tag);
+        const ctx = createMockCtx();
+        ctxs.push(ctx);
+        c.getContext = () => ctx;
+        return c;
+      }
+      return mk(tag);
+    },
+    createElementNS(ns, tag) { return mk(tag); }
   };
-  const wrap = createCompanionAvatar(doc, { state: 'explaining', size: 'lg' });
-  assert.ok(wrap, 'avatar element built');
-  assert.equal(wrap.getAttribute('data-state'), 'explaining');
-  assert.ok(String(wrap.className).includes('kc-avatar-lg'));
-  const svg = wrap.children[0];
-  assert.equal(svg.tag, 'svg');
-  assert.equal(svg.attrs.get('viewBox'), '0 0 96 96');
-  const tags = made.map((n) => n.tag);
-  for (const t of ['circle', 'line', 'ellipse', 'path', 'g']) {
-    assert.ok(tags.includes(t), `avatar SVG uses ${t} elements`);
+  return { doc, ctxs, made };
+}
+
+test('Orbital intelligence character: a layered luminous core renders on canvas, with a static SVG fallback', () => {
+  const src = readSite('assets/js/orbital-intelligence.js');
+  for (const token of [
+    'INTELLIGENCE_STATES',
+    'PALETTES',
+    'MOTION',
+    'RINGS',
+    'createRadialGradient',
+    'requestAnimationFrame',
+    'prefers-reduced-motion',
+    'createIntelligenceCharacter',
+    'subscribeIntelligenceState',
+    'setIntelligenceBase',
+    'setIntelligenceActivity',
+    'pulseIntelligence'
+  ]) {
+    assert.ok(src.includes(token), `orbital-intelligence.js missing: ${token}`);
   }
-  // The dial ticks + two eyes + brows + mouths are all present in the tree.
-  const flat = [];
-  const walk = (n) => { flat.push(n); for (const c of n.children || []) walk(c); };
-  walk(svg);
-  assert.ok(flat.filter((n) => String(n.attrs?.get('class') || '').includes('kc-tick')).length >= 12, 'twelve dial ticks');
-  assert.ok(flat.filter((n) => String(n.attrs?.get('class') || '').includes('kc-pupil')).length === 2, 'two pupils');
-  assert.ok(flat.filter((n) => String(n.attrs?.get('class') || '').includes('kc-brow ')).length === 2 || flat.some((n) => String(n.attrs?.get('class') || '') === 'kc-brows'), 'brows present');
+  // No network or unsafe HTML in the shared intelligence layer.
+  assert.ok(!/\bfetch\s*\(|XMLHttpRequest|EventSource|sendBeacon/.test(src), 'intelligence must stay offline');
+  assert.ok(!/\.innerHTML\s*=/.test(src), 'intelligence must build DOM safely');
+
+  // Canvas path: a real rAF tick paints gradients, rings, nodes and particles.
+  const prevRaf = globalThis.requestAnimationFrame;
+  let pending = [];
+  globalThis.requestAnimationFrame = (cb) => { pending.push(cb); return pending.length; };
+  resetIntelligenceState();
+  try {
+    const { doc, ctxs } = createCanvasDoc();
+    const wrap = createCompanionAvatar(doc, { state: 'idle', size: 'lg' });
+    assert.ok(wrap, 'character element built');
+    assert.ok(String(wrap.className).includes('kc-avatar-lg'));
+    assert.equal(wrap.getAttribute('data-state'), 'idle');
+    assert.equal(wrap.getAttribute('aria-hidden'), 'true', 'decorative character is hidden from screen readers');
+    assert.equal(wrap.children.length, 1);
+    assert.equal(wrap.children[0].tag, 'canvas', 'canvas scene is mounted');
+    assert.ok(String(wrap.children[0].className).includes('kc-avatar-canvas'));
+    // Run one animation frame through the shared loop.
+    assert.ok(pending.length >= 1, 'animation loop was scheduled');
+    const cb = pending.shift();
+    cb(performance.now() + 16);
+    assert.ok(ctxs[0].__calls.count > 40, 'frame drew gradients, rings, nodes and particles');
+    // Switching state re-targets the palette without throwing.
+    applyIntelligenceState(wrap, 'thinking');
+    assert.equal(wrap.getAttribute('data-state'), 'thinking');
+    applyIntelligenceState(wrap, 'not-a-state');
+    assert.equal(wrap.getAttribute('data-state'), 'idle', 'invalid state resets to idle');
+
+    // Fallback path (no canvas 2D): static SVG glyph keeps the identity.
+    const fb = createCanvasDoc({ withContext: false });
+    const fbWrap = createCompanionAvatar(fb.doc, { state: 'success', size: 'md' });
+    assert.equal(fbWrap.getAttribute('data-state'), 'success');
+    assert.equal(fbWrap.children.length, 1);
+    assert.equal(fbWrap.children[0].tag, 'svg');
+    assert.equal(fbWrap.children[0].attrs.get('viewBox'), '0 0 96 96');
+    assert.ok(String(fbWrap.children[0].attrs.get('class')).includes('kc-fallback'));
+    assert.ok(fbWrap.children[0].children.length >= 5, 'fallback glyph draws glow, rings, core and node');
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    resetIntelligenceState();
+  }
 });
 
-test('Kepler character: all six states have visible animation styles and reduced motion is respected', () => {
+test('Orbital intelligence character: seven states, shared state bus and reduced-motion static rendering', () => {
   const css = readSite('modules.css');
   for (const token of [
-    '@keyframes kc-orbit',
-    '@keyframes kc-spin',
-    '@keyframes kc-blink',
-    '@keyframes kc-bob',
-    '@keyframes kc-talk',
-    '@keyframes kc-pop',
-    '@keyframes kc-ping',
+    '.kc-avatar',
+    '.kc-avatar-canvas',
+    '.kc-avatar-sm{width:30px;height:30px}',
+    '.kc-avatar-md{width:44px;height:44px}',
+    '.kc-avatar-lg{width:56px;height:56px}',
+    '.kc-avatar-xl{width:72px;height:72px}',
     '.kc-avatar[data-state="idle"]',
     '.kc-avatar[data-state="attention"]',
     '.kc-avatar[data-state="explaining"]',
     '.kc-avatar[data-state="thinking"]',
     '.kc-avatar[data-state="success"]',
     '.kc-avatar[data-state="concern"]',
-    '.kc-face',
-    '.kc-eye',
-    '.kc-pupil',
-    '.kc-mouth',
-    '.kc-tick'
+    '.kc-avatar[data-state="unavailable"]',
+    '.ai-intel-band'
   ]) {
-    assert.ok(css.includes(token), `modules.css missing Kepler character rule: ${token}`);
+    assert.ok(css.includes(token), `modules.css missing intelligence rule: ${token}`);
   }
-  // Animation is actually assigned in every state (never a static icon).
-  for (const s of Object.values(COMPANION_STATES)) {
-    const idx = css.indexOf(`.kc-avatar[data-state="${s}"]`);
-    assert.ok(idx >= 0, `state rule for ${s}`);
-  }
-  const idleBlock = css.slice(css.indexOf('.kc-avatar[data-state="idle"]'), css.indexOf('/* ATTENTION'));
-  assert.ok(idleBlock.includes('animation:kc-blink'), 'idle blinks');
-  assert.ok(idleBlock.includes('animation:kc-bob'), 'idle bobs');
-  const explainBlock = css.slice(css.indexOf('.kc-avatar[data-state="explaining"]'), css.indexOf('/* THINKING'));
-  assert.ok(explainBlock.includes('animation:kc-talk'), 'explaining talks');
-
-  const rm = css.slice(css.lastIndexOf('@media(prefers-reduced-motion:reduce)'));
-  assert.ok(rm.includes('.kc-avatar *{animation:none!important}'), 'reduced motion disables all character animation');
-  assert.ok(rm.includes('.kc-avatar[data-state="success"] .kc-eyes-happy{opacity:1}'), 'success still reads without motion');
+  // Every state of the shared intelligence is recognised by the renderer.
+  assert.deepEqual(Object.values(INTELLIGENCE_STATES).sort(), ['attention', 'concern', 'explaining', 'idle', 'success', 'thinking', 'unavailable']);
 
   // No responsive rule hides the character on laptop or mobile.
   const mediaBlocks = css.match(/@media[^{]+\{[\s\S]*?\n\}/g) || [];
   for (const block of mediaBlocks) {
     if (!block.includes('kc-avatar')) continue;
-    assert.equal(/\.kc-avatar[^{}]*\{[^}]*display\s*:\s*none/.test(block), false, 'responsive CSS must not hide the Kepler avatar');
+    assert.equal(/\.kc-avatar[^{}]*\{[^}]*display\s*:\s*none/.test(block), false, 'responsive CSS must not hide the character');
   }
-  assert.ok(css.includes('.kc-avatar-sm{width:30px;height:30px}'));
-  assert.ok(css.includes('.kc-avatar-md{width:44px;height:44px}'));
-  assert.ok(css.includes('.kc-avatar-lg{width:56px;height:56px}'));
+
+  // Shared state: base < activity < pulse, and every instance follows the same state.
+  resetIntelligenceState();
+  const prevRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  try {
+    const { doc } = createCanvasDoc();
+    const a = createIntelligenceCharacter(doc, { state: 'idle', size: 'md' });
+    const b = createIntelligenceCharacter(doc, { state: 'idle', size: 'lg' });
+    assert.equal(a.getAttribute('data-state'), 'idle');
+    setIntelligenceBase('explaining');
+    assert.equal(a.getAttribute('data-state'), 'explaining');
+    assert.equal(b.getAttribute('data-state'), 'explaining');
+    setIntelligenceActivity('thinking');
+    assert.equal(getIntelligenceState(), 'thinking', 'activity overrides the resting state');
+    assert.equal(a.getAttribute('data-state'), 'thinking');
+    assert.equal(b.getAttribute('data-state'), 'thinking');
+    pulseIntelligence('success', 200);
+    assert.equal(getIntelligenceState(), 'success', 'pulse overrides activity');
+    assert.equal(a.getAttribute('data-state'), 'success');
+    setIntelligenceActivity(null);
+    setIntelligenceBase('idle');
+    // After the pulse TTL the state returns to the resting base.
+    const wait = () => new Promise((r) => setTimeout(r, 260));
+    return wait().then(() => {
+      assert.equal(getIntelligenceState(), 'idle', 'pulse expires back to the resting state');
+      assert.equal(a.getAttribute('data-state'), 'idle');
+      // Subscribers can unsubscribe.
+      let hits = 0;
+      const unsub = subscribeIntelligenceState(() => { hits += 1; });
+      setIntelligenceBase('concern');
+      assert.equal(hits, 1);
+      unsub();
+      setIntelligenceBase('idle');
+      assert.equal(hits, 1);
+      resetIntelligenceState();
+    });
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+  }
+});
+
+test('Orbital intelligence character: prefers-reduced-motion draws static state frames without requesting animation frames', () => {
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  let rafCalls = 0;
+  globalThis.window = { matchMedia: (q) => ({ matches: /prefers-reduced-motion/.test(q), addEventListener() {} }) };
+  globalThis.requestAnimationFrame = () => { rafCalls += 1; return 1; };
+  resetIntelligenceState();
+  try {
+    const { doc, ctxs } = createCanvasDoc();
+    const el = createIntelligenceCharacter(doc, { state: 'idle', size: 'md' });
+    assert.ok(ctxs[0].__calls.count > 40, 'a static frame was painted synchronously');
+    assert.equal(rafCalls, 0, 'no animation loop is requested under reduced motion');
+    applyIntelligenceState(el, 'concern');
+    assert.equal(el.getAttribute('data-state'), 'concern');
+    assert.equal(rafCalls, 0, 'state changes repaint statically, still no loop');
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.requestAnimationFrame = prevRaf;
+    resetIntelligenceState();
+  }
 });
 
 // ---------------------------------------------------------------------------

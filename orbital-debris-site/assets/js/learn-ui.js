@@ -22,7 +22,6 @@ import {
   COMPANION_NAME,
   COMPANION_STATES,
   createCompanionAvatar,
-  setCompanionAvatarState,
   deriveCompanionState,
   companionSignalForEvent,
   companionSignalForAnswer,
@@ -31,6 +30,13 @@ import {
   shouldShowLearnInvite,
   LEARN_INVITE_COPY
 } from './learning-companion.js';
+import {
+  setIntelligenceBase,
+  pulseIntelligence,
+  getIntelligenceState,
+  subscribeIntelligenceState,
+  resetIntelligenceState
+} from './orbital-intelligence.js';
 
 export const MODULE_TRIGGERS = Object.freeze({
   visualiser: [
@@ -164,11 +170,9 @@ let lastTeachingMoment = null;
 let challengeFeedback = null; // { checkId, optionId, isCorrect, text }
 let challengeOverrideId = null;
 let interactionDebounceTimer = null;
-let companionSignal = null;
-let companionSignalTimer = null;
+let companionStateUnsub = null;
 let companionLauncherEl = null;
 let companionLiveEl = null;
-let companionAvatarEls = [];
 let companionMissionProgress = null;
 let pendingCompanionTabFocus = null;
 let learnInviteEl = null;
@@ -528,17 +532,8 @@ function companionMissionProgressOf(snap) {
   return steps + done;
 }
 
-function clearCompanionSignal() {
-  if (companionSignalTimer) {
-    clearTimeout(companionSignalTimer);
-    companionSignalTimer = null;
-  }
-  companionSignal = null;
-}
-
-function applyCompanionState() {
-  const state = currentCompanionState();
-  for (const node of companionAvatarEls) setCompanionAvatarState(node, state);
+function refreshCompanionUi() {
+  const state = getIntelligenceState();
   if (companionLiveEl && typeof companionLiveEl === 'object') {
     companionLiveEl.textContent = companionStatusText(state);
   }
@@ -548,35 +543,34 @@ function applyCompanionState() {
   }
 }
 
-function currentCompanionState() {
+function applyCompanionState() {
   let snap = null;
   try { snap = learnStore.snapshot(); } catch { snap = null; }
   const companion = snap?.companion || {};
-  return deriveCompanionState({
-    transient: companionSignal?.state || null,
+  const base = deriveCompanionState({
     drawerOpen: Boolean(drawerEl && drawerEl.open),
     panelOpen: Boolean(snap?.learnEnabled) && !companion.minimized && !companion.dismissed,
     mode: companion.mode || 'explain'
   });
+  setIntelligenceBase(base);
+  refreshCompanionUi();
+}
+
+function currentCompanionState() {
+  return getIntelligenceState();
 }
 
 function signalCompanion(signal) {
   if (!signal || !isCompanionState(signal.state)) return;
-  clearCompanionSignal();
-  companionSignal = signal;
-  if (typeof setTimeout === 'function') {
-    const ttl = Math.max(400, Number(signal.ttlMs) || 1600);
-    companionSignalTimer = setTimeout(() => {
-      companionSignalTimer = null;
-      companionSignal = null;
-      applyCompanionState();
-    }, ttl);
-    if (typeof companionSignalTimer?.unref === 'function') companionSignalTimer.unref();
-  }
-  applyCompanionState();
+  pulseIntelligence(signal.state, signal.ttlMs || 1600);
+  refreshCompanionUi();
 }
 
 function companionAfterEvent(evt) {
+  // The AI Analyst's own lifecycle drives the shared intelligence state
+  // (thinking → explaining → success / unavailable), so AI events do not also
+  // raise a competing learning pulse here.
+  if (String(evt || '').startsWith('ai-')) return;
   let snap = null;
   try { snap = learnStore.snapshot(); } catch { snap = null; }
   const proactive = snap?.companion?.proactive !== false;
@@ -703,14 +697,12 @@ function renderGuidanceStrip() {
 
   guidanceBarEl.classList.toggle('is-minimized', isMinimized);
   guidanceBarEl.replaceChildren();
-  companionAvatarEls = [];
   companionLiveEl = null;
 
   // Minimised compact pill bar (mobile sheet / desktop unobtrusive mode)
   if (isMinimized) {
     const mini = mk('div', { className: 'eu-comp-mini' });
     const miniAvatar = createCompanionAvatar(document, { state: currentCompanionState(), size: 'md' });
-    if (miniAvatar) companionAvatarEls.push(miniAvatar);
     const miniText = mk('div', { className: 'eu-comp-mini-copy' });
     miniText.append(
       mk('span', { className: 'eu-kicker' }, moment.badge),
@@ -790,7 +782,6 @@ function renderGuidanceStrip() {
   });
   controls.append(levelPills, minBtn, dismissBtn);
   const headAvatar = createCompanionAvatar(document, { state: currentCompanionState(), size: 'lg' });
-  if (headAvatar) companionAvatarEls.push(headAvatar);
   head.append(headAvatar || mk('span', { className: 'kc-avatar-placeholder' }), titleBlock, controls);
 
   // 4-mode interactive tabs: Explain | Explore | Discover | Challenge
@@ -1735,8 +1726,11 @@ export function cleanupExploreAndUnderstand() {
     const fn = BOUND_LISTENER_CLEANUPS.pop();
     try { fn(); } catch {}
   }
-  clearCompanionSignal();
-  companionAvatarEls = [];
+  if (companionStateUnsub) {
+    try { companionStateUnsub(); } catch {}
+    companionStateUnsub = null;
+  }
+  resetIntelligenceState();
   companionLiveEl = null;
   companionMissionProgress = null;
   for (const node of [guidanceBarEl, missionCardEl, drawerEl, modeToggleBtn, companionLauncherEl, learnInviteEl]) {
@@ -1775,6 +1769,9 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
   mountMissionCard();
   mountLearnInvite();
   bindPassiveDomActions();
+  if (!companionStateUnsub) {
+    companionStateUnsub = subscribeIntelligenceState(() => refreshCompanionUi());
+  }
 
   companionMissionProgress = companionMissionProgressOf(learnStore.snapshot());
   unsubscribeStore = learnStore.subscribe((snap) => {

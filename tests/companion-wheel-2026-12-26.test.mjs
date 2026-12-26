@@ -209,8 +209,8 @@ test('Composition wheel: static contract (arc paths, tooltip, keyboard, no trans
 // Animated learning companion — pure logic, prefs, wiring
 // ---------------------------------------------------------------------------
 
-test('Learning companion: six distinct states with pure, priority-ordered derivation', () => {
-  assert.deepEqual(Object.values(COMPANION_STATES).sort(), ['attention', 'concern', 'explaining', 'idle', 'success', 'thinking']);
+test('Learning companion: the shared intelligence exposes seven states with pure, priority-ordered derivation', () => {
+  assert.deepEqual(Object.values(COMPANION_STATES).sort(), ['attention', 'concern', 'explaining', 'idle', 'success', 'thinking', 'unavailable']);
   for (const s of Object.values(COMPANION_STATES)) {
     assert.ok(isCompanionState(s));
     assert.ok(COMPANION_STATE_LABELS[s], `label for ${s}`);
@@ -236,8 +236,9 @@ test('Learning companion: learning events map to signals and hints can be switch
   assert.equal(companionSignalForEvent('object-selected', { proactive: false }), null, 'hints off suppresses unprompted attention');
   assert.equal(companionSignalForEvent('init'), null);
   assert.equal(companionSignalForEvent('ai-interacted').state, 'thinking');
-  assert.equal(companionSignalForEvent('ai-unavailable').state, 'concern');
-  assert.equal(companionSignalForEvent('catalogue-unavailable').state, 'concern');
+  assert.equal(companionSignalForEvent('ai-unavailable').state, 'unavailable');
+  assert.equal(companionSignalForEvent('catalogue-unavailable').state, 'unavailable');
+  assert.equal(companionSignalForEvent('ai-answer-received').state, 'explaining');
   assert.equal(companionSignalForEvent('chart-selected', { evidenceTag: 'System Limit' }).state, 'concern');
   assert.equal(companionSignalForEvent('object-selected', { missionAdvanced: true }).state, 'success');
   assert.equal(companionSignalForEvent('object-selected', { missionAdvanced: true, proactive: false }).state, 'success',
@@ -357,22 +358,23 @@ test('Learning companion: dismiss, reopen, hints and reduced-motion are wired in
 
   for (const token of [
     '.kc-avatar',
-    '.kc-orbit-arm',
-    '@keyframes kc-orbit',
-    '@keyframes kc-ping',
+    '.kc-avatar-canvas',
+    '.kc-avatar-xl',
     '.kc-avatar[data-state="attention"]',
     '.kc-avatar[data-state="explaining"]',
     '.kc-avatar[data-state="thinking"]',
     '.kc-avatar[data-state="success"]',
     '.kc-avatar[data-state="concern"]',
+    '.kc-avatar[data-state="unavailable"]',
     '.kc-launcher',
     '.kc-launcher[hidden]'
   ]) {
     assert.ok(css.includes(token), `modules.css missing companion rule: ${token}`);
   }
-  const rmStart = css.indexOf('@keyframes kc-orbit');
+  const intelligenceSrc = readSite('assets/js/orbital-intelligence.js');
+  assert.ok(/prefers-reduced-motion/.test(intelligenceSrc), 'reduced-motion preference is honoured by the character renderer');
   const rmBlock = css.slice(css.lastIndexOf('@media(prefers-reduced-motion:reduce)'));
-  assert.ok(rmStart > 0 && rmBlock.includes('.kc-avatar'), 'companion animations are disabled under prefers-reduced-motion');
+  assert.ok(rmBlock.includes('.kc-avatar'), 'companion animations are disabled under prefers-reduced-motion');
 
   // No network calls or unsafe HTML in the companion module.
   const companionSrc = readSite('assets/js/learning-companion.js');

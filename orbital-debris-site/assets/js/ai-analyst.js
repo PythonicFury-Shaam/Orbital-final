@@ -1,6 +1,25 @@
 import { askOrbitalAnalystStream } from './orbital-core.js';
 import { AI_LEARNING_PROMPTS, findExplainableTerms } from './learn-content.js';
 import { openExplainDrawer, reportLearnInteraction } from './learn-ui.js';
+import {
+  createIntelligenceCharacter,
+  setIntelligenceActivity,
+  pulseIntelligence,
+  subscribeIntelligenceState,
+  getIntelligenceState,
+  INTELLIGENCE_LABEL
+} from './orbital-intelligence.js';
+
+const INTELLIGENCE_CONTEXT_LABELS = Object.freeze({
+  visualiser: '3D Visualiser',
+  object: 'Object Inspector',
+  traffic: 'Traffic Analysis',
+  conjunction: 'Conjunction Analysis',
+  trajectory: 'Trajectory Lab',
+  lab: 'Trajectory Lab',
+  observatory: 'Data Observatory',
+  sustainability: 'Sustainability Observatory'
+});
 
 function appendFormattedText(container, text) {
   container.replaceChildren();
@@ -190,6 +209,52 @@ export function mountAiAnalyst(container, {
     return 'visualiser';
   })();
 
+  // Shared orbital intelligence band — the same character as the Learn companion,
+  // hosted here inside the AI Analyst and synchronised with the real request lifecycle.
+  const readContextLabel = () => INTELLIGENCE_CONTEXT_LABELS[resolveLearnModuleKey(activeModeObj.key, baseLearnModule)] || 'this screen';
+  let contextLabel = readContextLabel();
+  const intelBand = document.createElement('div');
+  intelBand.className = 'ai-intel-band';
+  intelBand.setAttribute('data-state', getIntelligenceState());
+  intelBand.setAttribute('data-ai-phase', 'idle');
+  const intelChar = createIntelligenceCharacter(document, { size: 'xl', state: getIntelligenceState() });
+  if (intelChar) intelBand.append(intelChar);
+  const intelCopy = document.createElement('div');
+  intelCopy.className = 'ai-intel-copy';
+  const intelKicker = document.createElement('span');
+  intelKicker.className = 'eu-kicker';
+  intelKicker.textContent = INTELLIGENCE_LABEL;
+  const intelStatus = document.createElement('span');
+  intelStatus.className = 'ai-intel-status';
+  intelStatus.setAttribute('role', 'status');
+  intelStatus.setAttribute('aria-live', 'polite');
+  intelCopy.append(intelKicker, intelStatus);
+  intelBand.append(intelCopy);
+
+  const AI_STATUS_TEXT = Object.freeze({
+    idle: () => `Standing by — reads only the ${contextLabel} snapshot on this screen.`,
+    thinking: () => `Analysing the ${contextLabel} snapshot…`,
+    explaining: () => 'Reading the snapshot — drafting its interpretation…',
+    complete: () => 'Analysis complete — its interpretation is shown above.',
+    unavailable: () => 'Analyst unavailable — no analysis was produced. Curated lessons still work offline.'
+  });
+  let aiPhase = 'idle';
+  const setAiPhase = (phase) => {
+    aiPhase = phase;
+    intelBand.setAttribute('data-ai-phase', phase);
+    const nextText = (AI_STATUS_TEXT[phase] || AI_STATUS_TEXT.idle)();
+    if (intelStatus.textContent !== nextText) intelStatus.textContent = nextText;
+  };
+  const refreshIntelContext = () => {
+    contextLabel = readContextLabel();
+    if (!busy) {
+      setAiPhase('idle');
+      setIntelligenceActivity(null);
+    }
+  };
+  setAiPhase('idle');
+  subscribeIntelligenceState((state) => { intelBand.setAttribute('data-state', state); });
+
   function resolveLearnModuleKey(modeKey, fallbackMode = baseLearnModule) {
     const k = String(modeKey || '').toLowerCase();
     if (k === 'object') return 'object';
@@ -321,6 +386,7 @@ export function mountAiAnalyst(container, {
         renderModeTabs();
         renderPresets(m.presets);
         renderLearnPrompts();
+        refreshIntelContext();
       });
       modeBar.append(btn);
     });
@@ -359,6 +425,8 @@ export function mountAiAnalyst(container, {
     retryBtn.hidden = true;
     copyBtn.hidden = true;
     setBusyState(true);
+    setAiPhase('thinking');
+    setIntelligenceActivity('thinking');
     statusLine.setAttribute('role', 'status');
     statusLine.classList.remove('error');
     statusLine.textContent = 'Preparing context & connecting to analyst…';
@@ -391,6 +459,8 @@ export function mountAiAnalyst(container, {
         onDelta: (_chunk, accumulated) => {
           if (!receivedAny) {
             receivedAny = true;
+            setAiPhase('explaining');
+            setIntelligenceActivity('explaining');
             output.hidden = false;
             statusLine.textContent = 'Streaming answer…';
           }
@@ -409,6 +479,8 @@ export function mountAiAnalyst(container, {
       appendFormattedText(output, result.answer);
       const matchedTerms = renderExplainableTermChips(result.answer);
       reportLearnInteraction('ai-answer-received', { terms: matchedTerms });
+      setAiPhase('complete');
+      pulseIntelligence('success', 1800);
       copyBtn.hidden = false;
 
       lastAnalysis = {
@@ -444,6 +516,8 @@ export function mountAiAnalyst(container, {
         statusLine.textContent = receivedAny
           ? 'Generation cancelled — partial response retained above.'
           : 'Generation cancelled.';
+        setAiPhase('idle');
+        setIntelligenceActivity(null);
         retryBtn.hidden = false;
       } else {
         if (!receivedAny) output.hidden = true;
@@ -455,6 +529,8 @@ export function mountAiAnalyst(container, {
           statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
         }
         reportLearnInteraction('ai-unavailable', { code: error?.code || 'UNAVAILABLE' });
+        setAiPhase('unavailable');
+        setIntelligenceActivity('unavailable');
         const canRetry = error?.code !== 'KEY_MISSING' && error?.retryable === true;
         retryBtn.hidden = !canRetry;
       }
@@ -492,7 +568,7 @@ export function mountAiAnalyst(container, {
   renderModeTabs();
   renderPresets(activeModeObj.presets);
 
-  container.append(header, disclaimer, learnGuide);
+  container.append(intelBand, header, disclaimer, learnGuide);
   if (normalizedModes.length > 1) container.append(modeBar);
   container.append(presetRow, form, statusRow, output, termChipsWrap, evidenceDetails);
 
@@ -506,6 +582,7 @@ export function mountAiAnalyst(container, {
       renderModeTabs();
       renderPresets(found.presets);
       renderLearnPrompts();
+      refreshIntelContext();
     },
     getLastAnalysis: () => lastAnalysis,
     cancel: () => activeController?.abort()
