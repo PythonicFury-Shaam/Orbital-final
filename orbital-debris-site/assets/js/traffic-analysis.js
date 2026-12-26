@@ -25,6 +25,14 @@ import {
 } from './traffic-integrity.js';
 import { classifyDataFreshness } from './observatory-status.js';
 import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
+import {
+  computeComposition,
+  buildCompositionArcs,
+  WHEEL_GEOMETRY,
+  formatCount,
+  formatShare,
+  getTopGroup
+} from './traffic-composition.js';
 
 const el = (id) => document.getElementById(id);
 const STALE_MS = 14 * 86400000;
@@ -353,89 +361,315 @@ function buildCountryBins() {
     .map(([label, count]) => ({ label, shortLabel: label.slice(0, 6), count }));
 }
 
-function drawDonutChart() {
-  const total = Math.max(allObjects.length, 1);
-  const groups = [
-    { label: 'Starlink', param: 'Starlink', color: '#38d9f5', count: allObjects.filter((o) => o.constellation === 'Starlink').length },
-    { label: 'OneWeb', param: 'OneWeb', color: '#f59e0b', count: allObjects.filter((o) => o.constellation === 'OneWeb').length },
-    { label: 'GNSS', param: 'GPS', color: '#34d399', count: allObjects.filter((o) => ['GPS', 'Galileo', 'GLONASS', 'BeiDou'].includes(o.constellation)).length },
-    { label: 'Debris & R/B', param: 'Debris', color: '#fb7185', count: allObjects.filter((o) => o.objectType === 'DEBRIS' || o.objectType === 'ROCKET BODY').length }
-  ];
-  const assigned = groups.reduce((acc, g) => acc + g.count, 0);
-  groups.push({ label: 'Other', param: 'Other', color: '#93c5fd', count: Math.max(0, allObjects.length - assigned) });
+/* ---------- Traffic composition wheel ---------- */
 
+const WHEEL_SVG_NS = 'http://www.w3.org/2000/svg';
+let wheelComposition = null;
+let wheelArcs = [];
+let wheelActiveKey = null;
+let wheelSliceEls = new Map();
+let wheelLegendEls = new Map();
+let wheelHighlightEl = null;
+let wheelCenterValueEl = null;
+let wheelCenterLabelEl = null;
+let wheelCenterSubEl = null;
+
+function wheelSvgNode(tag, attrs = {}) {
+  const node = document.createElementNS(WHEEL_SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    node.setAttribute(k, String(v));
+  }
+  return node;
+}
+
+/* Secondary (non-colour) texture cue per category, drawn as a subtle overlay. */
+const WHEEL_PATTERN_SHAPES = {
+  starlink: [['line', { x1: 0, y1: 3, x2: 6, y2: 3 }]],
+  oneweb: [['circle', { cx: 3, cy: 3, r: 1 }]],
+  gnss: [['line', { x1: 0, y1: 0, x2: 0, y2: 6 }], ['line', { x1: 0, y1: 0, x2: 6, y2: 0 }]],
+  'debris-rb': [['line', { x1: 0, y1: 4.5, x2: 6, y2: 4.5, 'stroke-width': 2.2 }]],
+  other: [['line', { x1: 0, y1: 1.5, x2: 6, y2: 1.5, 'stroke-width': 0.8 }]]
+};
+
+function buildWheelPattern(patternId, key) {
+  const shapes = WHEEL_PATTERN_SHAPES[key] || WHEEL_PATTERN_SHAPES.other;
+  const pattern = wheelSvgNode('pattern', {
+    id: patternId,
+    patternUnits: 'userSpaceOnUse',
+    width: 6,
+    height: 6,
+    patternTransform: 'rotate(35)'
+  });
+  for (const [tag, attrs] of shapes) {
+    pattern.append(wheelSvgNode(tag, {
+      ...attrs,
+      fill: tag === 'circle' ? 'rgba(255,255,255,0.34)' : 'none',
+      stroke: 'rgba(255,255,255,0.34)',
+      'stroke-width': attrs['stroke-width'] ?? 1
+    }));
+  }
+  return pattern;
+}
+
+function wheelGroupByKey(key) {
+  if (!wheelComposition) return null;
+  return wheelComposition.groups.find((g) => g.key === key) || null;
+}
+
+function wheelKeyHasFocus(key) {
+  if (typeof document === 'undefined') return false;
+  const path = wheelSliceEls.get(key);
+  if (!path) return false;
+  try { return Boolean(document.activeElement && document.activeElement === path); } catch { return false; }
+}
+
+function openWheelGroup(group) {
+  if (!group) return;
+  try {
+    reportLearnInteraction('constellation-filtered', { label: group.label, count: group.count });
+  } catch {}
+  window.location.href = `/visualiser?constellation=${encodeURIComponent(group.param)}`;
+}
+
+function focusWheelSliceByOffset(fromEl, delta) {
+  const order = wheelArcs.map((a) => a.key).filter((k) => wheelSliceEls.has(k));
+  if (!order.length) return;
+  const curKey = fromEl?.getAttribute?.('data-wheel-key') || '';
+  const cur = order.indexOf(curKey);
+  const idx = ((cur < 0 ? 0 : cur) + delta + order.length) % order.length;
+  const target = wheelSliceEls.get(order[idx]);
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch {}
+  }
+}
+
+function handleWheelSliceKeydown(e, group) {
+  if (!e) return;
+  if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+    e.preventDefault();
+    openWheelGroup(group);
+    return;
+  }
+  const fromEl = e.currentTarget || e.target;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    focusWheelSliceByOffset(fromEl, 1);
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    focusWheelSliceByOffset(fromEl, -1);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    if (typeof fromEl?.blur === 'function') fromEl.blur();
+    setWheelActive(null);
+  }
+}
+
+function updateWheelCenter(activeKey) {
+  if (!wheelCenterValueEl || !wheelCenterLabelEl || !wheelCenterSubEl) return;
+  const comp = wheelComposition;
+  if (!comp) return;
+  const total = comp.total;
+  if (!total) {
+    wheelCenterValueEl.textContent = '—';
+    wheelCenterLabelEl.textContent = 'no catalogue';
+    wheelCenterSubEl.textContent = 'composition unavailable';
+    return;
+  }
+  const active = activeKey ? wheelGroupByKey(activeKey) : null;
+  if (active) {
+    wheelCenterValueEl.textContent = formatCount(active.count);
+    wheelCenterLabelEl.textContent = `${active.label} · ${formatShare(active.share)}`;
+    wheelCenterSubEl.textContent = `of ${formatCount(total)} tracked`;
+    return;
+  }
+  const top = getTopGroup(comp);
+  const groupCount = comp.groups.filter((g) => g.count > 0).length;
+  wheelCenterValueEl.textContent = formatCount(total);
+  wheelCenterLabelEl.textContent = 'tracked objects';
+  wheelCenterSubEl.textContent = top ? `top: ${top.label} ${formatShare(top.share)}` : 'composition';
+}
+
+function updateWheelTooltip(activeKey, arc) {
+  const tip = el('donutTooltip');
+  if (!tip) return;
+  const group = activeKey ? wheelGroupByKey(activeKey) : null;
+  if (!group || !arc) {
+    tip.hidden = true;
+    return;
+  }
+  tip.replaceChildren();
+  const strong = document.createElement('strong');
+  strong.textContent = group.label;
+  const lineCount = document.createElement('span');
+  lineCount.textContent = `${formatCount(group.count)} objects · ${formatShare(arc.share)}`;
+  const lineTotal = document.createElement('span');
+  lineTotal.textContent = `of ${formatCount(wheelComposition.total)} tracked objects`;
+  tip.append(strong, lineCount, lineTotal);
+  // Anchored at the slice's mid-angle (fixed per slice — never follows the pointer).
+  const rad = ((arc.midAngle - 90) * Math.PI) / 180;
+  const x = Math.max(8, Math.min(92, 50 + Math.cos(rad) * 66));
+  const y = Math.max(6, Math.min(94, 50 + Math.sin(rad) * 66));
+  tip.style.left = `${x.toFixed(1)}%`;
+  tip.style.top = `${y.toFixed(1)}%`;
+  tip.hidden = false;
+}
+
+function setWheelActive(key) {
+  const next = key && wheelGroupByKey(key) ? key : null;
+  wheelActiveKey = next;
+  for (const [k, node] of wheelSliceEls) {
+    if (k === next) node.classList.add('is-active');
+    else node.classList.remove('is-active');
+  }
+  for (const [k, node] of wheelLegendEls) {
+    if (k === next) node.classList.add('is-active');
+    else node.classList.remove('is-active');
+  }
+  const arc = next ? wheelArcs.find((a) => a.key === next) : null;
+  if (wheelHighlightEl) {
+    if (arc) {
+      wheelHighlightEl.setAttribute('d', arc.d);
+      wheelHighlightEl.classList.add('is-active');
+    } else {
+      wheelHighlightEl.setAttribute('d', '');
+      wheelHighlightEl.classList.remove('is-active');
+    }
+  }
+  updateWheelCenter(next);
+  updateWheelTooltip(next, arc || null);
+}
+
+function drawDonutChart() {
   const svg = el('donutSvg');
   const legend = el('donutLegend');
+  if (!svg || !legend) return;
+
+  wheelComposition = computeComposition(allObjects);
+  wheelArcs = buildCompositionArcs(wheelComposition);
+  wheelActiveKey = null;
+  wheelSliceEls = new Map();
+  wheelLegendEls = new Map();
+
   svg.replaceChildren();
   legend.replaceChildren();
 
-  const ns = 'http://www.w3.org/2000/svg';
-  const r = 56;
-  const cx = 77, cy = 77;
-  const circ = 2 * Math.PI * r;
-  let offset = 0;
+  const total = wheelComposition.total;
+  const { cx, cy, rInner, rOuter } = WHEEL_GEOMETRY;
 
-  groups.forEach((g) => {
-    const frac = g.count / total;
-    if (frac <= 0) return;
-    const len = frac * circ;
-    const circle = document.createElementNS(ns, 'circle');
-    circle.setAttribute('cx', String(cx));
-    circle.setAttribute('cy', String(cy));
-    circle.setAttribute('r', String(r));
-    circle.setAttribute('fill', 'none');
-    circle.setAttribute('stroke', g.color);
-    circle.setAttribute('stroke-width', '24');
-    circle.setAttribute('stroke-dasharray', `${Math.max(len - 1.5, 1)} ${circ}`);
-    circle.setAttribute('stroke-dashoffset', String(-offset));
-    circle.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
-    circle.setAttribute('class', 'ta-donut-slice');
-    circle.setAttribute('tabindex', '0');
-    circle.setAttribute('role', 'link');
-    circle.setAttribute('aria-label', `${g.label}: ${g.count.toLocaleString()} (${(frac * 100).toFixed(1)}%) — Open in Visualiser`);
-    const go = () => { window.location.href = `/visualiser?constellation=${encodeURIComponent(g.param)}`; };
-    circle.addEventListener('click', go);
-    circle.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
-    svg.append(circle);
-    offset += len;
+  // 1. Texture patterns — a second, non-colour cue for each category.
+  const defs = wheelSvgNode('defs');
+  for (const g of wheelComposition.groups) defs.append(buildWheelPattern(g.pattern, g.key));
+  svg.append(defs);
 
+  // 2. Backdrop track representing the full denominator (even when empty).
+  svg.append(wheelSvgNode('circle', {
+    cx,
+    cy,
+    r: (rInner + rOuter) / 2,
+    fill: 'none',
+    stroke: 'rgba(56,217,245,.1)',
+    'stroke-width': rOuter - rInner,
+    class: 'ta-wheel-track',
+    'aria-hidden': 'true'
+  }));
+
+  // 3. Slices: annular-sector <path> geometry computed once in JS.
+  //    Hover/focus never changes this geometry, so hit-testing cannot oscillate.
+  const textureGroup = wheelSvgNode('g', { 'pointer-events': 'none', 'aria-hidden': 'true', class: 'ta-wheel-textures' });
+  for (const arc of wheelArcs) {
+    const group = wheelGroupByKey(arc.key);
+    if (!group) continue;
+    const path = wheelSvgNode('path', {
+      d: arc.d,
+      fill: group.color,
+      class: 'ta-wheel-slice',
+      'data-wheel-key': group.key,
+      role: 'link',
+      tabindex: '0',
+      'aria-label': `${group.label}: ${formatCount(group.count)} objects, ${formatShare(arc.share)} of tracked catalogue — open in Visualiser`
+    });
+    path.addEventListener('click', () => openWheelGroup(group));
+    path.addEventListener('keydown', (e) => handleWheelSliceKeydown(e, group));
+    path.addEventListener('pointerenter', () => setWheelActive(group.key));
+    path.addEventListener('pointerleave', () => {
+      if (!wheelKeyHasFocus(group.key)) setWheelActive(null);
+    });
+    path.addEventListener('focus', () => setWheelActive(group.key));
+    path.addEventListener('blur', () => {
+      if (wheelActiveKey === group.key) setWheelActive(null);
+    });
+    svg.append(path);
+    wheelSliceEls.set(group.key, path);
+    textureGroup.append(wheelSvgNode('path', {
+      d: arc.d,
+      fill: `url(#${group.pattern})`,
+      class: 'ta-wheel-texture'
+    }));
+  }
+  svg.append(textureGroup);
+
+  // 4. Highlight outline overlay — pointer-transparent, drawn above the slices.
+  wheelHighlightEl = wheelSvgNode('path', {
+    d: '',
+    class: 'ta-wheel-highlight',
+    'aria-hidden': 'true',
+    fill: 'none'
+  });
+  svg.append(wheelHighlightEl);
+
+  // 5. Centre summary (live readout).
+  const centre = wheelSvgNode('g', { class: 'ta-wheel-center', 'aria-hidden': 'true' });
+  wheelCenterValueEl = wheelSvgNode('text', { id: 'wheelCenterValue', x: cx, y: cy - 2, 'text-anchor': 'middle', class: 'ta-wheel-center-value' });
+  wheelCenterLabelEl = wheelSvgNode('text', { id: 'wheelCenterLabel', x: cx, y: cy + 18, 'text-anchor': 'middle', class: 'ta-wheel-center-label' });
+  wheelCenterSubEl = wheelSvgNode('text', { id: 'wheelCenterSub', x: cx, y: cy + 33, 'text-anchor': 'middle', class: 'ta-wheel-center-sub' });
+  centre.append(wheelCenterValueEl, wheelCenterLabelEl, wheelCenterSubEl);
+  svg.append(centre);
+
+  // 6. Legend: name, count, share and a textured identifier swatch.
+  for (const g of wheelComposition.groups) {
+    if (g.count <= 0) continue;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ta-legend-btn';
-    btn.addEventListener('click', go);
+    btn.setAttribute('data-wheel-key', g.key);
+    btn.setAttribute('aria-label', `${g.label}: ${formatCount(g.count)} objects, ${formatShare(g.share)} — open in Visualiser`);
     const left = document.createElement('span');
     left.className = 'ta-legend-left';
     const sw = document.createElement('span');
-    sw.className = 'ta-legend-swatch';
+    sw.className = `ta-legend-swatch ta-legend-swatch-${g.key}`;
     sw.style.background = g.color;
     const name = document.createElement('span');
+    name.className = 'ta-legend-name';
     name.textContent = g.label;
     left.append(sw, name);
+    const metrics = document.createElement('span');
+    metrics.className = 'ta-legend-metrics';
+    const count = document.createElement('span');
+    count.className = 'ta-legend-count';
+    count.textContent = formatCount(g.count);
     const pct = document.createElement('span');
     pct.className = 'ta-legend-pct';
-    pct.textContent = `${(frac * 100).toFixed(1)}%`;
-    btn.append(left, pct);
+    pct.textContent = formatShare(g.share);
+    metrics.append(count, pct);
+    btn.append(left, metrics);
+    btn.addEventListener('click', () => openWheelGroup(g));
+    btn.addEventListener('pointerenter', () => setWheelActive(g.key));
+    btn.addEventListener('pointerleave', () => setWheelActive(null));
+    btn.addEventListener('focus', () => setWheelActive(g.key));
+    btn.addEventListener('blur', () => { if (wheelActiveKey === g.key) setWheelActive(null); });
     legend.append(btn);
-  });
+    wheelLegendEls.set(g.key, btn);
+  }
+  if (total === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'ta-legend-empty';
+    empty.textContent = 'No catalogue loaded — composition unavailable.';
+    legend.append(empty);
+  }
 
-  const centerText = document.createElementNS(ns, 'text');
-  centerText.setAttribute('x', String(cx));
-  centerText.setAttribute('y', String(cy - 2));
-  centerText.setAttribute('text-anchor', 'middle');
-  centerText.setAttribute('fill', '#f4fbff');
-  centerText.setAttribute('font-size', '18');
-  centerText.setAttribute('font-family', 'JetBrains Mono, monospace');
-  centerText.setAttribute('font-weight', '600');
-  centerText.textContent = allObjects.length >= 1000 ? `${(allObjects.length / 1000).toFixed(1)}k` : String(allObjects.length);
-  const centerSub = document.createElementNS(ns, 'text');
-  centerSub.setAttribute('x', String(cx));
-  centerSub.setAttribute('y', String(cy + 14));
-  centerSub.setAttribute('text-anchor', 'middle');
-  centerSub.setAttribute('fill', '#7e98b0');
-  centerSub.setAttribute('font-size', '10');
-  centerSub.setAttribute('font-family', 'Inter, sans-serif');
-  centerSub.textContent = 'objects';
-  svg.append(centerText, centerSub);
+  updateWheelCenter(null);
+  updateWheelTooltip(null, null);
 }
 
 function redrawAlt(hoverIdx = -1) {
