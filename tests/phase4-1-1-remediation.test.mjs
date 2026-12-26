@@ -80,13 +80,28 @@ describe('Phase 4.1.1 A1 (M7): Fallback object & status classification', () => {
     assert.equal(classified.length, 3);
     const byId = Object.fromEntries(classified.map((r) => [r.id, r]));
     assert.equal(byId['90002'].objectType, 'ROCKET BODY');
-    assert.equal(byId['90002'].status, 'Inactive');
+    assert.equal(byId['90002'].status, 'Unknown');
     assert.equal(byId['90002'].objectTypeSource, 'inferred-from-name');
-    assert.equal(byId['90002'].statusSource, 'inferred-from-type');
+    assert.equal(byId['90002'].statusSource, 'unavailable');
     assert.equal(byId['90003'].objectType, 'DEBRIS');
-    assert.equal(byId['90003'].status, 'Inactive');
+    assert.equal(byId['90003'].status, 'Unknown');
+    assert.equal(byId['90003'].objectTypeSource, 'inferred-from-name');
+    assert.equal(byId['90003'].statusSource, 'unavailable');
     assert.equal(byId['25544'].objectType, 'UNKNOWN');
     assert.equal(byId['25544'].status, 'Unknown');
+    assert.equal(byId['25544'].statusSource, 'unavailable');
+
+    // Direct regression check: missing provider operational status must never convert objectType into Inactive
+    assert.equal(classify.classifyStatus('', 'DEBRIS'), 'Unknown');
+    assert.equal(classify.classifyStatus('', 'ROCKET BODY'), 'Unknown');
+    assert.equal(classify.classifyStatus(null, 'PAYLOAD'), 'Unknown');
+    assert.equal(classify.classifyStatus(undefined, 'UNKNOWN'), 'Unknown');
+    assert.equal(classify.classifyStatus('+', 'PAYLOAD'), 'Operational');
+    assert.equal(classify.classifyStatus('-', 'PAYLOAD'), 'Defunct');
+    assert.equal(classify.classifyStatus('P', 'PAYLOAD'), 'Partially Operational');
+    assert.equal(classify.classifyStatus('B', 'PAYLOAD'), 'Backup / Standby');
+    assert.equal(classify.classifyStatus('S', 'PAYLOAD'), 'Spare');
+    assert.equal(classify.classifyStatus('X', 'PAYLOAD'), 'Extended Mission');
 
     // Payload status accounting reconciles and keeps Unknown distinct from Defunct/Inactive
     const breakdown = computePayloadStatusBreakdown([
