@@ -7,6 +7,7 @@ export const LEARN_LEVEL_KEY = 'orbital:learnLevel';
 export const LEARN_MISSION_KEY = 'orbital:learnMission';
 export const LEARN_CHECKS_KEY = 'orbital:learnChecks';
 export const LEARN_COMPANION_KEY = 'orbital:learnCompanion';
+export const LEARN_INVITE_KEY = 'orbital:learnInvite';
 
 const DEFAULT_MISSION_STATE = Object.freeze({
   activeMissionId: null,
@@ -132,13 +133,26 @@ export function createLearnStore(storageOverride = undefined) {
     }
   };
 
+  const getInviteState = () => {
+    const raw = readStr(LEARN_INVITE_KEY);
+    if (!raw) return { dismissed: false };
+    try {
+      const parsed = JSON.parse(raw);
+      return { dismissed: Boolean(parsed?.dismissed) };
+    } catch {
+      return { dismissed: false };
+    }
+  };
+
   const snapshot = () => ({
     mode: getMode(),
     learnEnabled: isLearnMode(),
+    modeChosen: readStr(LEARN_MODE_KEY) !== null,
     explainLevel: getExplainLevel(),
     mission: getMissionState(),
     checks: getChecksMap(),
-    companion: getCompanionPrefs()
+    companion: getCompanionPrefs(),
+    invite: getInviteState()
   });
 
   const emit = () => {
@@ -334,6 +348,21 @@ export function createLearnStore(storageOverride = undefined) {
       if (hasSaved && cur.proactive === next) return snapshot();
       writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, proactive: next }));
       return emit();
+    },
+    isLearnInviteDismissed() {
+      return getInviteState().dismissed;
+    },
+    dismissLearnInvite() {
+      if (getInviteState().dismissed) return snapshot();
+      writeStr(LEARN_INVITE_KEY, JSON.stringify({ dismissed: true }));
+      return emit();
+    },
+    hasChosenMode() {
+      return readStr(LEARN_MODE_KEY) !== null;
+    },
+    /** True only for a fresh visitor who has neither activated learning nor dismissed the invitation. */
+    shouldShowLearnInvite() {
+      return !isLearnMode() && !getInviteState().dismissed && readStr(LEARN_MODE_KEY) === null;
     },
     snapshot,
     subscribe(cb) {
