@@ -2789,6 +2789,12 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
 .kc-fb-ring-2{stroke:#8b7cff;opacity:.55}
 .kc-fb-core{fill:#7fe9ff}
 .kc-fb-node{fill:#e8f9ff}
+.kc-fb-dial{fill:none;stroke:#2f7ea0;stroke-width:1.4;opacity:.65}
+.kc-fb-tick{stroke:#6fcfe8;stroke-width:.9;opacity:.5}
+.kc-fb-tick-major{stroke:#9fe8fb;stroke-width:1.2;opacity:.8}
+.kc-fb-dial-face{fill:rgba(5,16,30,.9);stroke:#38d7f5;stroke-width:.9;opacity:.7}
+.kc-fb-hand{stroke:#dff8ff;stroke-width:1.3;stroke-linecap:round;opacity:.85}
+.kc-fb-pupil{fill:#f4fdff}
 .kc-avatar[data-state="idle"] .kc-fb-core{fill:#7fe9ff}
 .kc-avatar[data-state="attention"] .kc-fb-glow{fill:rgba(56,217,245,.3)}
 .kc-avatar[data-state="thinking"] .kc-fb-ring{stroke-dasharray:4 3}
@@ -2827,33 +2833,112 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
 .kc-launcher:focus-visible{outline:2px solid var(--cr-cyan);outline-offset:2px}
 .kc-launcher-label{white-space:nowrap}
 
-/* First-visit invitation — subtle, bottom-right, never modal, never auto-activates */
+/* First-visit invitation — a celestial signal discovered at the edge of the interface.
+   Compact by default on tight layouts; expands as a quiet orbital whisper card on intent.
+   Never modal, never auto-activates learning, and never covers primary controls. */
 .eu-invite{
   position:fixed;
+  z-index:54;
   right:16px;
   bottom:16px;
-  z-index:54;
-  width:min(330px,calc(100vw - 24px));
   display:flex;
-  align-items:flex-start;
-  gap:10px;
-  padding:12px 12px 12px 10px;
-  border-radius:16px;
+  align-items:center;
+  gap:9px;
+  max-width:calc(100vw - 24px);
+  width:auto;
+  padding:6px 11px 6px 7px;
+  border-radius:999px;
   border:1px solid rgba(56,217,245,.3);
-  background:linear-gradient(150deg,rgba(7,22,40,.96),rgba(4,12,24,.97));
-  backdrop-filter:blur(14px);
-  -webkit-backdrop-filter:blur(14px);
-  box-shadow:0 16px 40px rgba(0,0,0,.5);
+  background:linear-gradient(150deg,rgba(7,22,40,.95),rgba(4,11,22,.97));
+  backdrop-filter:blur(16px);
+  -webkit-backdrop-filter:blur(16px);
+  box-shadow:0 16px 44px rgba(0,0,0,.48),0 0 0 1px rgba(255,255,255,.02) inset;
   box-sizing:border-box;
+  transition:width .22s ease,border-radius .22s ease,padding .22s ease,border-color .22s ease;
 }
 .eu-invite[hidden]{display:none}
+.eu-invite:hover{border-color:rgba(56,217,245,.52)}
 .eu-invite .kc-avatar{flex:0 0 auto}
-.eu-invite-content{flex:1 1 auto;min-width:0;display:grid;gap:4px}
-.eu-invite-body{display:grid;gap:2px}
-.eu-invite-title{font-size:12.5px;font-weight:600;color:#f3f9fd}
-.eu-invite-text{margin:0;font-size:11.5px;line-height:1.4;color:#a9c3d8}
-.eu-invite-actions{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
-.eu-invite-actions .cr-btn-primary{min-height:28px}
+.eu-signal-beacon{
+  display:inline-flex;
+  align-items:center;
+  gap:9px;
+  padding:0;
+  border:0;
+  background:none;
+  color:inherit;
+  font:inherit;
+  cursor:pointer;
+  flex:0 0 auto;
+  border-radius:999px;
+  text-align:left;
+}
+.eu-signal-beacon:focus-visible{outline:2px solid var(--cr-cyan);outline-offset:4px}
+.eu-signal-stage{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:44px;height:44px}
+.eu-signal-rings{position:absolute;inset:-7px;border-radius:50%;pointer-events:none}
+.eu-signal-rings::before,
+.eu-signal-rings::after{content:'';position:absolute;border-radius:50%;border:1px solid rgba(56,217,245,.28);box-sizing:border-box}
+.eu-signal-rings::before{inset:6px;border-color:rgba(56,217,245,.34);transform:rotate(-22deg) scaleY(.42);animation:eu-signal-orbit 18s linear infinite}
+.eu-signal-rings::after{inset:1px;border-color:rgba(178,120,255,.24);transform:rotate(36deg) scaleY(.34);animation:eu-signal-orbit-rev 26s linear infinite}
+.eu-signal-stage::after{
+  content:'';
+  position:absolute;
+  top:1px;
+  right:1px;
+  width:4px;
+  height:4px;
+  border-radius:50%;
+  background:#c8f6ff;
+  box-shadow:0 0 8px rgba(56,217,245,.9);
+  opacity:.7;
+  animation:eu-signal-spark 4.6s ease-in-out infinite;
+  pointer-events:none;
+}
+@keyframes eu-signal-orbit{from{transform:rotate(-22deg) scaleY(.42)}to{transform:rotate(338deg) scaleY(.42)}}
+@keyframes eu-signal-orbit-rev{from{transform:rotate(36deg) scaleY(.34)}to{transform:rotate(-324deg) scaleY(.34)}}
+@keyframes eu-signal-spark{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:.95;transform:scale(1.12)}}
+.eu-signal-beacon-copy{display:grid;gap:2px;text-align:left;white-space:nowrap}
+.eu-signal-kicker{font:600 8px/1.25 var(--cr-mono);letter-spacing:.16em;color:#79d4ec;text-transform:uppercase}
+.eu-signal-beacon-label{font:600 11.5px/1.2 var(--cr-sans);color:#eff9fe}
+.eu-invite-content{display:grid;gap:3px;flex:1 1 auto;min-width:0}
+.eu-invite-body{display:grid;gap:1px}
+.eu-invite-title{font-size:12px;line-height:1.25;font-weight:600;color:#f3f9fd;letter-spacing:.01em}
+.eu-invite-text{margin:0;font-size:10.5px;line-height:1.32;color:#a9c3d8}
+.eu-invite-actions{display:flex;align-items:center;gap:5px;margin-top:1px}
+.eu-invite-actions .cr-btn-primary{min-height:23px;padding:0 10px;font-size:10.5px}
+.eu-invite-dismiss{min-height:23px;width:23px;padding:0;line-height:1}
+.eu-invite[data-open="false"]{padding:5px 12px 5px 6px}
+.eu-invite[data-open="false"] .eu-invite-content{display:none}
+.eu-invite[data-open="true"]{padding:5px 9px;width:min(310px,calc(100vw - 24px));align-items:flex-start;border-radius:16px}
+.eu-invite[data-open="true"] .eu-signal-beacon-copy{display:none}
+.eu-invite[data-open="true"] .eu-signal-stage{width:44px;height:44px;margin-top:2px}
+
+/* Visualiser: the signal sits in the quiet bottom-left corner, clear of the
+   filter rail, the orbital clock dock and the object-inspector rail. */
+html[data-eu-module="visualiser"] .eu-invite{left:18px;right:auto;bottom:2px}
+html[data-eu-module="visualiser"] .eu-invite[data-open="true"]{width:314px}
+@media(min-width:1200px) and (max-width:1359px){
+  html[data-eu-module="visualiser"] .eu-invite[data-open="true"]{width:268px;padding:6px 8px}
+  html[data-eu-module="visualiser"] .eu-invite-title{font-size:11.5px}
+  html[data-eu-module="visualiser"] .eu-invite-text{font-size:10px}
+}
+@media(max-width:1199px){
+  html[data-eu-module="visualiser"] .eu-invite{left:12px;right:auto;bottom:12px}
+  .eu-invite[data-open="false"] .eu-signal-kicker{display:none}
+  .eu-invite[data-open="false"] .eu-signal-beacon-label{font-size:10px}
+  .eu-invite[data-open="false"]{padding:4px 8px 4px 4px;gap:5px}
+}
+/* Fine-pointer hover peek for collapsed signals (touch users tap instead). */
+@media(hover:hover) and (pointer:fine){
+  .eu-invite[data-open="false"]:hover{
+    width:min(310px,calc(100vw - 24px));
+    padding:5px 9px;
+    align-items:flex-start;
+    border-radius:16px;
+  }
+  .eu-invite[data-open="false"]:hover .eu-invite-content{display:grid}
+  .eu-invite[data-open="false"]:hover .eu-signal-beacon-copy{display:none}
+}
 
 /* AI Analyst intelligence band — the same character hosts the Analyst */
 .ai-intel-band{
@@ -2889,7 +2974,8 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
   .kc-launcher-label{display:none}
   .kc-avatar-md{width:36px;height:36px}
   .kc-avatar-xl{width:56px;height:56px}
-  .eu-invite{right:12px;left:12px;bottom:12px;width:auto}
+  .eu-invite{right:auto;left:12px;bottom:12px;max-width:calc(100vw - 24px)}
+  .eu-invite[data-open="true"]{width:calc(100vw - 24px)}
   .ai-intel-band{gap:9px;padding:8px 10px}
   .ai-intel-status{font-size:11.5px}
 }
@@ -2901,6 +2987,8 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
   .kc-avatar *{animation:none!important}
   .kc-avatar .kc-avatar-svg{animation:none!important}
   .kc-launcher{transition:none}
+  .eu-invite{transition:none}
+  .eu-signal-rings::before,.eu-signal-rings::after,.eu-signal-stage::after{animation:none!important}
   .ai-intel-band{transition:none}
 }
 

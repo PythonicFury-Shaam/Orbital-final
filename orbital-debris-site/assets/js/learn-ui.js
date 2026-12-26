@@ -317,6 +317,7 @@ function mountTopbarToggle() {
   modeToggleBtn.append(dot, textFull, textShort);
   modeToggleBtn.addEventListener('click', () => {
     learnStore.toggleLearnMode();
+    if (learnStore.isLearnMode()) signalCompanion({ state: COMPANION_STATES.ATTENTION, ttlMs: 1500 });
   });
 
   const homeLink = wrap.querySelector('.cr-home-link');
@@ -584,13 +585,20 @@ function mountLearnInvite() {
   if (learnInviteEl || typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return;
   learnInviteEl = mk('aside', {
     id: 'euLearnInvite',
-    className: 'eu-invite',
+    className: 'eu-invite eu-signal',
     role: 'region',
     'aria-label': 'Learn as You Explore invitation',
     hidden: true
   });
   document.body.append(learnInviteEl);
   renderLearnInvite();
+}
+
+function inviteWideDefault() {
+  try {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(min-width: 1200px) and (min-height: 660px)').matches;
+  } catch { return false; }
 }
 
 function renderLearnInvite() {
@@ -609,28 +617,50 @@ function renderLearnInvite() {
   if (!learnInviteEl.hidden && learnInviteEl.children && learnInviteEl.children.length) return;
   learnInviteEl.hidden = false;
   learnInviteEl.replaceChildren();
+  learnInviteEl.dataset.open = inviteWideDefault() ? 'true' : 'false';
 
+  // A small celestial signal: the shared ORBITAL Intelligence inside a quiet
+  // orbital mechanism, with a whisper of copy — discovered, never advertised.
   const preview = createCompanionAvatar(document, { state: COMPANION_STATES.IDLE, size: 'md' });
+  const rings = mk('span', { className: 'eu-signal-rings', 'aria-hidden': 'true' });
+  const beacon = mk('button', {
+    type: 'button',
+    id: 'euInviteBeaconBtn',
+    className: 'eu-signal-beacon',
+    'aria-expanded': learnInviteEl.dataset.open === 'true' ? 'true' : 'false',
+    'aria-controls': 'euInviteCard',
+    'aria-label': `${LEARN_INVITE_COPY.title} ${LEARN_INVITE_COPY.body} Open the learning invitation`
+  });
+  const beaconCopy = mk('span', { className: 'eu-signal-beacon-copy' });
+  beaconCopy.append(
+    mk('span', { className: 'eu-signal-kicker' }, LEARN_INVITE_COPY.kicker),
+    mk('span', { className: 'eu-signal-beacon-label' }, LEARN_INVITE_COPY.title)
+  );
+  const beaconStage = mk('span', { className: 'eu-signal-stage', 'aria-hidden': 'true' });
+  beaconStage.append(rings, preview || mk('span', {}));
+  beacon.append(beaconStage, beaconCopy);
+
   const body = mk('div', { className: 'eu-invite-body' });
   body.append(
-    mk('strong', { className: 'eu-invite-title' }, LEARN_INVITE_COPY.title),
+    mk('strong', { id: 'euInviteTitle', className: 'eu-invite-title' }, LEARN_INVITE_COPY.title),
     mk('p', { className: 'eu-invite-text' }, LEARN_INVITE_COPY.body)
   );
   const actions = mk('div', { className: 'eu-invite-actions' });
   const acceptBtn = mk('button', {
     type: 'button',
     id: 'euInviteAcceptBtn',
-    className: 'cr-btn cr-btn-sm cr-btn-primary eu-btn-nowrap'
+    className: 'cr-btn cr-btn-sm cr-btn-primary eu-btn-nowrap eu-invite-accept'
   }, LEARN_INVITE_COPY.accept);
   acceptBtn.addEventListener('click', () => {
     // Explicit activation only — the compact Kepler dock appears, expandable on request.
     learnStore.setLearnMode(true);
+    signalCompanion({ state: COMPANION_STATES.ATTENTION, ttlMs: 1500 });
     try { guidanceBarEl?.querySelector?.('#euCompanionExpandBtn')?.focus?.(); } catch {}
   });
   const dismissBtn = mk('button', {
     type: 'button',
     id: 'euInviteDismissBtn',
-    className: 'cr-btn cr-btn-sm eu-comp-icon-btn',
+    className: 'cr-btn cr-btn-sm eu-comp-icon-btn eu-invite-dismiss',
     'aria-label': 'Dismiss the Learn as You Explore invitation',
     title: 'Dismiss — learning stays off; you can still turn it on from the top bar'
   }, '×');
@@ -639,9 +669,37 @@ function renderLearnInvite() {
     try { document.getElementById?.('euLearnToggleBtn')?.focus?.(); } catch {}
   });
   actions.append(acceptBtn, dismissBtn);
-  const content = mk('div', { className: 'eu-invite-content' });
+  const content = mk('div', { id: 'euInviteCard', className: 'eu-invite-content' });
   content.append(body, actions);
-  learnInviteEl.append(preview || mk('span', {}), content);
+  learnInviteEl.append(beacon, content);
+
+  const setOpen = (open) => {
+    learnInviteEl.dataset.open = open ? 'true' : 'false';
+    beacon.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+  beacon.addEventListener('click', () => {
+    const next = learnInviteEl.dataset.open !== 'true';
+    setOpen(next);
+    if (next) { try { acceptBtn.focus?.(); } catch {} }
+    else { try { beacon.focus?.(); } catch {} }
+  });
+  // Keyboard users can always reveal the full card; focus moving into the
+  // card keeps it open. Hover peek is CSS-only on wide pointers (see modules.css).
+  learnInviteEl.addEventListener('focusin', (event) => {
+    // Focusing the signal itself leaves it collapsed until activated; focus landing
+    // on the revealed card (or returning into it) keeps the card open.
+    if (event?.target?.id === 'euInviteBeaconBtn' && learnInviteEl.dataset.open !== 'true') return;
+    setOpen(true);
+  });
+  learnInviteEl.addEventListener('focusout', (event) => {
+    const next = event?.relatedTarget;
+    if (next && learnInviteEl.contains?.(next)) return;
+    if (!inviteWideDefault()) setOpen(false);
+  });
+  learnInviteEl.addEventListener('pointerdown', () => {
+    if (inviteWideDefault()) return;
+    if (learnInviteEl.dataset.open !== 'true') setOpen(true);
+  });
 }
 
 function mountCompanionLauncher() {
@@ -716,7 +774,10 @@ function renderGuidanceStrip() {
       'aria-label': `Open ${COMPANION_NAME} — expand the learning companion`,
       title: 'Expand the learning companion'
     }, 'Open');
-    expandBtn.addEventListener('click', () => learnStore.setCompanionMinimized(false));
+    expandBtn.addEventListener('click', () => {
+      learnStore.setCompanionMinimized(false);
+      pulseIntelligence(COMPANION_STATES.ATTENTION, 1200);
+    });
     const miniDismissBtn = mk('button', {
       type: 'button',
       className: 'cr-btn cr-btn-sm eu-comp-icon-btn',
@@ -1301,6 +1362,7 @@ function renderMissionsView() {
         : (prog.isComplete ? 0 : (firstUnresolvedIdx >= 0 ? firstUnresolvedIdx : 0));
       learnStore.setLearnMode(true);
       learnStore.startMission(m.id, startIdx);
+      signalCompanion({ state: COMPANION_STATES.ATTENTION, ttlMs: 1600 });
       closeDrawer();
       const targetStep = m.steps[startIdx];
       if (targetStep && targetStep.module !== currentModule) {
@@ -1505,6 +1567,7 @@ function renderMissionCard() {
       const nextBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm' }, `Next: ${nextM.code}`);
       nextBtn.addEventListener('click', () => {
         learnStore.startMission(nextM.id, 0);
+        signalCompanion({ state: COMPANION_STATES.ATTENTION, ttlMs: 1600 });
         if (nextM.module !== currentModule) window.location.href = nextM.startHref;
       });
       actions.append(nextBtn);
@@ -1757,6 +1820,11 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
     return;
   }
   initialized = true;
+  try {
+    if (typeof document !== 'undefined' && document.documentElement?.setAttribute) {
+      document.documentElement.setAttribute('data-eu-module', currentModule);
+    }
+  } catch {}
   lastEventName = 'init';
   lastEventDetail = {};
   challengeOverrideId = null;

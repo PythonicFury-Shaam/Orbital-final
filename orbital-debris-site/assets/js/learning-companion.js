@@ -108,9 +108,10 @@ export function shouldShowLearnInvite(input = {}) {
 }
 
 export const LEARN_INVITE_COPY = Object.freeze({
+  kicker: 'FIRST TIME IN ORBIT?',
   title: 'New to ORBITAL?',
-  body: 'Discover the platform as you explore with Learn as You Explore.',
-  accept: 'Learn as You Explore',
+  body: "Discover how to explore Earth's orbital environment.",
+  accept: 'Learn as You Explore →',
   dismiss: 'Dismiss'
 });
 
