@@ -6,6 +6,9 @@ const DEFAULT_MODEL = 'gemini-helium';
 // Optional single fallback tried once on HTTP 429. Off unless GEMINI_FALLBACK_MODEL is set,
 // so no second billable call happens by default. Example: gemini-3.5-flash-lite.
 const FALLBACK_MODEL = (process.env.GEMINI_FALLBACK_MODEL || '').trim() || null;
+const STREAM_TIMEOUT_MS = 48000;
+const ANALYZE_TIMEOUT_MS = 28000;
+const MIN_FALLBACK_BUDGET_MS = 3000;
 
 const SYSTEM_INSTRUCTION = [
   'You are the ORBITAL Aerospace Analyst, a concise, scientifically rigorous astrodynamics assistant inside ORBITAL.',
@@ -250,11 +253,95 @@ function resolveEnvironment(mode, sanitizedContext) {
   return 'observed';
 }
 
+const HOUR_MS = 3600000;
+const LIVE_MAX_SOURCE_AGE_H = 6;
+const RECENT_MAX_SOURCE_AGE_H = 24;
+const LIVE_MAX_MEDIAN_AGE_H = 72;
+const STALE_MEDIAN_AGE_H = 14 * 24;
+const STALE_SHARE_THRESHOLD = 0.25;
+
+function parseMetricNum(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function resolveAiDataState(summary, status, nowMs = Date.now()) {
+  if (!summary) return { dataState: 'unavailable', freshnessState: 'UNKNOWN', reasons: [] };
+  const source = summary.source || status?.source || 'unavailable';
+  if (source !== 'keeptrack') {
+    return { dataState: source || 'unavailable', freshnessState: 'UNKNOWN', reasons: [] };
+  }
+
+  const reasons = [];
+  const rawSourceUpdatedAt = summary.sourceUpdatedAt ?? status?.sourceUpdatedAt ?? null;
+  const sourceMs = rawSourceUpdatedAt ? Date.parse(String(rawSourceUpdatedAt)) : NaN;
+  let sourceFreshness = 'UNKNOWN';
+  if (!Number.isFinite(sourceMs)) {
+    reasons.push('Upstream sourceUpdatedAt timestamp is unavailable.');
+  } else if (sourceMs - nowMs > HOUR_MS) {
+    reasons.push('Upstream sourceUpdatedAt timestamp is in the future and treated as unknown.');
+  } else {
+    const ageH = Math.max(0, (nowMs - sourceMs) / HOUR_MS);
+    if (ageH <= LIVE_MAX_SOURCE_AGE_H) sourceFreshness = 'LIVE';
+    else if (ageH <= RECENT_MAX_SOURCE_AGE_H) {
+      sourceFreshness = 'RECENT';
+      reasons.push(`Upstream source data was updated ${ageH.toFixed(1)}h ago.`);
+    } else {
+      sourceFreshness = 'STALE';
+      reasons.push(`Upstream source data is stale (updated ${(ageH / 24).toFixed(1)}d ago).`);
+    }
+  }
+
+  const medianNum = parseMetricNum(summary.medianTleAgeHours ?? status?.medianTleAgeHours);
+  const staleNum = parseMetricNum(summary.staleTleCount ?? status?.staleTleCount);
+  const totalNum = parseMetricNum(summary.totalObjects ?? status?.totalObjects);
+  const hasMedian = Number.isFinite(medianNum) && medianNum >= 0;
+  const hasStaleShare = Number.isFinite(staleNum) && staleNum >= 0 && Number.isFinite(totalNum) && totalNum > 0 && staleNum <= totalNum;
+  const staleShare = hasStaleShare ? staleNum / totalNum : null;
+
+  let elementFreshness = 'UNKNOWN';
+  if (hasMedian || hasStaleShare) {
+    if ((hasMedian && medianNum > STALE_MEDIAN_AGE_H) || (hasStaleShare && staleShare >= STALE_SHARE_THRESHOLD)) {
+      elementFreshness = 'STALE';
+      if (hasMedian && medianNum > STALE_MEDIAN_AGE_H) {
+        reasons.push(`Median orbital element age is ${(medianNum / 24).toFixed(1)}d (>14d threshold).`);
+      }
+      if (hasStaleShare && staleShare >= STALE_SHARE_THRESHOLD) {
+        reasons.push(`${(staleShare * 100).toFixed(1)}% of usable elements are older than 14 days.`);
+      }
+    } else if (!hasMedian || !hasStaleShare) {
+      elementFreshness = 'UNKNOWN';
+      reasons.push('Orbital element freshness evidence is incomplete (requires both median age and stale share).');
+    } else if (medianNum > LIVE_MAX_MEDIAN_AGE_H) {
+      elementFreshness = 'RECENT';
+      reasons.push(`Median orbital element age is ${(medianNum / 24).toFixed(1)}d.`);
+    } else {
+      elementFreshness = 'LIVE';
+    }
+  } else {
+    reasons.push('Orbital element epoch freshness metrics are unavailable.');
+  }
+
+  let freshnessState;
+  if (sourceFreshness === 'STALE' || elementFreshness === 'STALE') freshnessState = 'STALE';
+  else if (sourceFreshness === 'UNKNOWN' || elementFreshness === 'UNKNOWN') freshnessState = 'UNKNOWN';
+  else if (sourceFreshness === 'RECENT' || elementFreshness === 'RECENT') freshnessState = 'RECENT';
+  else freshnessState = 'LIVE';
+
+  let dataState;
+  if (freshnessState === 'STALE') dataState = 'stale';
+  else if (freshnessState === 'UNKNOWN') dataState = status?.cacheHit ? 'cached-unverified' : 'unverified';
+  else if (freshnessState === 'RECENT') dataState = status?.cacheHit ? 'cached-recent' : 'recent';
+  else dataState = status?.cacheHit ? 'cached' : 'live';
+
+  return { dataState, freshnessState, reasons };
+}
+
 function buildProvenanceFlags(mode, summary, status, sanitizedContext, verifiedObjects, nowMs = Date.now()) {
   const environment = resolveEnvironment(mode, sanitizedContext);
-  const dataState = !summary
-    ? 'unavailable'
-    : (status?.source === 'keeptrack' ? (status?.cacheHit ? 'cached' : 'live') : (status?.source || 'unavailable'));
+  const { dataState, freshnessState, reasons: freshnessReasons } = resolveAiDataState(summary, status, nowMs);
 
   const staleObjectIds = [];
   const missingOrUnavailable = ['covariance matrices (operational Pc unavailable)'];
@@ -265,6 +352,10 @@ function buildProvenanceFlags(mode, summary, status, sanitizedContext, verifiedO
     warnings.push('Server catalogue cache is currently unavailable.');
   } else if (status?.source === 'celestrak-fallback') {
     warnings.push('Using CelesTrak GP Stations fallback catalogue rather than full KeepTrack V4 dataset.');
+  } else if (freshnessState === 'STALE' || freshnessState === 'UNKNOWN') {
+    for (const r of freshnessReasons) {
+      if (!warnings.includes(r)) warnings.push(r);
+    }
   }
 
   const verifiedList = Array.isArray(verifiedObjects) ? verifiedObjects : [];
@@ -289,6 +380,8 @@ function buildProvenanceFlags(mode, summary, status, sanitizedContext, verifiedO
   addReq(sanitizedContext?.selectedObject?.id);
   addReq(sanitizedContext?.objectA?.id);
   addReq(sanitizedContext?.objectB?.id);
+  addReq(sanitizedContext?.activePairScreening?.objectA?.id);
+  addReq(sanitizedContext?.activePairScreening?.objectB?.id);
   addReq(sanitizedContext?.reportedConjunction?.sat1);
   addReq(sanitizedContext?.reportedConjunction?.sat2);
   for (const id of requestedIds) {
@@ -357,10 +450,12 @@ function buildScopedSummary(mode, summary, status) {
       totalObjects: null
     };
   }
+  const { dataState } = resolveAiDataState(summary, status);
   const base = {
     source: summary.source,
-    dataState: status.cacheHit ? 'cached' : 'live',
+    dataState,
     fetchedAt: summary.fetchedAt,
+    sourceUpdatedAt: summary.sourceUpdatedAt ?? status?.sourceUpdatedAt ?? null,
     totalObjects: summary.totalObjects,
     medianTleAgeHours: summary.medianTleAgeHours,
     staleTleCount: summary.staleTleCount
@@ -545,7 +640,8 @@ function classifyTerminalStatus(status) {
     : null;
 }
 
-function classifyUpstreamError(error) {
+function classifyUpstreamError(error, modelName = DEFAULT_MODEL) {
+  const effectiveModel = typeof modelName === 'string' && modelName.trim() ? modelName.trim() : DEFAULT_MODEL;
   const message = error instanceof Error
     ? error.message
     : (typeof error?.message === 'string' && error.message ? error.message : String(error || 'Unknown upstream AI error'));
@@ -589,7 +685,7 @@ function classifyUpstreamError(error) {
       upstreamStatus,
       code: 'MODEL_UNAVAILABLE',
       retryable: false,
-      message: `Requested AI model (${DEFAULT_MODEL}) is currently unavailable.`
+      message: `Requested AI model (${effectiveModel}) is currently unavailable.`
     };
   }
   if (
@@ -779,6 +875,7 @@ async function handleAnalyze(req, res) {
     res.on('close', onClose);
     res.on('error', onResError);
 
+    const streamDeadlineMs = Date.now() + STREAM_TIMEOUT_MS;
     const totalTimer = setTimeout(() => {
       abortController.abort(new Error('Upstream AI stream timeout'));
     }, 48000);
@@ -828,16 +925,40 @@ async function handleAnalyze(req, res) {
           });
           break;
         } catch (err) {
+          const remainingMs = streamDeadlineMs - Date.now();
           if (!clientClosed && !abortController.signal.aborted && FALLBACK_MODEL
-              && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429) {
+              && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429
+              && remainingMs >= MIN_FALLBACK_BUDGET_MS) {
+            const fromModel = currentModel;
             currentModel = FALLBACK_MODEL;
             maxAttempts = Math.max(maxAttempts, attempt + 1);
+            logAiEvent('warn', {
+              event: 'ai_analyst_fallback',
+              requestId,
+              route: '/api/ai/stream',
+              stream: true,
+              fromModel,
+              toModel: currentModel,
+              model: currentModel,
+              mode,
+              thinkingLevel,
+              dataState,
+              attempt,
+              warmMs,
+              upstreamMs: Date.now() - upstreamStartMs,
+              totalMs: Date.now() - reqStartMs,
+              remainingMs,
+              upstreamStatus: 429,
+              errorCode: 'RATE_LIMIT',
+              errorName: sanitizeLogMessage(err?.name || '', 64) || null,
+              errorMessage: sanitizeLogMessage(err)
+            });
             continue;
           }
           if (clientClosed || abortController.signal.aborted || attempt >= maxAttempts || currentModel === FALLBACK_MODEL || !isTransientError(err)) {
             throw err;
           }
-          const retryInfo = classifyUpstreamError(err);
+          const retryInfo = classifyUpstreamError(err, currentModel);
           logAiEvent('warn', {
             event: 'ai_analyst_retry',
             requestId,
@@ -923,7 +1044,7 @@ async function handleAnalyze(req, res) {
         const terminalFailure = classifyTerminalStatus(lastInteractionStatus);
         if (abortController.signal.aborted) {
           const abortReason = abortController.signal.reason || new Error('Upstream AI stream timeout');
-          const info = classifyUpstreamError(abortReason);
+          const info = classifyUpstreamError(abortReason, currentModel);
           logAiEvent('error', {
             event: 'ai_analyst_error',
             requestId,
@@ -954,7 +1075,7 @@ async function handleAnalyze(req, res) {
             requestId
           });
         } else if (streamError) {
-          const info = classifyUpstreamError(streamError);
+          const info = classifyUpstreamError(streamError, currentModel);
           logAiEvent('error', {
             event: 'ai_analyst_error',
             requestId,
@@ -1062,7 +1183,7 @@ async function handleAnalyze(req, res) {
       }
     } catch (error) {
       if (!clientClosed) {
-        const info = classifyUpstreamError(error);
+        const info = classifyUpstreamError(error, currentModel);
         logAiEvent('error', {
           event: 'ai_analyst_error',
           requestId,
@@ -1104,6 +1225,7 @@ async function handleAnalyze(req, res) {
 
   // --- NON-STREAMING JSON PATH (backward compatible) ---
   const abortController = new AbortController();
+  const analyzeDeadlineMs = Date.now() + ANALYZE_TIMEOUT_MS;
   const timer = setTimeout(() => abortController.abort(new Error('Upstream AI request timeout')), 28000);
   let attempt = 0;
   let maxAttempts = 2;
@@ -1126,16 +1248,40 @@ async function handleAnalyze(req, res) {
         });
         break;
       } catch (err) {
+        const remainingMs = analyzeDeadlineMs - Date.now();
         if (!abortController.signal.aborted && FALLBACK_MODEL
-            && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429) {
+            && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429
+            && remainingMs >= MIN_FALLBACK_BUDGET_MS) {
+          const fromModel = currentModel;
           currentModel = FALLBACK_MODEL;
           maxAttempts = Math.max(maxAttempts, attempt + 1);
+          logAiEvent('warn', {
+            event: 'ai_analyst_fallback',
+            requestId,
+            route: '/api/ai/analyze',
+            stream: false,
+            fromModel,
+            toModel: currentModel,
+            model: currentModel,
+            mode,
+            thinkingLevel,
+            dataState,
+            attempt,
+            warmMs,
+            upstreamMs: Date.now() - upstreamStartMs,
+            totalMs: Date.now() - reqStartMs,
+            remainingMs,
+            upstreamStatus: 429,
+            errorCode: 'RATE_LIMIT',
+            errorName: sanitizeLogMessage(err?.name || '', 64) || null,
+            errorMessage: sanitizeLogMessage(err)
+          });
           continue;
         }
         if (abortController.signal.aborted || attempt >= maxAttempts || currentModel === FALLBACK_MODEL || !isTransientError(err)) {
           throw err;
         }
-        const retryInfo = classifyUpstreamError(err);
+        const retryInfo = classifyUpstreamError(err, currentModel);
         logAiEvent('warn', {
           event: 'ai_analyst_retry',
           requestId,
@@ -1200,7 +1346,7 @@ async function handleAnalyze(req, res) {
       requestId
     });
   } catch (error) {
-    const info = classifyUpstreamError(error);
+    const info = classifyUpstreamError(error, currentModel);
     logAiEvent('error', {
       event: 'ai_analyst_error',
       requestId,
@@ -1230,12 +1376,14 @@ async function handleAnalyze(req, res) {
 
 module.exports = {
   FALLBACK_MODEL,
+  MIN_FALLBACK_BUDGET_MS,
   handleAnalyze,
   ALLOWED_MODES,
   getThinkingLevel,
   sanitizeContext,
   buildScopedSummary,
   buildProvenanceFlags,
+  resolveAiDataState,
   stripPromptDelimiters,
   cleanString,
   classifyUpstreamError,

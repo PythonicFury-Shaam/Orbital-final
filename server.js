@@ -5,7 +5,7 @@ const compression = require('compression');
 const ommHandler = require('./orbital-debris-site/api/omm.js');
 const tleHandler = require('./orbital-debris-site/api/tle.js');
 const { ensureCatalogue, ensureSocrates, getStatus } = require('./server/keeptrack.js');
-const { handleAnalyze } = require('./server/ai.js');
+const { handleAnalyze, resolveRequestId } = require('./server/ai.js');
 const { router: authRouter, isJwtSecretConfigured } = require('./server/auth.js');
 const { getPool } = require('./server/database.js');
 
@@ -309,13 +309,16 @@ function checkAiRateLimit(req, res, next) {
   }
   entry.count += 1;
   if (entry.count > AI_MAX_PER_WINDOW) {
+    const requestId = resolveRequestId(req);
     const retryAfterSec = Math.max(1, Math.ceil((entry.start + AI_WINDOW_MS - now) / 1000));
+    res.setHeader('X-Request-Id', requestId);
     res.setHeader('Retry-After', String(retryAfterSec));
     res.status(429).json({
       error: 'AI analyst rate limit reached. Please wait a few minutes and try again.',
       code: 'RATE_LIMIT',
       retryable: true,
-      retryAfterSeconds: retryAfterSec
+      retryAfterSeconds: retryAfterSec,
+      requestId
     });
     return;
   }

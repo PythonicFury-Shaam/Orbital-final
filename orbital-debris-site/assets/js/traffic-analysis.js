@@ -23,6 +23,7 @@ import {
   buildSocratesProvenance,
   buildLocalScreeningProvenance
 } from './traffic-integrity.js';
+import { classifyDataFreshness } from './observatory-status.js';
 
 const el = (id) => document.getElementById(id);
 const STALE_MS = 14 * 86400000;
@@ -1121,9 +1122,11 @@ function renderSocrates(payload) {
   const kpiCloseLabel = el('kpiCloseLabel');
   const kpiCloseBreakdown = el('kpiCloseBreakdown');
 
+  const modalRefTimeEl = el('socModalRefTime');
   if (feedUnavailable) {
     el('socSourceTag').textContent = 'Provider feed unavailable';
     if (refTimeEl) refTimeEl.textContent = '';
+    if (modalRefTimeEl) modalRefTimeEl.textContent = '';
     const p = document.createElement('p');
     p.className = 'field-note';
     p.textContent = payload?.warning || 'SOCRATES conjunction feed is currently unavailable.';
@@ -1135,8 +1138,12 @@ function renderSocrates(payload) {
     return;
   }
 
+  const refLabel = `Classified at ${formatDisplayDateTime(summary.referenceIso, { mode: timeMode, includeSeconds: false })} (current wall-clock reference)`;
   if (refTimeEl) {
-    refTimeEl.textContent = `Classified at ${formatDisplayDateTime(summary.referenceIso, { mode: timeMode, includeSeconds: false })}`;
+    refTimeEl.textContent = refLabel;
+  }
+  if (modalRefTimeEl) {
+    modalRefTimeEl.textContent = refLabel;
   }
 
   if (!socratesEvents.length) {
@@ -1208,7 +1215,7 @@ function renderSocrates(payload) {
     list.append(row);
   });
 
-  socratesEvents.slice(0, 50).forEach((ev) => {
+  summary.classified.slice(0, 50).forEach(({ ev, bucket }) => {
     const tr = document.createElement('tr');
     const id1 = String(ev.SAT1 || ev.NORAD_CAT_ID_1 || ev.id1 || '').trim();
     const id2 = String(ev.SAT2 || ev.NORAD_CAT_ID_2 || ev.id2 || '').trim();
@@ -1219,8 +1226,14 @@ function renderSocrates(payload) {
     const age2 = Number(ev.SAT2_AGE_OF_TLE);
     const ageTag = Number.isFinite(age1) && Number.isFinite(age2) ? ` (TLE ${age1.toFixed(1)}d / ${age2.toFixed(1)}d)` : '';
     const probText = `${formatSocratesProbability(ev, { compact: true })}${ageTag}`;
+    const bucketLabel = bucket === 'historical'
+      ? 'Historical'
+      : bucket === 'invalid-timestamp'
+        ? 'Invalid TCA'
+        : 'Upcoming';
     [
       tcaRaw ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : '—',
+      bucketLabel,
       `${n1} (${id1 || '?'})`,
       `${n2} (${id2 || '?'})`,
       Number.isFinite(Number(ev.MIN_RNG ?? ev.minRange)) ? `${Number(ev.MIN_RNG ?? ev.minRange).toFixed(2)} km` : '—',
@@ -1256,11 +1269,22 @@ function buildTrafficContext() {
   const warnings = [...currentWarnings, ...getSocratesFlags(activeSocratesEvent)];
   return {
     source: catalogData?.format || 'unknown',
-    dataState: catalogData?.source === 'demo'
-      ? 'synthetic'
-      : catalogData?.source === 'celestrak-fallback'
-        ? 'fallback'
-        : (catalogData?.cacheHit ? 'cached' : 'live'),
+    dataState: (() => {
+      if (catalogData?.source === 'demo') return 'synthetic';
+      if (catalogData?.source === 'celestrak-fallback') return 'fallback';
+      const freshness = classifyDataFreshness({
+        fetchedAt: catalogData?.fetchedAt ?? null,
+        sourceUpdatedAt: catalogData?.sourceUpdatedAt ?? catalogData?.summary?.sourceUpdatedAt ?? null,
+        cacheHit: Boolean(catalogData?.cacheHit),
+        medianTleAgeHours: catalogData?.summary?.medianTleAgeHours ?? null,
+        staleTleCount: catalogData?.summary?.staleTleCount ?? null,
+        totalObjects: catalogData?.summary?.totalObjects ?? allObjects.length
+      });
+      if (freshness.state === 'STALE') return 'stale';
+      if (freshness.state === 'UNKNOWN') return catalogData?.cacheHit ? 'cached-unverified' : 'unverified';
+      if (freshness.state === 'RECENT') return catalogData?.cacheHit ? 'cached-recent' : 'recent';
+      return catalogData?.cacheHit ? 'cached' : 'live';
+    })(),
     fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
     sourceUpdatedAt: catalogData?.sourceUpdatedAt?.toISOString?.() || null,
     referenceFrame: REFERENCE_FRAME,
@@ -1488,16 +1512,51 @@ async function loadDataFeeds() {
 
     const pill = el('statusPill');
     pill.classList.remove('loading', 'warn', 'fallback', 'demo');
+    let freshnessLabel = 'Fallback';
     if (catalogData.source === 'keeptrack') {
-      el('statusText').textContent = catalogData.cacheHit
-        ? `Cached (${allObjects.length.toLocaleString()})`
-        : `Live (${allObjects.length.toLocaleString()})`;
+      const freshness = classifyDataFreshness({
+        fetchedAt: catalogData.fetchedAt ?? null,
+        sourceUpdatedAt: catalogData.sourceUpdatedAt ?? catalogData.summary?.sourceUpdatedAt ?? null,
+        cacheHit: Boolean(catalogData.cacheHit),
+        medianTleAgeHours: catalogData.summary?.medianTleAgeHours ?? null,
+        staleTleCount: catalogData.summary?.staleTleCount ?? null,
+        totalObjects: catalogData.summary?.totalObjects ?? allObjects.length
+      });
+      const reasonNote = freshness.reasons?.length ? ` · ${freshness.reasons[0]}` : '';
+      if (freshness.state === 'LIVE' && !catalogData.cacheHit) {
+        freshnessLabel = 'Live';
+        el('statusText').textContent = `Live (${allObjects.length.toLocaleString()})`;
+        pill.title = `Verified live KeepTrack catalogue retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })}`;
+      } else if (freshness.state === 'STALE') {
+        freshnessLabel = 'Stale';
+        pill.classList.add('warn');
+        el('statusText').textContent = `Stale (${allObjects.length.toLocaleString()})`;
+        pill.title = `KeepTrack catalogue elements or upstream update timestamp are stale${reasonNote}`;
+      } else if (freshness.state === 'UNKNOWN') {
+        freshnessLabel = catalogData.cacheHit ? 'Cached · Unverified' : 'Unverified';
+        pill.classList.add('warn');
+        el('statusText').textContent = `${catalogData.cacheHit ? 'Cached' : 'Unverified'} (${allObjects.length.toLocaleString()})`;
+        pill.title = `Freshness could not be confirmed as LIVE${reasonNote}`;
+      } else if (freshness.state === 'RECENT') {
+        freshnessLabel = catalogData.cacheHit ? 'Cached · Recent' : 'Recent';
+        if (!catalogData.cacheHit) pill.classList.add('loading');
+        el('statusText').textContent = `${catalogData.cacheHit ? 'Cached' : 'Recent'} (${allObjects.length.toLocaleString()})`;
+        pill.title = `Recent KeepTrack catalogue retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })}${reasonNote}`;
+      } else {
+        freshnessLabel = 'Cached';
+        el('statusText').textContent = `Cached (${allObjects.length.toLocaleString()})`;
+        pill.title = `Cached KeepTrack catalogue retrieved ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })}`;
+      }
     } else if (catalogData.source === 'demo') {
+      freshnessLabel = 'Synthetic';
       pill.classList.add('demo');
       el('statusText').textContent = `Synthetic (${allObjects.length})`;
+      pill.title = 'Live feeds unavailable — showing synthetic demonstration orbits only';
     } else {
+      freshnessLabel = 'Fallback';
       pill.classList.add('fallback');
       el('statusText').textContent = `Fallback (${allObjects.length})`;
+      pill.title = 'Limited CelesTrak GP stations subset — NOT the complete tracked catalogue';
     }
     if (catalogData.warning) {
       currentWarnings.push(catalogData.warning);
@@ -1516,7 +1575,7 @@ async function loadDataFeeds() {
       el('kpiActiveBreakdown').textContent = formatPayloadBreakdownSummary(lastPayloadBreakdown);
     }
     el('kpiDebrisPct').textContent = allObjects.length ? `${((debRb / allObjects.length) * 100).toFixed(1)}%` : '0%';
-    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · Retrieved: ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Updated: ${updLabel} · Stale (>14d): ${stale.toLocaleString()}`;
+    el('kpiFreshness').textContent = `${catalogData.format} (${freshnessLabel}) · Retrieved: ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Updated: ${updLabel} · Stale (>14d): ${stale.toLocaleString()}`;
 
     lastAltBins = buildAltitudeBins(altMode);
     lastIncBins = buildInclinationBins();

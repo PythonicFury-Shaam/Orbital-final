@@ -1,6 +1,7 @@
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
+import { classifyDataFreshness } from './observatory-status.js';
 
 initOrbitalTransitions({ page: 'sustainability' });
 
@@ -130,13 +131,42 @@ function updateStatusBadge(status) {
   const src = status?.source;
   const total = Number(status?.totalObjects);
   if (src === 'keeptrack' && Number.isFinite(total)) {
-    el('statusText').textContent = `${status.cacheHit ? 'CACHED' : 'LIVE'} (${total.toLocaleString()})`;
+    const freshness = classifyDataFreshness({
+      fetchedAt: status.fetchedAt ?? status.retrievedAt ?? null,
+      sourceUpdatedAt: status.sourceUpdatedAt ?? status.summary?.sourceUpdatedAt ?? null,
+      cacheHit: Boolean(status.cacheHit),
+      medianTleAgeHours: status.medianTleAgeHours ?? status.summary?.medianTleAgeHours ?? null,
+      staleTleCount: status.staleTleCount ?? status.summary?.staleTleCount ?? null,
+      totalObjects: total
+    });
+    const reasonNote = freshness.reasons?.length ? ` · ${freshness.reasons[0]}` : '';
+    if (freshness.state === 'LIVE' && !status.cacheHit) {
+      el('statusText').textContent = `LIVE (${total.toLocaleString()})`;
+      pill.title = `Verified live KeepTrack catalogue snapshot`;
+    } else if (freshness.state === 'STALE') {
+      pill.classList.add('warn');
+      el('statusText').textContent = `STALE (${total.toLocaleString()})`;
+      pill.title = `KeepTrack catalogue snapshot is stale${reasonNote}`;
+    } else if (freshness.state === 'UNKNOWN') {
+      pill.classList.add('warn');
+      el('statusText').textContent = `${status.cacheHit ? 'CACHED' : 'UNVERIFIED'} (${total.toLocaleString()})`;
+      pill.title = `Freshness could not be confirmed as LIVE${reasonNote}`;
+    } else if (freshness.state === 'RECENT') {
+      if (!status.cacheHit) pill.classList.add('loading');
+      el('statusText').textContent = `${status.cacheHit ? 'CACHED' : 'RECENT'} (${total.toLocaleString()})`;
+      pill.title = `Recent KeepTrack catalogue snapshot${reasonNote}`;
+    } else {
+      el('statusText').textContent = `CACHED (${total.toLocaleString()})`;
+      pill.title = `Cached KeepTrack catalogue snapshot`;
+    }
   } else if (src === 'celestrak-fallback') {
     pill.classList.add('fallback');
     el('statusText').textContent = `FALLBACK (${fmtNum(total)})`;
+    pill.title = 'Limited CelesTrak GP stations subset — NOT the complete tracked catalogue';
   } else {
     pill.classList.add('warn');
     el('statusText').textContent = 'UNAVAILABLE';
+    pill.title = 'Catalogue snapshot unavailable';
   }
 }
 

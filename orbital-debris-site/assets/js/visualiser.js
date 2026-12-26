@@ -21,6 +21,7 @@ import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
 import { computeVisualiserCounters } from './visualiser-counters.js';
+import { classifyDataFreshness } from './observatory-status.js';
 
 const REFERENCE_FRAME = 'TEME / GMST / UTC';
 let lastAiAnalysis = null;
@@ -201,13 +202,25 @@ function syncTzButtonUI() {
   }
 }
 
+function evaluateCatalogueFreshness(data) {
+  return classifyDataFreshness({
+    fetchedAt: data?.fetchedAt ?? null,
+    sourceUpdatedAt: data?.sourceUpdatedAt ?? data?.summary?.sourceUpdatedAt ?? null,
+    cacheHit: Boolean(data?.cacheHit),
+    medianTleAgeHours: data?.summary?.medianTleAgeHours ?? null,
+    staleTleCount: data?.summary?.staleTleCount ?? null,
+    totalObjects: data?.summary?.totalObjects ?? data?.objects?.length ?? null
+  });
+}
+
 function deriveDataStatusLabel(data) {
   if (!data || data.source === 'demo' || !data.objects?.length) return 'UNAVAILABLE';
   if (data.source !== 'keeptrack') return 'FALLBACK';
-  const medHours = data.summary?.medianTleAgeHours;
-  if (Number.isFinite(medHours) && medHours > 14 * 24) return 'STALE';
-  if (data.cacheHit) return 'CACHED';
-  return 'LIVE';
+  const freshness = evaluateCatalogueFreshness(data);
+  if (freshness.state === 'LIVE') return data.cacheHit ? 'CACHED' : 'LIVE';
+  if (freshness.state === 'STALE') return 'STALE';
+  if (freshness.state === 'RECENT') return data.cacheHit ? 'CACHED' : 'RECENT';
+  return data.cacheHit ? 'CACHED' : 'UNVERIFIED';
 }
 
 // Mobile nav toggle
@@ -1288,20 +1301,30 @@ function updateStatusBadge(data) {
     return;
   }
   const label = deriveDataStatusLabel(data);
+  const freshness = data?.source === 'keeptrack' ? evaluateCatalogueFreshness(data) : null;
+  const reasonNote = freshness?.reasons?.length ? ` · ${freshness.reasons[0]}` : '';
   if (label === 'LIVE') {
     el('statusText').textContent = `LIVE (${data.objects.length.toLocaleString()})`;
-    pill.title = `Live KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}`;
+    pill.title = `Verified live KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}`;
   } else if (label === 'CACHED') {
     el('statusText').textContent = `CACHED (${data.objects.length.toLocaleString()})`;
-    pill.title = `Cached KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}`;
+    pill.title = `Cached KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}${reasonNote}`;
+  } else if (label === 'RECENT') {
+    pill.classList.add('loading');
+    el('statusText').textContent = `RECENT (${data.objects.length.toLocaleString()})`;
+    pill.title = `Recent KeepTrack catalogue retrieved ${formatDisplayDateTime(data.fetchedAt, { mode: timeMode })}${reasonNote}`;
+  } else if (label === 'UNVERIFIED') {
+    pill.classList.add('warn');
+    el('statusText').textContent = `UNVERIFIED (${data.objects.length.toLocaleString()})`;
+    pill.title = `KeepTrack catalogue loaded, but freshness could not be confirmed as LIVE${reasonNote}`;
   } else if (label === 'STALE') {
     pill.classList.add('warn');
     el('statusText').textContent = `STALE (${data.objects.length.toLocaleString()})`;
-    pill.title = `KeepTrack catalogue elements are stale (>14 days median age)`;
+    pill.title = `KeepTrack catalogue elements or upstream update timestamp are stale${reasonNote}`;
   } else if (label === 'FALLBACK') {
     pill.classList.add('fallback');
     el('statusText').textContent = `FALLBACK (${data.objects.length.toLocaleString()})`;
-    pill.title = 'Limited CelesTrak GP stations fallback — NOT the full tracked catalogue';
+    pill.title = 'Limited CelesTrak GP stations subset — NOT the complete tracked catalogue';
   } else {
     pill.classList.add('demo');
     el('statusText').textContent = `UNAVAILABLE (${data.objects.length})`;
@@ -1503,13 +1526,27 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
     });
     if (ok && myGen === loadGeneration) {
       const elapsedS = ((performance.now() - tBootStart) / 1000).toFixed(1);
-      const srcNote = fullData.fromBrowserCache ? 'cached' : (fullData.cacheHit ? 'server cache' : 'live');
-      setLoadingChip({
-        visible: true,
-        text: `Catalogue ready · ${fullData.objects.length.toLocaleString()} objects`,
-        meta: `${srcNote} · ${elapsedS}s`
-      });
-      hideChipTimer = setTimeout(() => setLoadingChip({ visible: false }), 2200);
+      const isFallback = fullData.source !== 'keeptrack';
+      if (isFallback) {
+        setLoadingChip({
+          visible: true,
+          text: fullData.source === 'demo'
+            ? `Synthetic demo only · ${fullData.objects.length.toLocaleString()} orbits`
+            : `Limited fallback subset · ${fullData.objects.length.toLocaleString()} objects`,
+          meta: `Not full catalogue · ${elapsedS}s`,
+          isError: true,
+          showRetry: true
+        });
+      } else {
+        const statusLbl = deriveDataStatusLabel(fullData).toLowerCase();
+        const srcNote = fullData.fromBrowserCache ? 'browser cache' : (fullData.cacheHit ? 'server cache' : statusLbl);
+        setLoadingChip({
+          visible: true,
+          text: `Catalogue ready · ${fullData.objects.length.toLocaleString()} objects`,
+          meta: `${srcNote} · ${elapsedS}s`
+        });
+        hideChipTimer = setTimeout(() => setLoadingChip({ visible: false }), 2200);
+      }
     }
   } catch (err) {
     previewCtrl.abort();

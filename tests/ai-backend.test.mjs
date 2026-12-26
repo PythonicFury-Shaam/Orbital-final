@@ -28,8 +28,9 @@ describe('server/classify.js helpers', () => {
 });
 
 describe('server/ai.js validation & error classification', () => {
-  test('ALLOWED_MODES covers all 8 supported analysis modes', () => {
-    const expected = ['visualiser', 'traffic', 'trajectory', 'object', 'conjunction', 'lab', 'sustainability', 'general'];
+  test('ALLOWED_MODES covers all 9 supported analysis modes', () => {
+    const expected = ['visualiser', 'traffic', 'trajectory', 'object', 'conjunction', 'lab', 'sustainability', 'observatory', 'general'];
+    assert.equal(ai.ALLOWED_MODES.size, expected.length);
     for (const mode of expected) {
       assert.ok(ai.ALLOWED_MODES.has(mode), `missing mode: ${mode}`);
       const lvl = ai.getThinkingLevel(mode);

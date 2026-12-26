@@ -437,8 +437,8 @@ async function fetchKeepTrackCatalogue() {
   try {
     const metaRes = await fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief/last-update`, {
       headers: makeAuthHeaders(),
-      signal: AbortSignal.timeout(5000)
-    }, 1);
+      signal: AbortSignal.timeout(4000)
+    }, 0);
     captureRateLimit(metaRes.headers);
     if (metaRes.ok) {
       const meta = await metaRes.json();
@@ -468,8 +468,8 @@ async function fetchKeepTrackCatalogue() {
 
   const briefTask = fetchWithRetry(`${KEEPTRACK_BASE}/v4/sats/brief`, {
     headers: briefHeaders,
-    signal: AbortSignal.timeout(45000)
-  }, 2);
+    signal: AbortSignal.timeout(22000)
+  }, 1);
 
   const enrichmentTask = Promise.allSettled([
     (async () => {

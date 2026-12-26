@@ -131,7 +131,7 @@
             <div class="lab-field-head"><label for="elEcc">Eccentricity (e)</label><output class="lab-field-val" id="elEccOut">0.005</output></div>
             <input type="range" id="elEcc" class="cr-range" min="0" max="0.65" step="0.005" value="0.005" />
           </div>
-          <div style="display:flex;gap:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:10px">
             <button type="button" class="cr-btn cr-btn-primary" id="applyElementsBtn">Apply Baseline</button>
             <button type="button" class="cr-btn" id="resetElementsBtn">Reset</button>
           </div>
@@ -148,7 +148,7 @@
             <div class="lab-field-head"><label for="fragSpread">Impulse Spread (Δv)</label><output class="lab-field-val" id="fragSpreadOut">140 m/s</output></div>
             <input type="range" id="fragSpread" class="cr-range" min="20" max="450" step="10" value="140" />
           </div>
-          <div style="display:flex;gap:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:10px">
             <button type="button" class="cr-btn cr-btn-primary lab-run-btn" id="runFragBtn" style="min-width:0;flex:1">Run Fragmentation ▶</button>
             <button type="button" class="cr-btn" id="clearFragBtn">Clear</button>
           </div>

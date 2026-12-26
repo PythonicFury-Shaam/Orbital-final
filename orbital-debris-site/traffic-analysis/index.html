@@ -276,10 +276,11 @@
       <button type="button" class="cr-btn cr-btn-sm" id="closeSocModalBtn">Close</button>
     </div>
     <p class="field-note">Provider-reported screening alerts from KeepTrack API V4 (<code>/v4/socrates/latest</code>). Proximity alerts ≠ confirmed collisions or operational covariance-backed Pc. Distinct from local browser SGP4 calculations. Inspect feed quality flags in <a href="/data-observatory" style="color:#7cdbf0">Data Observatory →</a></p>
+    <p class="field-note" id="socModalRefTime" style="margin-top:4px;color:#8cd7ee"></p>
     <div class="socrates-table-wrap">
       <table class="socrates-table">
         <thead>
-          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob (unitless, non-Pc)</th><th>Action</th></tr>
+          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Status</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob (unitless, non-Pc)</th><th>Action</th></tr>
         </thead>
         <tbody id="socModalBody"></tbody>
       </table>

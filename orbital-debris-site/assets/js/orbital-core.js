@@ -636,7 +636,7 @@ async function writeCatalogueCache(payload, etag = null) {
   });
 }
 
-function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSeconds = 0, fromBrowserCache = false, timing = null } = {}) {
+function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSeconds = 0, fromBrowserCache = false, attempts = 1, timing = null } = {}) {
   const tExpStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const objects = payload.objects.map(expandTuple);
   const expandMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tExpStart;
@@ -659,7 +659,7 @@ function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSec
     partial: Boolean(payload.partial),
     totalObjectsReported: Number.isFinite(payload.totalObjects) ? payload.totalObjects : objects.length,
     source: payload.source || 'keeptrack',
-    format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Stations (Limited Fallback)',
+    format: payload.source === 'keeptrack' ? 'KeepTrack API V4' : 'CelesTrak GP Stations (Limited Subset)',
     attribution: payload.attribution || 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
     fetchedAt,
     sourceUpdatedAt,
@@ -667,6 +667,7 @@ function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSec
     cacheHit,
     fromBrowserCache,
     refreshCooldownSeconds: Number.isFinite(refreshCooldownSeconds) && refreshCooldownSeconds > 0 ? refreshCooldownSeconds : 0,
+    attempts: Number.isFinite(attempts) && attempts > 0 ? attempts : 1,
     summary: payload.summary || null,
     accounting,
     warning: payload.summary?.warning || '',
@@ -709,6 +710,10 @@ export async function loadCataloguePreview({ signal = null } = {}) {
 }
 
 export async function loadFullCatalogue({ refresh = false, onStage = null, useBrowserCache = true } = {}) {
+  const MAX_ATTEMPTS = 2;
+  const ATTEMPT_TIMEOUTS_MS = [30000, 25000];
+  let attemptsMade = 0;
+
   try {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     let cachedEntry = null;
@@ -722,12 +727,40 @@ export async function loadFullCatalogue({ refresh = false, onStage = null, useBr
       headers['If-None-Match'] = cachedEntry.etag;
     }
 
-    if (onStage) onStage('connect', 'Connecting to orbital data source…');
-    const response = await fetch(url, {
-      headers,
-      signal: AbortSignal.timeout(45000)
-    });
-    const tHeaders = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let response = null;
+    let tHeaders = t0;
+    let lastAttemptError = null;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      attemptsMade = attempt;
+      if (attempt === 1) {
+        if (onStage) onStage('connect', 'Connecting to orbital data source…');
+      } else {
+        if (onStage) onStage('connect', 'Retrying full orbital catalogue…');
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      try {
+        const timeoutMs = ATTEMPT_TIMEOUTS_MS[attempt - 1] ?? 25000;
+        const res = await fetch(url, {
+          headers,
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        tHeaders = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (!res.ok && res.status >= 500 && res.status < 600 && attempt < MAX_ATTEMPTS) {
+          lastAttemptError = new Error(`Catalogue endpoint returned HTTP ${res.status}`);
+          continue;
+        }
+        response = res;
+        lastAttemptError = null;
+        break;
+      } catch (attemptErr) {
+        lastAttemptError = attemptErr;
+        if (attempt < MAX_ATTEMPTS) continue;
+        throw attemptErr;
+      }
+    }
+    if (!response) {
+      throw lastAttemptError || new Error('Catalogue endpoint returned no response.');
+    }
 
     if (response.status === 304 && cachedEntry?.payload) {
       if (onStage) onStage('prepare', 'Using verified browser-cached catalogue…');
@@ -766,6 +799,7 @@ export async function loadFullCatalogue({ refresh = false, onStage = null, useBr
     return hydrateCataloguePayload({ ...payload, etag }, {
       cacheHit: cacheHeader === 'HIT',
       refreshCooldownSeconds: cooldownRaw,
+      attempts: attemptsMade,
       timing: {
         ttfbMs: Number((tHeaders - t0).toFixed(1)),
         downloadMs: Number((tDownloaded - t0).toFixed(1)),
@@ -779,16 +813,17 @@ export async function loadFullCatalogue({ refresh = false, onStage = null, useBr
     console.warn('Full catalogue unavailable, falling back to limited CelesTrak OMM/TLE stations feed:', reason);
     const fallback = await loadCatalog();
     const fallbackMsg = fallback.source === 'demo'
-      ? `Full catalogue endpoint unavailable (${reason}), and CelesTrak fallback failed. Showing ${fallback.objects.length} synthetic demonstration orbits — NOT live data.`
-      : `Full catalogue endpoint unavailable (${reason}). Showing limited CelesTrak GP stations fallback (${fallback.objects.length} objects) — NOT the full tracked catalogue.`;
+      ? `Full catalogue endpoint unavailable after ${attemptsMade || 1} attempt(s) (${reason}), and CelesTrak fallback failed. Showing ${fallback.objects.length} synthetic demonstration orbits — NOT live data.`
+      : `Full catalogue endpoint unavailable after ${attemptsMade || 1} attempt(s) (${reason}). Showing limited CelesTrak GP stations subset (${fallback.objects.length} objects) — NOT the complete tracked catalogue.`;
     return {
       ...fallback,
       partial: false,
       totalObjectsReported: fallback.objects.length,
-      format: fallback.source === 'demo' ? 'Synthetic Demo (Offline)' : `CelesTrak GP Stations (Limited Fallback — ${fallback.objects.length} objects)`,
+      format: fallback.source === 'demo' ? 'Synthetic Demo (Offline)' : `CelesTrak GP Stations (Limited Subset — ${fallback.objects.length} objects)`,
       cacheHit: false,
       fromBrowserCache: false,
       refreshCooldownSeconds: 0,
+      attempts: attemptsMade || 1,
       fallbackReason: reason,
       warning: [fallbackMsg, fallback.warning].filter(Boolean).join(' ')
     };
