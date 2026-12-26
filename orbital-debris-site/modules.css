@@ -2773,98 +2773,33 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
 .eu-comp-meta-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .eu-comp-progress-txt{font:10.5px/1 var(--cr-mono);color:#9bb3c8}
 
-/* ---------- Animated learning companion — Kepler, the orbital character ---------- */
-.kc-avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;line-height:0;border-radius:50%}
+/* ---------- Orbital intelligence character (shared by Learn + AI Analyst) ---------- */
+.kc-avatar{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;line-height:0;position:relative;border-radius:50%}
+.kc-avatar-canvas{display:block;width:100%;height:100%;pointer-events:none}
 .kc-avatar svg{width:100%;height:100%;display:block;overflow:visible}
 .kc-avatar-sm{width:30px;height:30px}
 .kc-avatar-md{width:44px;height:44px}
 .kc-avatar-lg{width:56px;height:56px}
+.kc-avatar-xl{width:72px;height:72px}
 .kc-avatar-placeholder{display:none}
 
-.kc-halo{fill:rgba(56,217,245,.14);transform-box:fill-box;transform-origin:center;animation:kc-breathe 6s ease-in-out infinite}
-.kc-orbit-path{fill:none;stroke:rgba(56,217,245,.3);stroke-width:1;stroke-dasharray:2 5}
-.kc-ping{fill:none;stroke:rgba(56,217,245,.55);stroke-width:1.6;opacity:0;transform-box:fill-box;transform-origin:center}
-.kc-orbit-arm{transform-box:view-box;transform-origin:48px 48px;animation:kc-orbit 20s linear infinite}
-.kc-moon-glow{fill:rgba(155,242,255,.25)}
-.kc-moon{fill:#9bf2ff}
-
-.kc-face{fill:#0a2c42}
-.kc-face-rim{fill:none;stroke:#67e8f9;stroke-width:2.2}
-.kc-face-inner{fill:none;stroke:rgba(103,232,249,.2);stroke-width:1}
-.kc-tick{stroke:rgba(155,242,255,.5);stroke-width:1;stroke-linecap:round}
-.kc-tick-major{stroke:rgba(155,242,255,.9);stroke-width:1.5}
-.kc-cheek{fill:rgba(251,113,133,.16)}
-
-.kc-eyes{transform-box:fill-box;transform-origin:center;transition:transform .2s ease}
-.kc-eye{transform-box:fill-box;transform-origin:center}
-.kc-eye-white{fill:#eaffff}
-.kc-pupil{fill:#052838}
-.kc-eye-glint{fill:#ffffff}
-.kc-eyes-happy{opacity:0}
-.kc-eye-arc{fill:none;stroke:#eaffff;stroke-width:2.6;stroke-linecap:round}
-
-.kc-brow{fill:none;stroke:#8fe6ff;stroke-width:1.9;stroke-linecap:round;transform-box:fill-box;transform-origin:center;transition:transform .25s ease}
-.kc-mouth{opacity:0;fill:none;stroke:#c8f3ff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transform-box:fill-box;transform-origin:center}
-
-/* IDLE — gentle breathing bob, slow orbit, natural blink */
-.kc-avatar[data-state="idle"] .kc-mouth-smile{opacity:1}
-.kc-avatar[data-state="idle"] .kc-eye{animation:kc-blink 5.5s infinite}
-.kc-avatar[data-state="idle"] .kc-avatar-svg{animation:kc-bob 6s ease-in-out infinite}
-
-/* ATTENTION — a relevant learning moment is nearby */
-.kc-avatar[data-state="attention"] .kc-mouth-small{opacity:1}
-.kc-avatar[data-state="attention"] .kc-ping{animation:kc-ping 1.7s ease-out infinite}
-.kc-avatar[data-state="attention"] .kc-orbit-arm{animation-duration:8s}
-.kc-avatar[data-state="attention"] .kc-eyes{transform:scale(1.08)}
-.kc-avatar[data-state="attention"] .kc-brow-left{transform:translateY(-1.6px) rotate(-4deg)}
-.kc-avatar[data-state="attention"] .kc-brow-right{transform:translateY(-1.6px) rotate(4deg)}
-.kc-avatar[data-state="attention"] .kc-avatar-svg{animation:kc-bob 3s ease-in-out infinite}
-
-/* EXPLAINING — talking mouth, steady gaze, lively orbit */
-.kc-avatar[data-state="explaining"] .kc-mouth-open{opacity:1;animation:kc-talk .55s ease-in-out infinite}
-.kc-avatar[data-state="explaining"] .kc-orbit-arm{animation-duration:12s}
-.kc-avatar[data-state="explaining"] .kc-eye{animation:kc-blink 6.5s infinite}
-.kc-avatar[data-state="explaining"] .kc-avatar-svg{animation:kc-bob 4s ease-in-out infinite}
-
-/* THINKING — dial ring spins, eyes glance up, faster orbit */
-.kc-avatar[data-state="thinking"] .kc-mouth-flat{opacity:1}
-.kc-avatar[data-state="thinking"] .kc-face-rim{stroke-dasharray:4 4;transform-box:fill-box;transform-origin:center;animation:kc-spin 3s linear infinite}
-.kc-avatar[data-state="thinking"] .kc-orbit-arm{animation-duration:4s}
-.kc-avatar[data-state="thinking"] .kc-pupil{transform:translate(1.1px,-1.3px)}
-.kc-avatar[data-state="thinking"] .kc-brow-left{transform:rotate(8deg)}
-.kc-avatar[data-state="thinking"] .kc-brow-right{transform:rotate(-8deg)}
-
-/* SUCCESS — happy eyes, big smile, green rim and a little bounce */
-.kc-avatar[data-state="success"] .kc-mouth-grin{opacity:1;stroke:#d1fae5}
-.kc-avatar[data-state="success"] .kc-eyes{opacity:0}
-.kc-avatar[data-state="success"] .kc-eyes-happy{opacity:1}
-.kc-avatar[data-state="success"] .kc-face-rim{stroke:#34d399}
-.kc-avatar[data-state="success"] .kc-halo{fill:rgba(52,211,153,.24)}
-.kc-avatar[data-state="success"] .kc-tick{stroke:rgba(167,243,208,.65)}
-.kc-avatar[data-state="success"] .kc-tick-major{stroke:rgba(167,243,208,.9)}
-.kc-avatar[data-state="success"] .kc-orbit-arm{animation-duration:6s}
-.kc-avatar[data-state="success"] .kc-avatar-svg{animation:kc-pop .6s ease-out 1}
-
-/* CONCERN — worried brows, small frown, amber rim and slow ping */
-.kc-avatar[data-state="concern"] .kc-mouth-worry{opacity:1;stroke:#fde68a}
-.kc-avatar[data-state="concern"] .kc-face-rim{stroke:#f59e0b}
-.kc-avatar[data-state="concern"] .kc-halo{fill:rgba(245,158,11,.22)}
-.kc-avatar[data-state="concern"] .kc-tick{stroke:rgba(253,230,138,.55)}
-.kc-avatar[data-state="concern"] .kc-tick-major{stroke:rgba(253,230,138,.85)}
-.kc-avatar[data-state="concern"] .kc-eye-white{fill:#fff7e0}
-.kc-avatar[data-state="concern"] .kc-brow-left{transform:rotate(-14deg)}
-.kc-avatar[data-state="concern"] .kc-brow-right{transform:rotate(14deg)}
-.kc-avatar[data-state="concern"] .kc-ping{stroke:rgba(245,158,11,.6);animation:kc-ping 2.4s ease-out infinite}
-.kc-avatar[data-state="concern"] .kc-avatar-svg{animation:kc-bob 7s ease-in-out infinite}
-
-@keyframes kc-orbit{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-@keyframes kc-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-@keyframes kc-breathe{0%,100%{opacity:.85}50%{opacity:.45}}
-@keyframes kc-ping{0%{transform:scale(.82);opacity:.8}70%{opacity:.12}100%{transform:scale(1.25);opacity:0}}
-@keyframes kc-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.4px)}}
-@keyframes kc-blink{0%,90%,100%{transform:scaleY(1)}94%,96%{transform:scaleY(.12)}}
-@keyframes kc-talk{0%,100%{transform:scaleY(.55)}50%{transform:scaleY(1.15)}}
-@keyframes kc-pop{0%{transform:scale(1)}45%{transform:scale(1.1)}100%{transform:scale(1)}}
+/* Static fallback glyph (only where canvas 2D is unavailable) — keeps state legible */
+.kc-fb-glow{fill:rgba(56,217,245,.16)}
+.kc-fb-ring{fill:none;stroke:#38d7f5;stroke-width:1.2;opacity:.7}
+.kc-fb-ring-2{stroke:#8b7cff;opacity:.55}
+.kc-fb-core{fill:#7fe9ff}
+.kc-fb-node{fill:#e8f9ff}
+.kc-avatar[data-state="idle"] .kc-fb-core{fill:#7fe9ff}
+.kc-avatar[data-state="attention"] .kc-fb-glow{fill:rgba(56,217,245,.3)}
+.kc-avatar[data-state="thinking"] .kc-fb-ring{stroke-dasharray:4 3}
+.kc-avatar[data-state="explaining"] .kc-fb-glow{fill:rgba(56,217,245,.26)}
+.kc-avatar[data-state="success"] .kc-fb-glow{fill:rgba(52,211,153,.3)}
+.kc-avatar[data-state="success"] .kc-fb-core{fill:#a7f3d0}
+.kc-avatar[data-state="concern"] .kc-fb-glow{fill:rgba(245,158,11,.22)}
+.kc-avatar[data-state="concern"] .kc-fb-core{fill:#fbbf24}
+.kc-avatar[data-state="unavailable"] .kc-fb-glow{fill:rgba(150,100,120,.18)}
+.kc-avatar[data-state="unavailable"] .kc-fb-core{fill:#c4a3b1}
+.kc-avatar[data-state="unavailable"] .kc-fb-ring{opacity:.35}
 
 /* Companion launcher (shown only when the companion is dismissed while Learn mode is on) */
 .kc-launcher{
@@ -2920,9 +2855,32 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
 .eu-invite-actions{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
 .eu-invite-actions .cr-btn-primary{min-height:28px}
 
+/* AI Analyst intelligence band — the same character hosts the Analyst */
+.ai-intel-band{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  margin:0 0 12px;
+  padding:10px 12px;
+  border-radius:14px;
+  border:1px solid rgba(56,217,245,.24);
+  background:radial-gradient(130% 180% at 10% 30%, rgba(28,104,160,.26), rgba(4,12,24,.5) 62%);
+  transition:border-color .25s ease,background .25s ease;
+  box-sizing:border-box;
+}
+.ai-intel-band .kc-avatar{flex:0 0 auto}
+.ai-intel-copy{display:grid;gap:3px;min-width:0}
+.ai-intel-status{font-size:12px;line-height:1.4;color:#bfe7f5}
+.ai-intel-band[data-ai-phase="thinking"]{border-color:rgba(120,190,255,.5)}
+.ai-intel-band[data-ai-phase="explaining"]{border-color:rgba(56,217,245,.5)}
+.ai-intel-band[data-ai-phase="complete"]{border-color:rgba(52,211,153,.45)}
+.ai-intel-band[data-ai-phase="unavailable"]{border-color:rgba(251,113,133,.5)}
+.ai-intel-band[data-ai-phase="unavailable"] .ai-intel-status{color:#ffc2cc}
+
 @media(max-width:920px){
   .kc-avatar-md{width:40px;height:40px}
   .kc-avatar-lg{width:50px;height:50px}
+  .kc-avatar-xl{width:64px;height:64px}
   .kc-avatar-sm{width:28px;height:28px}
   .eu-invite{right:12px;bottom:12px}
 }
@@ -2930,19 +2888,20 @@ html[data-learn-mode="learn"] .eu-explain-btn{display:inline-flex}
   .kc-launcher{right:12px;bottom:12px;padding:4px 12px 4px 6px}
   .kc-launcher-label{display:none}
   .kc-avatar-md{width:36px;height:36px}
+  .kc-avatar-xl{width:56px;height:56px}
   .eu-invite{right:12px;left:12px;bottom:12px;width:auto}
+  .ai-intel-band{gap:9px;padding:8px 10px}
+  .ai-intel-status{font-size:11.5px}
 }
 @media(max-height:700px) and (min-width:621px){
   .kc-avatar-lg{width:48px;height:48px}
+  .kc-avatar-xl{width:62px;height:62px}
 }
 @media(prefers-reduced-motion:reduce){
-  .kc-avatar .kc-avatar-svg,
   .kc-avatar *{animation:none!important}
-  .kc-avatar[data-state="attention"] .kc-ping,
-  .kc-avatar[data-state="concern"] .kc-ping{opacity:.5}
-  .kc-avatar[data-state="success"] .kc-eyes{opacity:0}
-  .kc-avatar[data-state="success"] .kc-eyes-happy{opacity:1}
+  .kc-avatar .kc-avatar-svg{animation:none!important}
   .kc-launcher{transition:none}
+  .ai-intel-band{transition:none}
 }
 
 /* Interactive Knowledge Checks */
