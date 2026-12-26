@@ -172,7 +172,6 @@ function classifyStatus(rawStatus, objectType) {
   if (code === 'B') return 'Backup / Standby';
   if (code === 'S') return 'Spare';
   if (code === 'X') return 'Extended Mission';
-  if (objectType === 'DEBRIS' || objectType === 'ROCKET BODY') return 'Inactive';
   return 'Unknown';
 }
 

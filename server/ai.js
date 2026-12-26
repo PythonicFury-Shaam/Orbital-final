@@ -3,6 +3,9 @@ const { GoogleGenAI } = require('@google/genai');
 const { ensureCatalogue, getCachedSummary, getStatus, getObjectById } = require('./keeptrack.js');
 
 const DEFAULT_MODEL = 'gemini-helium';
+// Optional single fallback tried once on HTTP 429. Off unless GEMINI_FALLBACK_MODEL is set,
+// so no second billable call happens by default. Example: gemini-3.5-flash-lite.
+const FALLBACK_MODEL = (process.env.GEMINI_FALLBACK_MODEL || '').trim() || null;
 
 const SYSTEM_INSTRUCTION = [
   'You are the ORBITAL Aerospace Analyst, a concise, scientifically rigorous astrodynamics assistant inside ORBITAL.',
@@ -758,17 +761,6 @@ async function handleAnalyze(req, res) {
     res.setHeader('X-Accel-Buffering', 'no');
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
-    writeSse(res, 'meta', {
-      model: DEFAULT_MODEL,
-      mode,
-      thinkingLevel,
-      source: status.source,
-      dataState,
-      catalogueFetchedAt: status.fetchedAt,
-      provenance,
-      requestId
-    });
-
     const abortController = new AbortController();
     let clientClosed = false;
     const onClose = () => {
@@ -794,6 +786,9 @@ async function handleAnalyze(req, res) {
     let firstTokenMs = null;
     let emittedAny = false;
     let attempt = 0;
+    let maxAttempts = 2;
+    let currentModel = DEFAULT_MODEL;
+    let metaSent = false;
     const upstreamStartMs = Date.now();
     const eventCounts = Object.create(null);
     let eventCountKeys = 0;
@@ -817,11 +812,11 @@ async function handleAnalyze(req, res) {
 
     try {
       let stream;
-      while (attempt < 2) {
+      while (attempt < maxAttempts) {
         attempt += 1;
         try {
           stream = await ai.interactions.create({
-            model: DEFAULT_MODEL,
+            model: currentModel,
             input: userPrompt,
             system_instruction: SYSTEM_INSTRUCTION,
             generation_config: { thinking_level: thinkingLevel },
@@ -833,7 +828,13 @@ async function handleAnalyze(req, res) {
           });
           break;
         } catch (err) {
-          if (clientClosed || abortController.signal.aborted || attempt >= 2 || !isTransientError(err)) {
+          if (!clientClosed && !abortController.signal.aborted && FALLBACK_MODEL
+              && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429) {
+            currentModel = FALLBACK_MODEL;
+            maxAttempts = Math.max(maxAttempts, attempt + 1);
+            continue;
+          }
+          if (clientClosed || abortController.signal.aborted || attempt >= maxAttempts || currentModel === FALLBACK_MODEL || !isTransientError(err)) {
             throw err;
           }
           const retryInfo = classifyUpstreamError(err);
@@ -842,7 +843,7 @@ async function handleAnalyze(req, res) {
             requestId,
             route: '/api/ai/stream',
             stream: true,
-            model: DEFAULT_MODEL,
+            model: currentModel,
             mode,
             thinkingLevel,
             dataState,
@@ -860,6 +861,20 @@ async function handleAnalyze(req, res) {
           });
           await new Promise((r) => setTimeout(r, 450));
         }
+      }
+
+      if (!metaSent) {
+        metaSent = true;
+        writeSse(res, 'meta', {
+          model: currentModel,
+          mode,
+          thinkingLevel,
+          source: status.source,
+          dataState,
+          catalogueFetchedAt: status.fetchedAt,
+          provenance,
+          requestId
+        });
       }
 
       for await (const event of stream) {
@@ -914,7 +929,7 @@ async function handleAnalyze(req, res) {
             requestId,
             route: '/api/ai/stream',
             stream: true,
-            model: DEFAULT_MODEL,
+            model: currentModel,
             mode,
             thinkingLevel,
             dataState,
@@ -945,7 +960,7 @@ async function handleAnalyze(req, res) {
             requestId,
             route: '/api/ai/stream',
             stream: true,
-            model: DEFAULT_MODEL,
+            model: currentModel,
             mode,
             thinkingLevel,
             dataState,
@@ -975,7 +990,7 @@ async function handleAnalyze(req, res) {
             requestId,
             route: '/api/ai/stream',
             stream: true,
-            model: DEFAULT_MODEL,
+            model: currentModel,
             mode,
             thinkingLevel,
             dataState,
@@ -1005,7 +1020,7 @@ async function handleAnalyze(req, res) {
             requestId,
             route: '/api/ai/stream',
             stream: true,
-            model: DEFAULT_MODEL,
+            model: currentModel,
             mode,
             thinkingLevel,
             dataState,
@@ -1033,7 +1048,7 @@ async function handleAnalyze(req, res) {
           });
         } else {
           writeSse(res, 'done', {
-            model: DEFAULT_MODEL,
+            model: currentModel,
             mode,
             source: status.source,
             dataState,
@@ -1053,7 +1068,7 @@ async function handleAnalyze(req, res) {
           requestId,
           route: '/api/ai/stream',
           stream: true,
-          model: DEFAULT_MODEL,
+          model: currentModel,
           mode,
           thinkingLevel,
           dataState,
@@ -1091,14 +1106,16 @@ async function handleAnalyze(req, res) {
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(new Error('Upstream AI request timeout')), 28000);
   let attempt = 0;
+  let maxAttempts = 2;
+  let currentModel = DEFAULT_MODEL;
   const upstreamStartMs = Date.now();
   try {
     let interaction;
-    while (attempt < 2) {
+    while (attempt < maxAttempts) {
       attempt += 1;
       try {
         interaction = await ai.interactions.create({
-          model: DEFAULT_MODEL,
+          model: currentModel,
           input: userPrompt,
           system_instruction: SYSTEM_INSTRUCTION,
           generation_config: { thinking_level: thinkingLevel },
@@ -1109,7 +1126,13 @@ async function handleAnalyze(req, res) {
         });
         break;
       } catch (err) {
-        if (abortController.signal.aborted || attempt >= 2 || !isTransientError(err)) {
+        if (!abortController.signal.aborted && FALLBACK_MODEL
+            && currentModel !== FALLBACK_MODEL && extractUpstreamStatus(err) === 429) {
+          currentModel = FALLBACK_MODEL;
+          maxAttempts = Math.max(maxAttempts, attempt + 1);
+          continue;
+        }
+        if (abortController.signal.aborted || attempt >= maxAttempts || currentModel === FALLBACK_MODEL || !isTransientError(err)) {
           throw err;
         }
         const retryInfo = classifyUpstreamError(err);
@@ -1118,7 +1141,7 @@ async function handleAnalyze(req, res) {
           requestId,
           route: '/api/ai/analyze',
           stream: false,
-          model: DEFAULT_MODEL,
+          model: currentModel,
           mode,
           thinkingLevel,
           dataState,
@@ -1144,7 +1167,7 @@ async function handleAnalyze(req, res) {
         requestId,
         route: '/api/ai/analyze',
         stream: false,
-        model: DEFAULT_MODEL,
+        model: currentModel,
         mode,
         thinkingLevel,
         dataState,
@@ -1165,7 +1188,7 @@ async function handleAnalyze(req, res) {
     }
     res.json({
       answer: text,
-      model: DEFAULT_MODEL,
+      model: currentModel,
       thinkingLevel,
       mode,
       source: status.source,
@@ -1183,7 +1206,7 @@ async function handleAnalyze(req, res) {
       requestId,
       route: '/api/ai/analyze',
       stream: false,
-      model: DEFAULT_MODEL,
+      model: currentModel,
       mode,
       thinkingLevel,
       dataState,
@@ -1206,6 +1229,7 @@ async function handleAnalyze(req, res) {
 }
 
 module.exports = {
+  FALLBACK_MODEL,
   handleAnalyze,
   ALLOWED_MODES,
   getThinkingLevel,

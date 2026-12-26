@@ -887,3 +887,36 @@ describe('Stage 3.9 streaming event handling & frontend fallback regression chec
     }
   });
 });
+
+describe('opt-in 429 fallback model (server/ai.js)', () => {
+  const { execFileSync } = require('node:child_process');
+  const path = require('node:path');
+  const aiPath = path.resolve(import.meta.dirname, '../server/ai.js');
+  const probe = (env) => {
+    const out = execFileSync(process.execPath, ['-e',
+      `console.log(JSON.stringify(require(${JSON.stringify(aiPath)}).FALLBACK_MODEL))`], {
+      env: { PATH: process.env.PATH, ...env },
+      encoding: 'utf8'
+    });
+    return JSON.parse(out.trim());
+  };
+
+  test('fallback is disabled by default when GEMINI_FALLBACK_MODEL is unset', () => {
+    assert.equal(probe({}), null);
+  });
+
+  test('fallback is disabled when GEMINI_FALLBACK_MODEL is blank or whitespace', () => {
+    assert.equal(probe({ GEMINI_FALLBACK_MODEL: '' }), null);
+    assert.equal(probe({ GEMINI_FALLBACK_MODEL: '   ' }), null);
+  });
+
+  test('fallback model is read from GEMINI_FALLBACK_MODEL when explicitly set', () => {
+    assert.equal(probe({ GEMINI_FALLBACK_MODEL: '  gemini-3.5-flash-lite ' }), 'gemini-3.5-flash-lite');
+  });
+
+  test('only HTTP 429 is eligible for fallback; other statuses are not', () => {
+    assert.equal(ai.extractUpstreamStatus({ status: 429 }), 429);
+    assert.notEqual(ai.extractUpstreamStatus({ status: 503 }), 429);
+    assert.notEqual(ai.extractUpstreamStatus({ status: 400 }), 429);
+  });
+});

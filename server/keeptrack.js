@@ -417,7 +417,7 @@ function parseCelesTrakTleFallback(text) {
     classified.push({
       id, name, objectType, status, constellation, category, regime,
       objectTypeSource: objectType === 'UNKNOWN' ? 'unavailable' : 'inferred-from-name',
-      statusSource: (objectType === 'DEBRIS' || objectType === 'ROCKET BODY') ? 'inferred-from-type' : 'unavailable',
+      statusSource: 'unavailable',
       country: 'INTL', source: 'celestrak', elements, epochMs: epoch ? epoch.getTime() : null
     });
     tuples.push([
