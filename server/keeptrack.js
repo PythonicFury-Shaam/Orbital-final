@@ -1,7 +1,10 @@
 const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const {
+  parseStrictNumber,
+  validateOrbitalElements,
   parseTleEpochIso,
-  parseTleMeanElements,
+  parseTleMeanElementsDetailed,
   normalizeCountry,
   classifyObjectType,
   classifyStatus,
@@ -24,9 +27,14 @@ const cache = {
   previewGzip: null,
   previewCount: 0,
   summary: null,
+  snapshotId: null,
   etag: null,
   fetchedAt: null,
+  retrievedAt: null,
+  revalidatedAt: null,
+  lastCheckedAt: null,
   sourceUpdatedAt: null,
+  sourceUpdatedAtSource: 'unavailable',
   source: null, // 'keeptrack' | 'celestrak-fallback'
   warning: null,
   lastError: null,
@@ -43,6 +51,48 @@ const cache = {
 };
 
 const PREVIEW_MAX_OBJECTS = 3000;
+
+function parseValidIsoTimestamp(value) {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function createSnapshotId(source = 'catalogue') {
+  const prefix = source === 'keeptrack' ? 'kt' : 'fb';
+  return `${prefix}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+function applyRevalidationToCache(targetCache, revalidatedIso = new Date().toISOString()) {
+  targetCache.revalidatedAt = revalidatedIso;
+  targetCache.lastCheckedAt = revalidatedIso;
+  if (targetCache.summary) {
+    targetCache.summary.revalidatedAt = revalidatedIso;
+  }
+  return targetCache;
+}
+
+function resolveCatalogueState(targetCache) {
+  if (targetCache.inFlight) return 'loading';
+  if (targetCache.cataloguePayload && targetCache.summary) {
+    const total = Number(targetCache.summary.totalObjects);
+    if (Number.isFinite(total) && total > 0) return 'ready';
+    if (Number.isFinite(total) && total === 0) return 'empty';
+  }
+  if (targetCache.lastError) return 'failed';
+  return 'pending';
+}
+
+function resolveSourceUpdatedAt({ remoteUpdatedAt = null, lastModifiedHeader = null } = {}) {
+  const fromMeta = parseValidIsoTimestamp(remoteUpdatedAt);
+  if (fromMeta) return { sourceUpdatedAt: fromMeta, sourceUpdatedAtSource: 'api-metadata' };
+  const fromHeader = parseValidIsoTimestamp(lastModifiedHeader);
+  if (fromHeader) return { sourceUpdatedAt: fromHeader, sourceUpdatedAtSource: 'http-last-modified' };
+  return { sourceUpdatedAt: null, sourceUpdatedAtSource: 'unavailable' };
+}
 
 function compactPurpose(rawPurpose) {
   if (!rawPurpose) return '';
@@ -144,10 +194,21 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     missingIdCount: 0,
     missingElementsCount: 0,
     invalidElementsCount: 0,
+    invalidReasonCounts: {},
     usableElements: 0,
     tleRecords: 0,
     ommRecords: 0,
     excludedSamples: []
+  };
+
+  const recordInvalid = (reasonCode, id, name, reason) => {
+    accounting.missingOrInvalidElements += 1;
+    accounting.invalidElementsCount += 1;
+    const code = reasonCode || 'invalid-elements';
+    accounting.invalidReasonCounts[code] = (accounting.invalidReasonCounts[code] || 0) + 1;
+    if (accounting.excludedSamples.length < 25) {
+      accounting.excludedSamples.push({ id: id || 'UNKNOWN', name: name || 'Unnamed', reason });
+    }
   };
 
   const recordExclusion = (id, name, reason) => {
@@ -158,9 +219,7 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
 
   for (const raw of briefRecords) {
     if (!raw || typeof raw !== 'object') {
-      accounting.missingOrInvalidElements += 1;
-      accounting.invalidElementsCount += 1;
-      recordExclusion('', '', 'Malformed null/non-object record');
+      recordInvalid('malformed-record', '', '', 'Malformed null/non-object record');
       continue;
     }
     const id = extractNoradId(raw);
@@ -182,7 +241,6 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
       recordExclusion(id, raw.name, 'Missing usable TLE and OMM elements');
       continue;
     }
-    seen.add(id);
 
     const extra = debrisMetaMap?.get(id);
     const name = String(raw.name || extra?.name || raw.OBJECT_NAME || `OBJECT ${id}`).trim();
@@ -201,58 +259,53 @@ function normalizeKeepTrackRecords(briefRecords, debrisMetaMap) {
     if (hasTle) {
       tle1 = raw.tle1;
       tle2 = raw.tle2;
-      elements = parseTleMeanElements(tle2);
-      epoch = parseTleEpochIso(tle1);
-      if (!elements) {
-        accounting.missingOrInvalidElements += 1;
-        accounting.invalidElementsCount += 1;
-        recordExclusion(id, name, 'Invalid TLE mean elements');
+      const tleCheck = parseTleMeanElementsDetailed(tle2);
+      if (!tleCheck.valid) {
+        recordInvalid(tleCheck.reasonCode, id, name, `TLE rejected: ${tleCheck.reason}`);
         continue;
       }
+      elements = tleCheck.elements;
+      epoch = parseTleEpochIso(tle1);
       accounting.tleRecords += 1;
     } else if (hasOmm) {
-      const nRevDay = Number(raw.MEAN_MOTION);
-      const ecc = Number(raw.ECCENTRICITY ?? 0);
-      const incDeg = Number(raw.INCLINATION);
-      if (!Number.isFinite(nRevDay) || nRevDay <= 0 || !Number.isFinite(incDeg)) {
-        accounting.missingOrInvalidElements += 1;
-        accounting.invalidElementsCount += 1;
-        recordExclusion(id, name, 'Invalid OMM mean elements');
+      const ommCheck = validateOrbitalElements({
+        incDeg: raw.INCLINATION,
+        raanDeg: raw.RA_OF_ASC_NODE,
+        ecc: raw.ECCENTRICITY,
+        argpDeg: raw.ARG_OF_PERICENTER,
+        meanAnomalyDeg: raw.MEAN_ANOMALY,
+        meanMotionRevDay: raw.MEAN_MOTION
+      });
+      if (!ommCheck.valid) {
+        recordInvalid(ommCheck.reasonCode, id, name, `OMM rejected: ${ommCheck.reason}`);
         continue;
       }
-      const nRadSec = (nRevDay * Math.PI * 2) / 86400;
-      const semiMajorAxisKm = Math.cbrt(398600.4418 / (nRadSec * nRadSec));
-      elements = {
-        incDeg,
-        raanDeg: Number(raw.RA_OF_ASC_NODE ?? 0),
-        ecc,
-        argpDeg: Number(raw.ARG_OF_PERICENTER ?? 0),
-        meanAnomalyDeg: Number(raw.MEAN_ANOMALY ?? 0),
-        meanMotionRevDay: nRevDay,
-        semiMajorAxisKm,
-        perigeeAltKm: semiMajorAxisKm * (1 - ecc) - 6378.137,
-        apogeeAltKm: semiMajorAxisKm * (1 + ecc) - 6378.137,
-        meanAltKm: semiMajorAxisKm - 6378.137
-      };
+      elements = ommCheck.elements;
       const parsedEpoch = new Date(raw.EPOCH);
-      epoch = Number.isFinite(parsedEpoch.getTime()) ? parsedEpoch : null;
+      if (!Number.isFinite(parsedEpoch.getTime())) {
+        recordInvalid('invalid-epoch', id, name, `OMM rejected: invalid epoch (${raw.EPOCH})`);
+        continue;
+      }
+      epoch = parsedEpoch;
+      const bstarVal = parseStrictNumber(raw.BSTAR);
       tle1 = 'OMM';
       tle2 = JSON.stringify({
         OBJECT_NAME: name,
         NORAD_CAT_ID: id,
         EPOCH: raw.EPOCH,
-        MEAN_MOTION: nRevDay,
-        ECCENTRICITY: ecc,
-        INCLINATION: incDeg,
+        MEAN_MOTION: elements.meanMotionRevDay,
+        ECCENTRICITY: elements.ecc,
+        INCLINATION: elements.incDeg,
         RA_OF_ASC_NODE: elements.raanDeg,
         ARG_OF_PERICENTER: elements.argpDeg,
         MEAN_ANOMALY: elements.meanAnomalyDeg,
-        BSTAR: Number(raw.BSTAR ?? 0),
+        BSTAR: Number.isFinite(bstarVal) ? bstarVal : null,
         TIME_SYSTEM: raw.TIME_SYSTEM || 'UTC'
       });
       accounting.ommRecords += 1;
     }
 
+    seen.add(id);
     accounting.usableElements += 1;
     const regime = classifyRegime(elements);
     const country = normalizeCountry(raw.country || extra?.country || raw.COUNTRY_CODE);
@@ -306,6 +359,7 @@ function parseCelesTrakTleFallback(text) {
     missingIdCount: 0,
     missingElementsCount: 0,
     invalidElementsCount: 0,
+    invalidReasonCounts: {},
     usableElements: 0,
     tleRecords: 0,
     ommRecords: 0,
@@ -325,6 +379,9 @@ function parseCelesTrakTleFallback(text) {
     if (!id) {
       accounting.missingOrInvalidElements += 1;
       accounting.missingIdCount += 1;
+      if (accounting.excludedSamples.length < 25) {
+        accounting.excludedSamples.push({ id: 'UNKNOWN', name: name || 'Unnamed', reason: 'Missing catalogue identifier' });
+      }
       i += 3;
       continue;
     }
@@ -333,16 +390,24 @@ function parseCelesTrakTleFallback(text) {
       i += 3;
       continue;
     }
-    const elements = parseTleMeanElements(tle2);
-    if (!elements) {
+    const tleCheck = parseTleMeanElementsDetailed(tle2);
+    if (!tleCheck.valid) {
       accounting.missingOrInvalidElements += 1;
       accounting.invalidElementsCount += 1;
+      const code = tleCheck.reasonCode || 'invalid-elements';
+      accounting.invalidReasonCounts[code] = (accounting.invalidReasonCounts[code] || 0) + 1;
+      if (accounting.excludedSamples.length < 25) {
+        accounting.excludedSamples.push({ id, name: name || 'Unnamed', reason: `TLE rejected: ${tleCheck.reason}` });
+      }
       i += 3;
       continue;
     }
+    const elements = tleCheck.elements;
     seen.add(id);
-    const objectType = classifyObjectType(1, name, 'celestrak');
-    const status = 'Operational';
+    // Fallback TLE feeds do NOT include verified object type or operational status metadata.
+    // Never assume every fallback TLE is an Operational PAYLOAD.
+    const objectType = classifyObjectType(undefined, name, 'celestrak');
+    const status = classifyStatus('', objectType);
     const constellation = classifyConstellation(name, '');
     const category = classifyCategory(objectType, status, constellation, '', name);
     const regime = classifyRegime(elements);
@@ -351,6 +416,8 @@ function parseCelesTrakTleFallback(text) {
     accounting.tleRecords += 1;
     classified.push({
       id, name, objectType, status, constellation, category, regime,
+      objectTypeSource: objectType === 'UNKNOWN' ? 'unavailable' : 'inferred-from-name',
+      statusSource: (objectType === 'DEBRIS' || objectType === 'ROCKET BODY') ? 'inferred-from-type' : 'unavailable',
       country: 'INTL', source: 'celestrak', elements, epochMs: epoch ? epoch.getTime() : null
     });
     tuples.push([
@@ -375,12 +442,14 @@ async function fetchKeepTrackCatalogue() {
     captureRateLimit(metaRes.headers);
     if (metaRes.ok) {
       const meta = await metaRes.json();
-      remoteUpdatedAt = meta.updatedAt || null;
+      remoteUpdatedAt = parseValidIsoTimestamp(meta?.updatedAt);
       remoteEtag = meta.etag || null;
       if (cache.source === 'keeptrack' && cache.etag && remoteEtag &&
           remoteEtag.replace(/^W\//, '') === cache.etag.replace(/^W\//, '') &&
           cache.cataloguePayload) {
-        cache.fetchedAt = new Date().toISOString();
+        // Content unchanged: record revalidation time without overwriting retrievedAt or sourceUpdatedAt.
+        applyRevalidationToCache(cache, new Date().toISOString());
+        cache.warning = null;
         cache.lastFetchDurationMs = Date.now() - tStart;
         return;
       }
@@ -449,7 +518,8 @@ async function fetchKeepTrackCatalogue() {
   captureRateLimit(briefRes.headers);
 
   if (briefRes.status === 304 && cache.cataloguePayload) {
-    cache.fetchedAt = new Date().toISOString();
+    // HTTP 304 Not Modified: update revalidation timestamp only; preserve retrievedAt and sourceUpdatedAt.
+    applyRevalidationToCache(cache, new Date().toISOString());
     cache.warning = null;
     cache.lastFetchDurationMs = Date.now() - tStart;
     return;
@@ -470,12 +540,21 @@ async function fetchKeepTrackCatalogue() {
 
   const { classified, tuples, accounting } = normalizeKeepTrackRecords(briefRecords, debrisMetaMap);
   const nowIso = new Date().toISOString();
+  const snapshotId = createSnapshotId('keeptrack');
+  const { sourceUpdatedAt, sourceUpdatedAtSource } = resolveSourceUpdatedAt({
+    remoteUpdatedAt,
+    lastModifiedHeader: briefRes.headers.get('last-modified')
+  });
   const summary = computeSummary(classified, {
+    snapshotId,
     source: 'keeptrack',
     sourceLabel: 'KeepTrack API V4 (Space-Track / CelesTrak / Vimpel / SatNOGS)',
     attribution: 'Orbital data via KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use).',
     fetchedAt: nowIso,
-    sourceUpdatedAt: remoteUpdatedAt || briefRes.headers.get('last-modified') || nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: newEtag,
     reportedDebrisCount: debrisCount,
     accounting,
@@ -489,10 +568,14 @@ async function fetchKeepTrackCatalogue() {
   ];
   const payloadStr = JSON.stringify({
     version: 3,
+    snapshotId,
     source: 'keeptrack',
     attribution: summary.attribution,
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt: summary.sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: newEtag,
     accounting,
     fields,
@@ -503,13 +586,17 @@ async function fetchKeepTrackCatalogue() {
   const previewTuples = buildPreviewTuples(tuples, PREVIEW_MAX_OBJECTS);
   const previewStr = JSON.stringify({
     version: 3,
+    snapshotId,
     partial: previewTuples.length < tuples.length,
     totalObjects: tuples.length,
     previewCount: previewTuples.length,
     source: 'keeptrack',
     attribution: summary.attribution,
     fetchedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
     sourceUpdatedAt: summary.sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: newEtag,
     accounting,
     fields,
@@ -519,6 +606,8 @@ async function fetchKeepTrackCatalogue() {
 
   const nextIndex = new Map();
   for (const rec of classified) {
+    const nRevDay = rec.elements?.meanMotionRevDay;
+    const periodMin = Number.isFinite(nRevDay) && nRevDay > 0 ? Number((1440 / nRevDay).toFixed(2)) : null;
     nextIndex.set(String(rec.id), {
       id: rec.id,
       name: rec.name,
@@ -529,13 +618,21 @@ async function fetchKeepTrackCatalogue() {
       regime: rec.regime,
       country: rec.country,
       source: rec.source,
+      elementType: 'SGP4/SDP4 mean elements (not osculating)',
+      referenceFrame: 'TEME / GMST / UTC',
       epochIso: rec.epochMs ? new Date(rec.epochMs).toISOString() : null,
+      epochMs: rec.epochMs || null,
+      semiMajorAxisKm: Number.isFinite(rec.elements?.semiMajorAxisKm) ? Number(rec.elements.semiMajorAxisKm.toFixed(1)) : null,
       meanAltKm: Number.isFinite(rec.elements?.meanAltKm) ? Math.round(rec.elements.meanAltKm) : null,
       perigeeAltKm: Number.isFinite(rec.elements?.perigeeAltKm) ? Math.round(rec.elements.perigeeAltKm) : null,
       apogeeAltKm: Number.isFinite(rec.elements?.apogeeAltKm) ? Math.round(rec.elements.apogeeAltKm) : null,
       inclinationDeg: Number.isFinite(rec.elements?.incDeg) ? Number(rec.elements.incDeg.toFixed(2)) : null,
+      raanDeg: Number.isFinite(rec.elements?.raanDeg) ? Number(rec.elements.raanDeg.toFixed(2)) : null,
+      argpDeg: Number.isFinite(rec.elements?.argpDeg) ? Number(rec.elements.argpDeg.toFixed(2)) : null,
+      meanAnomalyDeg: Number.isFinite(rec.elements?.meanAnomalyDeg) ? Number(rec.elements.meanAnomalyDeg.toFixed(2)) : null,
       eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null,
-      meanMotionRevDay: Number.isFinite(rec.elements?.meanMotionRevDay) ? Number(rec.elements.meanMotionRevDay.toFixed(4)) : null
+      meanMotionRevDay: Number.isFinite(nRevDay) ? Number(nRevDay.toFixed(4)) : null,
+      periodMin
     });
   }
 
@@ -545,11 +642,16 @@ async function fetchKeepTrackCatalogue() {
   cache.previewGzip = zlib.gzipSync(Buffer.from(previewStr, 'utf8'), { level: 6 });
   cache.previewCount = previewTuples.length;
   cache.summary = summary;
+  cache.snapshotId = snapshotId;
   cache.accounting = accounting;
   cache.objectIndex = nextIndex;
   cache.etag = newEtag;
   cache.fetchedAt = nowIso;
+  cache.retrievedAt = nowIso;
+  cache.revalidatedAt = null;
+  cache.lastCheckedAt = nowIso;
   cache.sourceUpdatedAt = summary.sourceUpdatedAt;
+  cache.sourceUpdatedAtSource = sourceUpdatedAtSource;
   cache.source = 'keeptrack';
   cache.debrisCount = debrisCount;
   cache.warning = null;
@@ -567,12 +669,20 @@ async function fetchFallbackCatalogue(reason) {
   if (!classified.length) throw new Error('CelesTrak fallback returned no valid TLE records');
 
   const nowIso = new Date().toISOString();
+  const snapshotId = createSnapshotId('celestrak-fallback');
+  const { sourceUpdatedAt, sourceUpdatedAtSource } = resolveSourceUpdatedAt({
+    lastModifiedHeader: res.headers?.get ? res.headers.get('last-modified') : null
+  });
   const summary = computeSummary(classified, {
+    snapshotId,
     source: 'celestrak-fallback',
     sourceLabel: 'CelesTrak GP Stations (Fallback)',
     attribution: 'CelesTrak public GP feed. Configure KEEPTRACK_API_KEY on the server for the full KeepTrack V4 orbital catalogue.',
     fetchedAt: nowIso,
-    sourceUpdatedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: null,
     reportedDebrisCount: null,
     accounting,
@@ -581,10 +691,14 @@ async function fetchFallbackCatalogue(reason) {
 
   const fallbackStr = JSON.stringify({
     version: 3,
+    snapshotId,
     source: 'celestrak-fallback',
     attribution: summary.attribution,
     fetchedAt: nowIso,
-    sourceUpdatedAt: nowIso,
+    retrievedAt: nowIso,
+    revalidatedAt: null,
+    sourceUpdatedAt,
+    sourceUpdatedAtSource,
     etag: null,
     accounting,
     fields: [
@@ -597,6 +711,8 @@ async function fetchFallbackCatalogue(reason) {
   });
   const nextIndex = new Map();
   for (const rec of classified) {
+    const nRevDay = rec.elements?.meanMotionRevDay;
+    const periodMin = Number.isFinite(nRevDay) && nRevDay > 0 ? Number((1440 / nRevDay).toFixed(2)) : null;
     nextIndex.set(String(rec.id), {
       id: rec.id,
       name: rec.name,
@@ -607,10 +723,21 @@ async function fetchFallbackCatalogue(reason) {
       regime: rec.regime,
       country: rec.country,
       source: rec.source,
+      elementType: 'SGP4/SDP4 mean elements (not osculating)',
+      referenceFrame: 'TEME / GMST / UTC',
       epochIso: rec.epochMs ? new Date(rec.epochMs).toISOString() : null,
+      epochMs: rec.epochMs || null,
+      semiMajorAxisKm: Number.isFinite(rec.elements?.semiMajorAxisKm) ? Number(rec.elements.semiMajorAxisKm.toFixed(1)) : null,
       meanAltKm: Number.isFinite(rec.elements?.meanAltKm) ? Math.round(rec.elements.meanAltKm) : null,
+      perigeeAltKm: Number.isFinite(rec.elements?.perigeeAltKm) ? Math.round(rec.elements.perigeeAltKm) : null,
+      apogeeAltKm: Number.isFinite(rec.elements?.apogeeAltKm) ? Math.round(rec.elements.apogeeAltKm) : null,
       inclinationDeg: Number.isFinite(rec.elements?.incDeg) ? Number(rec.elements.incDeg.toFixed(2)) : null,
-      eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null
+      raanDeg: Number.isFinite(rec.elements?.raanDeg) ? Number(rec.elements.raanDeg.toFixed(2)) : null,
+      argpDeg: Number.isFinite(rec.elements?.argpDeg) ? Number(rec.elements.argpDeg.toFixed(2)) : null,
+      meanAnomalyDeg: Number.isFinite(rec.elements?.meanAnomalyDeg) ? Number(rec.elements.meanAnomalyDeg.toFixed(2)) : null,
+      eccentricity: Number.isFinite(rec.elements?.ecc) ? Number(rec.elements.ecc.toFixed(5)) : null,
+      meanMotionRevDay: Number.isFinite(nRevDay) ? Number(nRevDay.toFixed(4)) : null,
+      periodMin
     });
   }
   cache.cataloguePayload = fallbackStr;
@@ -619,18 +746,24 @@ async function fetchFallbackCatalogue(reason) {
   cache.previewGzip = cache.catalogueGzip;
   cache.previewCount = tuples.length;
   cache.summary = summary;
+  cache.snapshotId = snapshotId;
   cache.accounting = accounting;
   cache.objectIndex = nextIndex;
   cache.etag = null;
   cache.fetchedAt = nowIso;
-  cache.sourceUpdatedAt = nowIso;
+  cache.retrievedAt = nowIso;
+  cache.revalidatedAt = null;
+  cache.lastCheckedAt = nowIso;
+  cache.sourceUpdatedAt = sourceUpdatedAt;
+  cache.sourceUpdatedAtSource = sourceUpdatedAtSource;
   cache.source = 'celestrak-fallback';
   cache.warning = reason;
 }
 
 async function ensureCatalogue(forceRefresh = false) {
   const now = Date.now();
-  const age = cache.fetchedAt ? now - Date.parse(cache.fetchedAt) : Infinity;
+  const refTimestamp = cache.lastCheckedAt || cache.fetchedAt;
+  const age = refTimestamp ? now - Date.parse(refTimestamp) : Infinity;
   const ttl = cache.source === 'keeptrack' ? CACHE_TTL_MS : FALLBACK_TTL_MS;
 
   if (!forceRefresh && cache.cataloguePayload && age < ttl) {
@@ -728,15 +861,26 @@ async function ensureSocrates() {
 }
 
 function getStatus() {
-  const ageMs = cache.fetchedAt ? Math.max(0, Date.now() - Date.parse(cache.fetchedAt)) : null;
+  const refTs = cache.retrievedAt || cache.fetchedAt;
+  const ageMs = refTs ? Math.max(0, Date.now() - Date.parse(refTs)) : null;
+  const catalogueState = resolveCatalogueState(cache);
+  const isReady = catalogueState === 'ready';
+  const isPending = catalogueState === 'pending' || catalogueState === 'loading';
   return {
     keepTrackConfigured: Boolean(getKeepTrackKey()),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+    catalogueState,
+    isReady,
+    isPending,
+    snapshotId: cache.snapshotId,
     source: cache.source || (getKeepTrackKey() ? 'pending-keeptrack' : 'pending-fallback'),
     cacheHit: cache.lastCacheHit,
     cacheAgeSeconds: ageMs !== null ? Math.round(ageMs / 1000) : null,
-    fetchedAt: cache.fetchedAt,
+    fetchedAt: cache.retrievedAt || cache.fetchedAt,
+    retrievedAt: cache.retrievedAt || cache.fetchedAt,
+    revalidatedAt: cache.revalidatedAt,
     sourceUpdatedAt: cache.sourceUpdatedAt,
+    sourceUpdatedAtSource: cache.sourceUpdatedAtSource,
     totalObjects: cache.summary?.totalObjects ?? null,
     meanTleAgeHours: cache.summary?.meanTleAgeHours ?? null,
     medianTleAgeHours: cache.summary?.medianTleAgeHours ?? null,
@@ -752,6 +896,9 @@ function getStatus() {
     etag: cache.etag,
     warning: cache.warning,
     lastError: cache.lastError,
+    pendingReason: isPending
+      ? (catalogueState === 'loading' ? 'Catalogue initialization in progress.' : 'Catalogue has not yet been initialized on this server instance.')
+      : (catalogueState === 'failed' ? (cache.lastError || 'Catalogue initialization failed.') : null),
     rateLimit: cache.rateLimit,
     attribution: 'KeepTrack API V4 (CC BY-NC 4.0 — non-commercial use) & CelesTrak'
   };
@@ -771,5 +918,12 @@ module.exports = {
   ensureSocrates,
   getStatus,
   getCachedSummary,
-  getObjectById
+  getObjectById,
+  normalizeKeepTrackRecords,
+  parseCelesTrakTleFallback,
+  parseValidIsoTimestamp,
+  resolveSourceUpdatedAt,
+  applyRevalidationToCache,
+  resolveCatalogueState,
+  createSnapshotId
 };

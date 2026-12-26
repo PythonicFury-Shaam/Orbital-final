@@ -14,8 +14,19 @@ import {
 import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
+import { openReportPreview } from './report-export.js';
+import {
+  CONJUNCTION_COMPARISON_NOTE,
+  computePayloadStatusBreakdown,
+  formatPayloadBreakdownSummary,
+  formatSocratesProbability,
+  buildSocratesProvenance,
+  buildLocalScreeningProvenance
+} from './traffic-integrity.js';
 
 const el = (id) => document.getElementById(id);
+const STALE_MS = 14 * 86400000;
+const REFERENCE_FRAME = 'TEME / GMST / UTC';
 
 el('menuBtn')?.addEventListener('click', () => {
   const nav = el('crNav');
@@ -39,14 +50,23 @@ let pairLineGroup = null;
 let pairSeries = [];
 let pairCurrentDate = new Date();
 
-function renderPairScene(objA, objB, caResult) {
+function clearPairScene() {
   if (pairLineGroup) {
     pairScene.root.remove(pairLineGroup);
-    pairLineGroup.traverse?.((n) => { n.geometry?.dispose(); n.material?.dispose(); });
+    pairLineGroup.traverse?.((n) => {
+      n.geometry?.dispose();
+      if (Array.isArray(n.material)) n.material.forEach((m) => m.dispose());
+      else n.material?.dispose();
+    });
     pairLineGroup = null;
   }
   pairMarkers.forEach((m) => pairScene.root.remove(m));
   pairMarkers = [];
+  pairSeries = [];
+}
+
+function renderPairScene(objA, objB, caResult) {
+  clearPairScene();
 
   if (!caResult?.series?.length) return;
   pairSeries = caResult.series;
@@ -100,6 +120,13 @@ let lastAltBins = [];
 let lastIncBins = [];
 let lastCountryBins = [];
 let lastSepSeries = [];
+let activeSocratesEvent = null;
+let lastSocratesMeta = { source: null, fetchedAt: null };
+let lastCaMeta = null;
+let lastPayloadBreakdown = null;
+let lastMissingSocratesIds = [];
+let lastAiAnalysis = null;
+let currentWarnings = [];
 
 function syncTaTimeUI() {
   const btn = el('taTzToggleBtn');
@@ -235,29 +262,53 @@ function buildAltitudeBins(mode) {
     const edges = [];
     for (let a = 200; a <= 2000; a += 100) edges.push(a);
     const bins = edges.slice(0, -1).map((lo) => ({ lo, hi: lo + 100, label: `${lo}–${lo + 100} km`, shortLabel: `${lo}`, count: 0 }));
+    let belowCount = 0;
+    let aboveCount = 0;
     for (const o of allObjects) {
       const alt = o.meanElements?.meanAltKm;
-      if (!Number.isFinite(alt) || alt < 200 || alt >= 2000) continue;
+      if (!Number.isFinite(alt)) continue;
+      if (alt < 200) {
+        belowCount += 1;
+        continue;
+      }
+      if (alt >= 2000) {
+        aboveCount += 1;
+        continue;
+      }
       const idx = Math.min(bins.length - 1, Math.floor((alt - 200) / 100));
       bins[idx].count += 1;
+    }
+    if (belowCount > 0) {
+      bins.unshift({ label: '<200 km (out of range)', shortLabel: '<200', count: belowCount, overflow: true });
+    }
+    if (aboveCount > 0) {
+      bins.push({ label: '≥2000 km (out of range)', shortLabel: '≥2k', count: aboveCount, overflow: true });
     }
     return bins;
   }
   const defs = [
-    { label: '<400 km', shortLabel: '<400', test: (a) => a < 400 },
+    { label: '0–400 km', shortLabel: '<400', test: (a) => a >= 0 && a < 400 },
     { label: '400–600 km', shortLabel: '400', test: (a) => a >= 400 && a < 600 },
     { label: '600–800 km', shortLabel: '600', test: (a) => a >= 600 && a < 800 },
     { label: '800–1200 km', shortLabel: '800', test: (a) => a >= 800 && a < 1200 },
     { label: '1200–2000 km', shortLabel: '1.2k', test: (a) => a >= 1200 && a < 2000 },
     { label: 'MEO (2–35k)', shortLabel: 'MEO', test: (a) => a >= 2000 && a < 35000 },
-    { label: 'GEO (~35.8k)', shortLabel: 'GEO', test: (a) => a >= 35000 && a < 36800 },
-    { label: 'HEO / >36.8k', shortLabel: '>GEO', test: (a) => a >= 36800 }
+    { label: '35k–36.8k (GSO band)', shortLabel: 'GSO', test: (a) => a >= 35000 && a < 36800 },
+    { label: '>36.8k km / High', shortLabel: '>GSO', test: (a) => a >= 36800 }
   ].map((d) => ({ ...d, count: 0 }));
+  let belowZeroCount = 0;
   for (const o of allObjects) {
     const alt = o.meanElements?.meanAltKm;
     if (!Number.isFinite(alt)) continue;
+    if (alt < 0) {
+      belowZeroCount += 1;
+      continue;
+    }
     const hit = defs.find((d) => d.test(alt));
     if (hit) hit.count += 1;
+  }
+  if (belowZeroCount > 0) {
+    defs.unshift({ label: '<0 km (out of range)', shortLabel: '<0', count: belowZeroCount, overflow: true });
   }
   return defs;
 }
@@ -270,11 +321,19 @@ function buildInclinationBins() {
     shortLabel: `${i * 15}°`,
     count: 0
   }));
+  let outOfRangeCount = 0;
   for (const o of allObjects) {
     const inc = o.meanElements?.inclinationDeg;
     if (!Number.isFinite(inc)) continue;
-    const idx = Math.min(bins.length - 1, Math.max(0, Math.floor(inc / 15)));
+    if (inc < 0 || inc > 180) {
+      outOfRangeCount += 1;
+      continue;
+    }
+    const idx = inc === 180 ? bins.length - 1 : Math.floor(inc / 15);
     bins[idx].count += 1;
+  }
+  if (outOfRangeCount > 0) {
+    bins.push({ label: 'Out of range (<0° or >180°)', shortLabel: 'OOR', count: outOfRangeCount, overflow: true });
   }
   return bins;
 }
@@ -518,73 +577,597 @@ function populatePairSelect(selectEl, query = '', preferredId = '') {
 el('searchA').addEventListener('input', () => populatePairSelect(el('selectA'), el('searchA').value));
 el('searchB').addEventListener('input', () => populatePairSelect(el('selectB'), el('searchB').value));
 
+function formatEpochAgeDays(obj) {
+  if (!obj?.epoch) return null;
+  const ms = Date.now() - obj.epoch.getTime();
+  return Number.isFinite(ms) ? ms / 86400000 : null;
+}
+
+function getSocratesFlags(ev) {
+  const flags = [];
+  if (!ev) return flags;
+  const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
+  const tcaMs = tcaRaw ? Date.parse(String(tcaRaw)) : NaN;
+  if (Number.isFinite(tcaMs) && tcaMs < Date.now()) {
+    const daysPast = Math.round((Date.now() - tcaMs) / 86400000);
+    flags.push(`Reported TOCA is ${daysPast} day(s) in the past (${tcaRaw}).`);
+  }
+  const maxProb = Number(ev.MAX_PROB ?? ev.maxProb);
+  const dil = ev.DILUTION_THRESHOLD !== undefined && ev.DILUTION_THRESHOLD !== null ? Number(ev.DILUTION_THRESHOLD) : NaN;
+  if ((Number.isFinite(maxProb) && maxProb >= 1) || dil === 0) {
+    flags.push('Reported MAX_PROB / DILUTION_THRESHOLD indicates an uncalibrated screening value — not an operational CDM collision probability (Pc).');
+  }
+  return flags;
+}
+
+function renderPairMetadata(objA, objB) {
+  const grid = el('pairMetaGrid');
+  if (!grid) return;
+  grid.replaceChildren();
+  if (!objA || !objB) {
+    grid.hidden = true;
+    return;
+  }
+  const buildCard = (label, obj) => {
+    const card = document.createElement('div');
+    card.className = 'ta-pair-meta-card';
+    const ageDays = formatEpochAgeDays(obj);
+    const isStale = ageDays !== null && ageDays > 14;
+    const title = document.createElement('div');
+    title.className = 'ta-pair-meta-title';
+    title.textContent = `${label}: ${obj.name} (${obj.id})`;
+    const line1 = document.createElement('div');
+    line1.textContent = `${obj.objectType || 'UNKNOWN'} · ${obj.regime || '—'} · ${obj.source || catalogData?.source || 'catalogue'}`;
+    const line2 = document.createElement('div');
+    line2.textContent = `Epoch: ${obj.epoch ? formatDisplayDateTime(obj.epoch, { mode: timeMode, includeSeconds: false }) : '—'}${ageDays !== null ? ` (${ageDays.toFixed(1)}d old)` : ''}`;
+    if (isStale) {
+      const warn = document.createElement('div');
+      warn.className = 'ta-stale-flag';
+      warn.textContent = '⚠ Stale elements (>14 days old)';
+      card.append(title, line1, line2, warn);
+    } else {
+      card.append(title, line1, line2);
+    }
+    return card;
+  };
+  grid.append(buildCard('A', objA), buildCard('B', objB));
+  grid.hidden = false;
+}
+
+function renderSocratesComparison(ev, caResult, missingIds = []) {
+  const panel = el('socComparePanel');
+  const warnEl = el('socCompareWarn');
+  const grid = el('socCompareGrid');
+  if (!panel || !grid) return;
+  if (!ev) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  grid.replaceChildren();
+
+  const warnings = [...getSocratesFlags(ev)];
+  if (missingIds.length) {
+    warnings.unshift(`Object ID(s) not present in loaded catalogue: ${missingIds.join(', ')}. Local SGP4 screening cannot run for missing objects.`);
+  }
+  if (warnings.length) {
+    warnEl.textContent = warnings.join(' ');
+    warnEl.hidden = false;
+  } else {
+    warnEl.hidden = true;
+  }
+
+  const makeBox = (heading, tagText, tagCls, rows) => {
+    const box = document.createElement('div');
+    box.className = 'ta-compare-box';
+    const head = document.createElement('div');
+    head.className = 'ta-compare-box-head';
+    const st = document.createElement('span');
+    st.textContent = heading;
+    const badge = document.createElement('span');
+    badge.className = `report-tag ${tagCls}`;
+    badge.textContent = tagText;
+    head.append(st, badge);
+    box.append(head);
+    rows.forEach(([k, v]) => {
+      const r = document.createElement('div');
+      r.className = 'ta-compare-row';
+      const kl = document.createElement('span');
+      kl.textContent = k;
+      const vl = document.createElement('strong');
+      vl.textContent = v;
+      r.append(kl, vl);
+      box.append(r);
+    });
+    return box;
+  };
+
+  const fmtDt = (val) => formatDisplayDateTime(val, { mode: timeMode, includeSeconds: false });
+  const socProv = buildSocratesProvenance(ev, {
+    socratesMeta: lastSocratesMeta,
+    formatDateTime: fmtDt
+  });
+  const localProv = buildLocalScreeningProvenance({
+    objA: lastCaPair?.objA || null,
+    objB: lastCaPair?.objB || null,
+    caResult,
+    windowStart: lastCaMeta?.startDate || null,
+    windowHours: lastCaMeta?.windowHours || null,
+    referenceFrame: REFERENCE_FRAME,
+    computedAt: lastCaMeta?.computedAt || null,
+    catalogSource: catalogData?.format || catalogData?.source || null,
+    formatDateTime: fmtDt
+  });
+
+  grid.append(makeBox('SOCRATES Event', 'PROVIDER-REPORTED', 'tag-provider', [
+    ['Source', socProv.source],
+    ['Retrieved (UTC/Local)', socProv.retrievedLabel],
+    ['TOCA', socProv.tocaLabel],
+    ['Min Range', socProv.minRangeLabel],
+    ['Rel Speed', socProv.relSpeedLabel],
+    ['Max Prob (unitless)', socProv.probabilityLabel],
+    ['Dilution Threshold', socProv.dilutionLabel],
+    ['Element Epochs', socProv.epochSummary],
+    ['Screening Window', socProv.screeningIntervalLabel]
+  ]));
+
+  if (caResult?.closest && !missingIds.length) {
+    const loc = caResult.closest;
+    const dRange = socProv.minRangeKm !== null ? loc.separationKm - socProv.minRangeKm : NaN;
+    const dSpeed = socProv.relSpeedKmS !== null ? loc.relativeVelocityKmS - socProv.relSpeedKmS : NaN;
+    const tcaMs = socProv.tocaIso ? Date.parse(socProv.tocaIso) : NaN;
+    const dMin = Number.isFinite(tcaMs) ? (loc.date.getTime() - tcaMs) / 60000 : NaN;
+    grid.append(makeBox('Browser SGP4', 'LOCALLY CALCULATED', 'tag-local', [
+      ['Source / Method', localProv.method],
+      ['Reference Frame', localProv.referenceFrame],
+      ['Computed At', localProv.computedLabel],
+      ['Local TCA', localProv.tcaLabel],
+      ['Min Distance', localProv.minDistanceLabel],
+      ['Rel Speed', localProv.relSpeedLabel],
+      ['Collision Prob. (Pc)', localProv.probabilityLabel],
+      ['Element Epochs', localProv.epochSummary],
+      ['Screening Window', localProv.screeningIntervalLabel],
+      ['Δ Miss / Δ Speed', `${Number.isFinite(dRange) ? `${dRange >= 0 ? '+' : ''}${dRange.toFixed(2)} km` : '—'} / ${Number.isFinite(dSpeed) ? `${dSpeed >= 0 ? '+' : ''}${dSpeed.toFixed(2)} km/s` : '—'}`],
+      ['Δ TCA vs Report', Number.isFinite(dMin) ? `${dMin >= 0 ? '+' : ''}${dMin.toFixed(1)} min` : '—']
+    ]));
+  } else {
+    grid.append(makeBox('Browser SGP4', 'LOCALLY CALCULATED', 'tag-local', [
+      ['Source / Method', localProv.method],
+      ['Status', missingIds.length ? `Unavailable — missing ID ${missingIds.join(', ')}` : 'Click Compute to compare'],
+      ['Frame', localProv.referenceFrame],
+      ['Collision Prob. (Pc)', localProv.probabilityLabel],
+      ['Note', 'Requires both objects in the loaded catalogue.']
+    ]));
+  }
+
+  const noteEl = el('socCompareNote');
+  if (noteEl) noteEl.textContent = CONJUNCTION_COMPARISON_NOTE;
+}
+
+function clearComparisonState({ message = '', nameA = 'Object A', nameB = 'Object B' } = {}) {
+  lastCaResult = null;
+  lastCaPair = null;
+  lastCaMeta = null;
+  lastSepSeries = [];
+  clearPairScene();
+
+  const sepCard = el('sepCard');
+  if (sepCard) sepCard.hidden = true;
+  const sepTooltip = el('sepTooltip');
+  if (sepTooltip) sepTooltip.hidden = true;
+  const sepReadout = el('sepReadout');
+  if (sepReadout) sepReadout.textContent = '—';
+  const sepScrub = el('sepScrub');
+  if (sepScrub) sepScrub.value = '0';
+  const sepScrubVal = el('sepScrubVal');
+  if (sepScrubVal) sepScrubVal.textContent = '—';
+  const sepCanvas = el('sepChart');
+  if (sepCanvas) {
+    const ctx = sepCanvas.getContext?.('2d');
+    ctx?.clearRect(0, 0, sepCanvas.width || 0, sepCanvas.height || 0);
+  }
+
+  const setText = (id, text) => {
+    const node = el(id);
+    if (node) node.textContent = text;
+  };
+  setText('caNameA', nameA);
+  setText('caNameB', nameB);
+  setText('caMinDist', '—');
+  setText('caRelSpeed', '—');
+  setText('caTca', '—');
+  setText('caEpochs', '—');
+  setText('caStatusMsg', message);
+
+  const openVisLink = el('caOpenVisLink');
+  if (openVisLink) {
+    openVisLink.removeAttribute('href');
+    openVisLink.setAttribute('aria-disabled', 'true');
+  }
+
+  renderPairMetadata(null, null);
+}
+
+el('clearSocCompareBtn')?.addEventListener('click', () => {
+  activeSocratesEvent = null;
+  lastMissingSocratesIds = [];
+  renderSocratesComparison(null, null);
+});
+
+function loadSocratesEvent(ev) {
+  const id1 = String(ev?.SAT1 || ev?.NORAD_CAT_ID_1 || ev?.id1 || '').trim();
+  const id2 = String(ev?.SAT2 || ev?.NORAD_CAT_ID_2 || ev?.id2 || '').trim();
+  const missingIds = [];
+  if (!id1) missingIds.push('SAT1 (missing ID)');
+  if (!id2) missingIds.push('SAT2 (missing ID)');
+  const has1 = Boolean(id1) && allObjects.some((o) => String(o.id) === id1);
+  const has2 = Boolean(id2) && allObjects.some((o) => String(o.id) === id2);
+  if (id1 && !has1) missingIds.push(id1);
+  if (id2 && !has2) missingIds.push(id2);
+
+  activeSocratesEvent = ev;
+  lastMissingSocratesIds = missingIds;
+
+  // Center search window around event TOCA (-3h, 6h duration)
+  const tcaRaw = ev?.TOCA || ev?.TCA || ev?.tca || '';
+  const tcaMs = tcaRaw ? Date.parse(String(tcaRaw)) : NaN;
+  if (Number.isFinite(tcaMs)) {
+    const startCentered = new Date(tcaMs - 3 * 3600 * 1000);
+    el('caStart').value = toDateTimeLocalInputValue(startCentered, timeMode);
+    el('caHours').value = '6';
+  }
+
+  if (has1) populatePairSelect(el('selectA'), '', id1);
+  if (has2) populatePairSelect(el('selectB'), '', id2);
+
+  if (missingIds.length) {
+    clearComparisonState({
+      nameA: ev?.SAT1_NAME || id1 || 'Object A',
+      nameB: ev?.SAT2_NAME || id2 || 'Object B',
+      message: `Cannot run local SGP4 comparison: NORAD ID(s) ${missingIds.join(', ')} are not in the active catalogue snapshot.`
+    });
+    renderSocratesComparison(ev, null, missingIds);
+    el('socComparePanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  runClosestApproach();
+  el('socComparePanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function runClosestApproach() {
   const idA = el('selectA').value;
   const idB = el('selectB').value;
   const objA = allObjects.find((o) => String(o.id) === String(idA));
   const objB = allObjects.find((o) => String(o.id) === String(idB));
-  if (!objA || !objB) return;
-  if (objA.id === objB.id) {
-    el('caStatusMsg').textContent = 'Select two distinct objects to compute separation.';
+
+  if (!objA || !objB) {
+    const missing = [];
+    if (!idA || !objA) missing.push(idA || 'Object A');
+    if (!idB || !objB) missing.push(idB || 'Object B');
+    lastMissingSocratesIds = missing;
+    if (activeSocratesEvent) {
+      const s1 = String(activeSocratesEvent.SAT1 || activeSocratesEvent.NORAD_CAT_ID_1 || '').trim();
+      const s2 = String(activeSocratesEvent.SAT2 || activeSocratesEvent.NORAD_CAT_ID_2 || '').trim();
+      const matchesPair = (String(idA) === s1 && String(idB) === s2) || (String(idA) === s2 && String(idB) === s1);
+      if (!matchesPair) activeSocratesEvent = null;
+    }
+    clearComparisonState({
+      nameA: objA?.name || idA || 'Object A',
+      nameB: objB?.name || idB || 'Object B',
+      message: `Cannot compute separation: missing or unavailable object ID(s) ${missing.join(', ')}.`
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, missing);
     return;
   }
+
+  // Clear active SOCRATES context if user manually switched to a different pair
+  if (activeSocratesEvent) {
+    const s1 = String(activeSocratesEvent.SAT1 || activeSocratesEvent.NORAD_CAT_ID_1 || '').trim();
+    const s2 = String(activeSocratesEvent.SAT2 || activeSocratesEvent.NORAD_CAT_ID_2 || '').trim();
+    const matchesPair = (String(objA.id) === s1 && String(objB.id) === s2) || (String(objA.id) === s2 && String(objB.id) === s1);
+    if (!matchesPair) {
+      activeSocratesEvent = null;
+      lastMissingSocratesIds = [];
+      renderSocratesComparison(null, null);
+    }
+  }
+
+  if (String(objA.id) === String(objB.id)) {
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: 'Select two distinct objects to compute separation.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
+    return;
+  }
+
   const startRaw = el('caStart').value;
   const start = startRaw ? parseUserDateTimeInput(startRaw, timeMode) : new Date();
   const hours = Number(el('caHours').value) || 6;
 
+  if (!(start instanceof Date) || !Number.isFinite(start.getTime())) {
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: 'Invalid comparison start time.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
+    return;
+  }
+
+  if (!Number.isFinite(hours) || hours <= 0) {
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: 'Invalid comparison duration window.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
+    return;
+  }
+
   try {
     // Adaptive sampling (null -> auto step from faster orbital period) + multi-minima refinement
     const result = closestApproach(objA, objB, start, hours * 3600, null);
+    const closest = result?.closest;
+    const validClosest = closest &&
+      Number.isFinite(closest.separationKm) &&
+      Number.isFinite(closest.relativeVelocityKmS) &&
+      closest.date instanceof Date &&
+      Number.isFinite(closest.date.getTime()) &&
+      Array.isArray(result?.series) &&
+      result.series.length > 0;
+    if (!validClosest) {
+      throw new Error('Closest-approach calculation returned incomplete or invalid data.');
+    }
+
+    lastMissingSocratesIds = [];
     lastCaResult = result;
     lastCaPair = { objA, objB };
+    lastCaMeta = { startDate: start, windowHours: hours, computedAt: new Date() };
     const meta = result.searchMeta || {};
     el('caNameA').textContent = objA.name;
     el('caNameB').textContent = objB.name;
-    el('caMinDist').textContent = `${result.closest.separationKm.toFixed(2)} km`;
-    el('caRelSpeed').textContent = `${result.closest.relativeVelocityKmS.toFixed(3)} km/s`;
-    el('caTca').textContent = formatDisplayDateTime(result.closest.date, { mode: timeMode });
+    el('caMinDist').textContent = `${closest.separationKm.toFixed(2)} km`;
+    el('caRelSpeed').textContent = `${closest.relativeVelocityKmS.toFixed(3)} km/s`;
+    el('caTca').textContent = formatDisplayDateTime(closest.date, { mode: timeMode });
+    el('caFrame').textContent = REFERENCE_FRAME;
     el('caEpochs').textContent = `A: ${objA.epoch ? formatDisplayDateTime(objA.epoch, { mode: timeMode, includeSeconds: false }) : '—'} · B: ${objB.epoch ? formatDisplayDateTime(objB.epoch, { mode: timeMode, includeSeconds: false }) : '—'}`;
     el('caStatusMsg').textContent = `Adaptive grid: ${meta.sampleCount ?? '—'} samples (~${Number(meta.searchResolutionSeconds || 0).toFixed(0)}s step), ${meta.candidatesRefined ?? 1}/${meta.candidatesFound ?? 1} local minima refined${meta.propagationFailures ? `, ${meta.propagationFailures} skipped` : ''}. Geometric screening only — not covariance Pc.`;
-    el('caOpenVisLink').href = `/visualiser?select=${encodeURIComponent(objA.id)}`;
+    const openVisLink = el('caOpenVisLink');
+    if (openVisLink) {
+      openVisLink.href = `/visualiser?select=${encodeURIComponent(objA.id)}`;
+      openVisLink.removeAttribute('aria-disabled');
+    }
+    renderPairMetadata(objA, objB);
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, result, []);
 
     lastSepSeries = result.series;
     el('sepCard').hidden = false;
-    el('sepReadout').textContent = `Min ${result.closest.separationKm.toFixed(2)} km at ${formatDisplayTimeOnly(result.closest.date, { mode: timeMode })}`;
+    el('sepReadout').textContent = `Min ${closest.separationKm.toFixed(2)} km at ${formatDisplayTimeOnly(closest.date, { mode: timeMode })}`;
     el('sepScrubVal').textContent = formatDisplayTimeOnly(result.series[0].date, { mode: timeMode });
     drawSepChart();
     renderPairScene(objA, objB, result);
   } catch (err) {
-    el('caStatusMsg').textContent = err?.message || 'Unable to propagate pair.';
+    lastMissingSocratesIds = [];
+    clearComparisonState({
+      nameA: objA.name,
+      nameB: objB.name,
+      message: err?.message || 'Unable to propagate pair.'
+    });
+    if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, null, []);
   }
 }
 
 el('computeCaBtn').addEventListener('click', runClosestApproach);
 
+const CLOSE_APPROACH_THRESHOLD_KM = 10;
+let lastSocratesSummary = {
+  feedUnavailable: false,
+  referenceIso: null,
+  total: 0,
+  upcoming: 0,
+  historical: 0,
+  invalidTimestamp: 0,
+  upcomingClose: 0,
+  historicalClose: 0,
+  invalidTimestampClose: 0
+};
+
+function parseSocratesTcaMs(ev) {
+  const raw = ev?.TOCA ?? ev?.TCA ?? ev?.tca;
+  if (raw === null || raw === undefined) return NaN;
+  const text = String(raw).trim();
+  if (!text) return NaN;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function parseSocratesRangeKm(ev) {
+  const raw = ev?.MIN_RNG ?? ev?.minRange;
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return NaN;
+  const val = Number(raw);
+  return Number.isFinite(val) && val >= 0 ? val : NaN;
+}
+
+function classifySocratesEvents(events, { referenceMs = Date.now(), distanceThresholdKm = CLOSE_APPROACH_THRESHOLD_KM, feedUnavailable = false } = {}) {
+  const safeRefMs = Number.isFinite(referenceMs) ? referenceMs : Date.now();
+  const list = Array.isArray(events) ? events : [];
+  const summary = {
+    feedUnavailable: Boolean(feedUnavailable),
+    referenceIso: new Date(safeRefMs).toISOString(),
+    distanceThresholdKm,
+    total: list.length,
+    upcoming: 0,
+    historical: 0,
+    invalidTimestamp: 0,
+    upcomingClose: 0,
+    historicalClose: 0,
+    invalidTimestampClose: 0,
+    classified: []
+  };
+
+  for (const ev of list) {
+    const tcaMs = parseSocratesTcaMs(ev);
+    const rangeKm = parseSocratesRangeKm(ev);
+    const isClose = Number.isFinite(rangeKm) && rangeKm < distanceThresholdKm;
+    let bucket;
+    if (!Number.isFinite(tcaMs)) {
+      bucket = 'invalid-timestamp';
+      summary.invalidTimestamp += 1;
+      if (isClose) summary.invalidTimestampClose += 1;
+    } else if (tcaMs >= safeRefMs) {
+      // Explicit inclusive boundary: TCA === referenceMs is classified as upcoming
+      bucket = 'upcoming';
+      summary.upcoming += 1;
+      if (isClose) summary.upcomingClose += 1;
+    } else {
+      bucket = 'historical';
+      summary.historical += 1;
+      if (isClose) summary.historicalClose += 1;
+    }
+    summary.classified.push({ ev, tcaMs, rangeKm, isClose, bucket });
+  }
+  return summary;
+}
+
+let socratesBoundaryTimer = null;
+let socratesLifecycleBound = false;
+const SOCRATES_MAX_TIMER_MS = 60000;
+
+function clearSocratesBoundaryTimer() {
+  if (socratesBoundaryTimer !== null) {
+    clearTimeout(socratesBoundaryTimer);
+    socratesBoundaryTimer = null;
+  }
+}
+
+function bindSocratesLifecycleHandlers() {
+  if (socratesLifecycleBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  socratesLifecycleBound = true;
+  const onHiddenCheck = () => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      clearSocratesBoundaryTimer();
+    } else if (socratesEvents.length) {
+      renderSocrates({ ...lastSocratesMeta, events: socratesEvents, referenceMs: Date.now() });
+    }
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onHiddenCheck);
+  }
+  window.addEventListener('pagehide', clearSocratesBoundaryTimer);
+  window.addEventListener('beforeunload', clearSocratesBoundaryTimer);
+}
+
+function scheduleSocratesBoundaryRefresh(summary, referenceMs) {
+  clearSocratesBoundaryTimer();
+  bindSocratesLifecycleHandlers();
+  if (summary.feedUnavailable || !summary.classified.length) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  let nextTcaMs = Infinity;
+  for (const item of summary.classified) {
+    if (item.bucket === 'upcoming' && Number.isFinite(item.tcaMs) && item.tcaMs < nextTcaMs) {
+      nextTcaMs = item.tcaMs;
+    }
+  }
+  if (!Number.isFinite(nextTcaMs)) return;
+  const delayMs = Math.min(SOCRATES_MAX_TIMER_MS, Math.max(250, nextTcaMs - referenceMs + 250));
+  socratesBoundaryTimer = setTimeout(() => {
+    socratesBoundaryTimer = null;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    renderSocrates({ ...lastSocratesMeta, events: socratesEvents, referenceMs: Date.now() });
+  }, delayMs);
+  if (typeof socratesBoundaryTimer?.unref === 'function') {
+    socratesBoundaryTimer.unref();
+  }
+}
+
 // SOCRATES Rendering
 function renderSocrates(payload) {
+  clearSocratesBoundaryTimer();
   const list = el('socratesList');
   const modalBody = el('socModalBody');
+  const refTimeEl = el('socRefTime');
   list.replaceChildren();
   modalBody.replaceChildren();
   socratesEvents = Array.isArray(payload?.events) ? payload.events : [];
+  lastSocratesMeta = {
+    source: payload?.source ?? lastSocratesMeta.source ?? null,
+    fetchedAt: payload?.fetchedAt ?? lastSocratesMeta.fetchedAt ?? null
+  };
+  const referenceMs = Number.isFinite(payload?.referenceMs) ? payload.referenceMs : Date.now();
+  const feedUnavailable = Boolean(
+    payload?.unavailable
+    || payload?.source === 'unavailable'
+    || (payload?.warning && !socratesEvents.length)
+  );
+  const summary = classifySocratesEvents(socratesEvents, { referenceMs, feedUnavailable });
+  lastSocratesSummary = {
+    feedUnavailable: summary.feedUnavailable,
+    referenceIso: summary.referenceIso,
+    total: summary.total,
+    upcoming: summary.upcoming,
+    historical: summary.historical,
+    invalidTimestamp: summary.invalidTimestamp,
+    upcomingClose: summary.upcomingClose,
+    historicalClose: summary.historicalClose,
+    invalidTimestampClose: summary.invalidTimestampClose
+  };
 
-  if (!socratesEvents.length) {
-    el('socSourceTag').textContent = payload?.warning ? 'Provider feed unavailable' : 'No events returned';
+  const kpiCloseLabel = el('kpiCloseLabel');
+  const kpiCloseBreakdown = el('kpiCloseBreakdown');
+
+  if (feedUnavailable) {
+    el('socSourceTag').textContent = 'Provider feed unavailable';
+    if (refTimeEl) refTimeEl.textContent = '';
     const p = document.createElement('p');
     p.className = 'field-note';
-    p.textContent = payload?.warning || 'No SOCRATES conjunction events available. Configure KEEPTRACK_API_KEY in server secrets for live KeepTrack V4 conjunction alerts.';
+    p.textContent = payload?.warning || 'SOCRATES conjunction feed is currently unavailable.';
     list.append(p);
-    el('kpiClose').textContent = '0';
+    el('kpiClose').textContent = 'Unavailable';
+    if (kpiCloseLabel) kpiCloseLabel.textContent = `Upcoming (<${CLOSE_APPROACH_THRESHOLD_KM} km) · Feed unavailable`;
+    if (kpiCloseBreakdown) kpiCloseBreakdown.textContent = '';
     el('socViewAllBtn').hidden = true;
     return;
   }
 
-  const closeCount = socratesEvents.filter((e) => Number(e.MIN_RNG ?? e.minRange ?? 999) < 10).length;
-  el('kpiClose').textContent = closeCount.toLocaleString();
-  el('socSourceTag').textContent = `KeepTrack V4 SOCRATES · ${socratesEvents.length} events`;
+  if (refTimeEl) {
+    refTimeEl.textContent = `Classified at ${formatDisplayDateTime(summary.referenceIso, { mode: timeMode, includeSeconds: false })}`;
+  }
 
-  const top3 = socratesEvents.slice(0, 3);
-  top3.forEach((ev) => {
+  if (!socratesEvents.length) {
+    el('socSourceTag').textContent = 'KeepTrack V4 SOCRATES · 0 events returned';
+    const p = document.createElement('p');
+    p.className = 'field-note';
+    p.textContent = 'Provider screening returned 0 SOCRATES conjunction events.';
+    list.append(p);
+    el('kpiClose').textContent = '0';
+    if (kpiCloseLabel) kpiCloseLabel.textContent = `Upcoming (<${CLOSE_APPROACH_THRESHOLD_KM} km) · Provider screening`;
+    if (kpiCloseBreakdown) kpiCloseBreakdown.textContent = '0 historical · 0 invalid TCA';
+    el('socViewAllBtn').hidden = true;
+    return;
+  }
+
+  el('kpiClose').textContent = summary.upcomingClose.toLocaleString();
+  if (kpiCloseLabel) kpiCloseLabel.textContent = `Upcoming (<${CLOSE_APPROACH_THRESHOLD_KM} km) · Provider screening`;
+  if (kpiCloseBreakdown) {
+    kpiCloseBreakdown.textContent = `${summary.historicalClose} historical (<${CLOSE_APPROACH_THRESHOLD_KM} km) · ${summary.invalidTimestamp} invalid TCA`;
+  }
+  const sourceParts = [
+    'KeepTrack V4 SOCRATES (unverified screening)',
+    `${summary.upcoming} upcoming`,
+    `${summary.historical} historical`
+  ];
+  if (summary.invalidTimestamp > 0) sourceParts.push(`${summary.invalidTimestamp} invalid TCA`);
+  el('socSourceTag').textContent = sourceParts.join(' · ');
+  scheduleSocratesBoundaryRefresh(summary, referenceMs);
+
+  const top3 = summary.classified.slice(0, 3);
+  top3.forEach(({ ev, tcaMs, rangeKm, bucket }) => {
     const row = document.createElement('div');
     row.className = 'ta-soc-row';
     const main = document.createElement('div');
@@ -592,7 +1175,12 @@ function renderSocrates(payload) {
     const tca = document.createElement('div');
     tca.className = 'ta-soc-tca';
     const tcaRaw = ev.TOCA || ev.TCA || ev.tca || '';
-    tca.textContent = `▲ TCA: ${tcaRaw ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : '—'}`;
+    const statusSuffix = bucket === 'historical'
+      ? ' · Historical'
+      : bucket === 'invalid-timestamp'
+        ? ' · Invalid TCA'
+        : ' · Upcoming';
+    tca.textContent = `▲ TCA: ${Number.isFinite(tcaMs) ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : 'Unavailable'}${statusSuffix}`;
     const objs = document.createElement('div');
     objs.className = 'ta-soc-objs';
     const n1 = ev.SAT1_NAME || ev.OBJECT_NAME_1 || ev.name1 || ev.SAT1 || 'Obj 1';
@@ -604,13 +1192,17 @@ function renderSocrates(payload) {
     right.className = 'ta-soc-right';
     const prob = document.createElement('span');
     prob.className = 'ta-soc-prob';
-    const pVal = Number(ev.MAX_PROB ?? ev.maxProb);
-    prob.textContent = Number.isFinite(pVal) ? `Prob: ${pVal >= 0.01 ? pVal.toFixed(2) : pVal.toExponential(1)}` : 'Reported';
+    prob.textContent = formatSocratesProbability(ev, { compact: true });
+    prob.title = 'Unitless SOCRATES screening metric — not covariance-backed operational Pc';
     const rng = document.createElement('span');
     rng.className = 'ta-soc-range';
-    const rVal = Number(ev.MIN_RNG ?? ev.minRange);
-    rng.textContent = Number.isFinite(rVal) ? `${rVal.toFixed(2)} km` : '—';
-    right.append(prob, rng);
+    rng.textContent = Number.isFinite(rangeKm) ? `${rangeKm.toFixed(2)} km` : '—';
+    const cmpBtn = document.createElement('button');
+    cmpBtn.type = 'button';
+    cmpBtn.className = 'cr-btn cr-btn-sm ta-soc-load-btn';
+    cmpBtn.textContent = 'Compare';
+    cmpBtn.addEventListener('click', () => loadSocratesEvent(ev));
+    right.append(prob, rng, cmpBtn);
 
     row.append(main, right);
     list.append(row);
@@ -626,15 +1218,14 @@ function renderSocrates(payload) {
     const age1 = Number(ev.SAT1_AGE_OF_TLE);
     const age2 = Number(ev.SAT2_AGE_OF_TLE);
     const ageTag = Number.isFinite(age1) && Number.isFinite(age2) ? ` (TLE ${age1.toFixed(1)}d / ${age2.toFixed(1)}d)` : '';
+    const probText = `${formatSocratesProbability(ev, { compact: true })}${ageTag}`;
     [
       tcaRaw ? formatDisplayDateTime(tcaRaw, { mode: timeMode, includeSeconds: false }) : '—',
       `${n1} (${id1 || '?'})`,
       `${n2} (${id2 || '?'})`,
       Number.isFinite(Number(ev.MIN_RNG ?? ev.minRange)) ? `${Number(ev.MIN_RNG ?? ev.minRange).toFixed(2)} km` : '—',
       Number.isFinite(Number(ev.REL_SPEED ?? ev.relSpeed)) ? `${Number(ev.REL_SPEED ?? ev.relSpeed).toFixed(2)} km/s` : '—',
-      Number.isFinite(Number(ev.MAX_PROB ?? ev.maxProb))
-        ? `${Number(ev.MAX_PROB ?? ev.maxProb) >= 0.01 ? Number(ev.MAX_PROB ?? ev.maxProb).toFixed(2) : Number(ev.MAX_PROB ?? ev.maxProb).toExponential(2)}${ageTag}`
-        : '—'
+      probText
     ].forEach((val) => {
       const td = document.createElement('td');
       td.textContent = val;
@@ -644,13 +1235,11 @@ function renderSocrates(payload) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'cr-btn cr-btn-sm';
-    btn.textContent = 'Load in 3D';
+    btn.textContent = 'Load & Compare';
     btn.disabled = !id1 || !id2;
     btn.addEventListener('click', () => {
-      populatePairSelect(el('selectA'), '', id1);
-      populatePairSelect(el('selectB'), '', id2);
       el('socModal').close();
-      runClosestApproach();
+      loadSocratesEvent(ev);
     });
     tdAct.append(btn);
     tr.append(tdAct);
@@ -662,16 +1251,10 @@ function renderSocrates(payload) {
 el('socViewAllBtn').addEventListener('click', () => el('socModal').showModal());
 el('closeSocModalBtn').addEventListener('click', () => el('socModal').close());
 
-// AI Analyst
-mountAiAnalyst(el('aiAnalyst'), {
-  title: 'AI Traffic Analyst',
-  mode: 'traffic',
-  presets: [
-    'Which altitude shells are most congested right now?',
-    'Explain why SOCRATES Pc differs from geometric miss distance',
-    'How does Starlink share compare to tracked debris?'
-  ],
-  getContext: () => ({
+// Build AI & Report Context
+function buildTrafficContext() {
+  const warnings = [...currentWarnings, ...getSocratesFlags(activeSocratesEvent)];
+  return {
     source: catalogData?.format || 'unknown',
     dataState: catalogData?.source === 'demo'
       ? 'synthetic'
@@ -679,11 +1262,29 @@ mountAiAnalyst(el('aiAnalyst'), {
         ? 'fallback'
         : (catalogData?.cacheHit ? 'cached' : 'live'),
     fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
+    sourceUpdatedAt: catalogData?.sourceUpdatedAt?.toISOString?.() || null,
+    referenceFrame: REFERENCE_FRAME,
     totalObjects: allObjects.length,
+    payloadStatusBreakdown: lastPayloadBreakdown || computePayloadStatusBreakdown(allObjects),
     starlinkCount: allObjects.filter((o) => o.constellation === 'Starlink').length,
     debrisCount: allObjects.filter((o) => o.objectType === 'DEBRIS').length,
     rocketBodyCount: allObjects.filter((o) => o.objectType === 'ROCKET BODY').length,
     socratesCount: socratesEvents.length,
+    socratesBreakdown: lastSocratesSummary,
+    objectA: lastCaPair?.objA ? {
+      id: lastCaPair.objA.id,
+      name: lastCaPair.objA.name,
+      regime: lastCaPair.objA.regime,
+      objectType: lastCaPair.objA.objectType,
+      epoch: lastCaPair.objA.epoch?.toISOString?.() || null
+    } : null,
+    objectB: lastCaPair?.objB ? {
+      id: lastCaPair.objB.id,
+      name: lastCaPair.objB.name,
+      regime: lastCaPair.objB.regime,
+      objectType: lastCaPair.objB.objectType,
+      epoch: lastCaPair.objB.epoch?.toISOString?.() || null
+    } : null,
     activePairScreening: lastCaResult && lastCaPair ? {
       objectA: { id: lastCaPair.objA.id, name: lastCaPair.objA.name, epoch: lastCaPair.objA.epoch?.toISOString?.() || null },
       objectB: { id: lastCaPair.objB.id, name: lastCaPair.objB.name, epoch: lastCaPair.objB.epoch?.toISOString?.() || null },
@@ -691,8 +1292,157 @@ mountAiAnalyst(el('aiAnalyst'), {
       relativeVelocityKmS: Number(lastCaResult.closest.relativeVelocityKmS.toFixed(3)),
       tcaUtc: lastCaResult.closest.date.toISOString(),
       searchMeta: lastCaResult.searchMeta
-    } : null
-  })
+    } : null,
+    reportedConjunction: activeSocratesEvent ? {
+      id: activeSocratesEvent.ID ?? null,
+      sat1: String(activeSocratesEvent.SAT1 || '').trim(),
+      sat1Name: activeSocratesEvent.SAT1_NAME || null,
+      sat2: String(activeSocratesEvent.SAT2 || '').trim(),
+      sat2Name: activeSocratesEvent.SAT2_NAME || null,
+      toca: activeSocratesEvent.TOCA || activeSocratesEvent.TCA || null,
+      minRangeKm: Number.isFinite(Number(activeSocratesEvent.MIN_RNG)) ? Number(activeSocratesEvent.MIN_RNG) : null,
+      relSpeedKmS: Number.isFinite(Number(activeSocratesEvent.REL_SPEED)) ? Number(activeSocratesEvent.REL_SPEED) : null,
+      maxProb: Number.isFinite(Number(activeSocratesEvent.MAX_PROB)) ? Number(activeSocratesEvent.MAX_PROB) : null,
+      dilutionThreshold: activeSocratesEvent.DILUTION_THRESHOLD ?? null
+    } : null,
+    dataWarnings: warnings.slice(0, 6)
+  };
+}
+
+// AI Analyst
+mountAiAnalyst(el('aiAnalyst'), {
+  title: 'AI Traffic Analyst',
+  environment: 'observed',
+  modes: [
+    {
+      key: 'traffic',
+      label: 'Traffic',
+      env: 'observed',
+      presets: [
+        'Which altitude shells are most congested right now?',
+        'How does Starlink share compare to tracked debris?'
+      ]
+    },
+    {
+      key: 'conjunction',
+      label: 'Conjunction',
+      env: 'observed',
+      presets: [
+        'Compare the reported SOCRATES event with local SGP4 screening',
+        'Explain why geometric miss distance is not operational Pc'
+      ]
+    },
+    {
+      key: 'general',
+      label: 'Overview',
+      env: 'observed',
+      presets: [
+        'Summarise the data quality and freshness of this snapshot'
+      ]
+    }
+  ],
+  getContext: buildTrafficContext,
+  onAnalysisComplete: (analysis) => { lastAiAnalysis = analysis; }
+});
+
+// Export Scientific Report
+el('taExportReportBtn')?.addEventListener('click', () => {
+  const staleCount = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > STALE_MS).length;
+  const warnings = [...currentWarnings, ...getSocratesFlags(activeSocratesEvent)];
+  const objects = [];
+  if (lastCaPair?.objA) {
+    const a = lastCaPair.objA;
+    objects.push({
+      id: a.id,
+      name: a.name,
+      fields: [
+        { label: 'Type / Regime', value: `${a.objectType || '—'} · ${a.regime || '—'}` },
+        { label: 'Mean Altitude', value: Number.isFinite(a.meanElements?.meanAltKm) ? `${Math.round(a.meanElements.meanAltKm)} km` : '—' },
+        { label: 'Inclination / Eccentricity', value: `${Number.isFinite(a.meanElements?.inclinationDeg) ? a.meanElements.inclinationDeg.toFixed(2) : '—'}° · ${Number.isFinite(a.meanElements?.eccentricity) ? a.meanElements.eccentricity.toFixed(5) : '—'}` },
+        { label: 'Element Epoch', value: a.epoch ? a.epoch.toISOString() : '—' }
+      ]
+    });
+  }
+  if (lastCaPair?.objB) {
+    const b = lastCaPair.objB;
+    objects.push({
+      id: b.id,
+      name: b.name,
+      fields: [
+        { label: 'Type / Regime', value: `${b.objectType || '—'} · ${b.regime || '—'}` },
+        { label: 'Mean Altitude', value: Number.isFinite(b.meanElements?.meanAltKm) ? `${Math.round(b.meanElements.meanAltKm)} km` : '—' },
+        { label: 'Inclination / Eccentricity', value: `${Number.isFinite(b.meanElements?.inclinationDeg) ? b.meanElements.inclinationDeg.toFixed(2) : '—'}° · ${Number.isFinite(b.meanElements?.eccentricity) ? b.meanElements.eccentricity.toFixed(5) : '—'}` },
+        { label: 'Element Epoch', value: b.epoch ? b.epoch.toISOString() : '—' }
+      ]
+    });
+  }
+
+  const payloadBreakdown = lastPayloadBreakdown || computePayloadStatusBreakdown(allObjects);
+  const results = [
+    { label: 'Loaded Catalogue Objects', value: allObjects.length.toLocaleString(), tag: 'Provider-Reported' },
+    { label: 'Confirmed Operational Payloads', value: payloadBreakdown.confirmedOperational.toLocaleString(), tag: 'Provider-Reported' },
+    { label: 'Partial / Reserve / Extended Payloads', value: payloadBreakdown.limitedOrReserve.toLocaleString(), tag: 'Provider-Reported' },
+    { label: 'Defunct / Inactive Payloads', value: payloadBreakdown.confirmedNonOperational.toLocaleString(), tag: 'Provider-Reported' },
+    { label: 'Unknown / Missing Status Payloads', value: payloadBreakdown.uncertainStatus.toLocaleString(), tag: 'Provider-Reported' },
+    { label: 'Debris & Rocket Bodies', value: allObjects.filter((o) => o.objectType === 'DEBRIS' || o.objectType === 'ROCKET BODY').length.toLocaleString(), tag: 'Provider-Reported' },
+    { label: 'SOCRATES Events Loaded', value: String(socratesEvents.length), tag: 'Provider-Reported' }
+  ];
+  if (lastCaResult?.closest) {
+    results.push(
+      { label: 'Local Min Separation', value: `${lastCaResult.closest.separationKm.toFixed(3)} km`, tag: 'Locally Calculated' },
+      { label: 'Local Relative Speed', value: `${lastCaResult.closest.relativeVelocityKmS.toFixed(3)} km/s`, tag: 'Locally Calculated' },
+      { label: 'Local TCA (UTC)', value: lastCaResult.closest.date.toISOString(), tag: 'Locally Calculated' }
+    );
+  }
+
+  let comparisons = null;
+  if (activeSocratesEvent && lastCaResult?.closest) {
+    const socProv = buildSocratesProvenance(activeSocratesEvent, { socratesMeta: lastSocratesMeta });
+    const localProv = buildLocalScreeningProvenance({
+      objA: lastCaPair?.objA || null,
+      objB: lastCaPair?.objB || null,
+      caResult: lastCaResult,
+      windowStart: lastCaMeta?.startDate || null,
+      windowHours: lastCaMeta?.windowHours || null,
+      referenceFrame: REFERENCE_FRAME,
+      computedAt: lastCaMeta?.computedAt || null,
+      catalogSource: catalogData?.format || catalogData?.source || null
+    });
+    comparisons = {
+      title: 'SOCRATES Reported vs Local SGP4 Screening',
+      columns: ['Metric', 'Provider-Reported (SOCRATES)', 'Local SGP4 Screening'],
+      rows: [
+        ['Source / Method', socProv.source, localProv.method],
+        ['Reference / Retrieved (UTC)', socProv.retrievedLabel, localProv.computedLabel],
+        ['Element Epochs', socProv.epochSummary, localProv.epochSummary],
+        ['Screening Window', socProv.screeningIntervalLabel, localProv.screeningIntervalLabel],
+        ['TCA / TOCA', socProv.tocaLabel, localProv.tcaLabel],
+        ['Miss Distance (km)', socProv.minRangeLabel, localProv.minDistanceLabel],
+        ['Relative Speed (km/s)', socProv.relSpeedLabel, localProv.relSpeedLabel],
+        ['Max Prob (unitless) / Pc', `${socProv.probabilityLabel} · Dil: ${socProv.dilutionLabel}`, localProv.probabilityLabel]
+      ]
+    };
+  }
+
+  openReportPreview({
+    title: 'Traffic & Conjunction Screening Report',
+    analysisType: 'Traffic Analysis',
+    environment: 'observed',
+    referenceFrame: REFERENCE_FRAME,
+    provenance: [
+      { label: 'Catalogue Source', value: catalogData?.format || 'Unavailable' },
+      { label: 'Cache / Retrieval State', value: catalogData?.cacheHit ? 'Cached server snapshot' : 'Live fetch' },
+      { label: 'Retrieved At (UTC)', value: catalogData?.fetchedAt?.toISOString?.() || 'Unavailable' },
+      { label: 'Upstream Source Updated At (UTC)', value: catalogData?.sourceUpdatedAt?.toISOString?.() || 'Unavailable' },
+      { label: 'Stale Elements (>14 days)', value: staleCount.toLocaleString() },
+      { label: 'Covariance Matrices', value: 'Unavailable (geometric screening only)' }
+    ],
+    warnings,
+    objects,
+    results,
+    comparisons,
+    aiAnalysis: lastAiAnalysis
+  });
 });
 
 el('taTzToggleBtn')?.addEventListener('click', () => {
@@ -701,10 +1451,13 @@ el('taTzToggleBtn')?.addEventListener('click', () => {
   syncTaTimeUI();
   el('caStart').value = toDateTimeLocalInputValue(prevDate, timeMode);
   if (catalogData) {
-    const stale = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > 14 * 86400000).length;
-    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Stale (>14d): ${stale.toLocaleString()}`;
+    const stale = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > STALE_MS).length;
+    const updLabel = catalogData.sourceUpdatedAt ? formatDisplayDateTime(catalogData.sourceUpdatedAt, { mode: timeMode }) : 'Unavailable';
+    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · Retrieved: ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Updated: ${updLabel} · Stale (>14d): ${stale.toLocaleString()}`;
   }
-  if (socratesEvents.length) renderSocrates({ events: socratesEvents });
+  if (socratesEvents.length) renderSocrates({ ...lastSocratesMeta, events: socratesEvents });
+  if (lastCaPair) renderPairMetadata(lastCaPair.objA, lastCaPair.objB);
+  if (activeSocratesEvent) renderSocratesComparison(activeSocratesEvent, lastCaResult, lastMissingSocratesIds);
   if (lastCaResult) runClosestApproach();
 });
 
@@ -720,8 +1473,14 @@ window.addEventListener('resize', () => {
 syncTaTimeUI();
 el('caStart').value = toDateTimeLocalInputValue(new Date(), timeMode);
 
-// Load catalogue + SOCRATES
-(async () => {
+async function loadDataFeeds() {
+  currentWarnings = [];
+  const banner = el('feedWarningBanner');
+  if (banner) banner.hidden = true;
+  el('statusPill').classList.add('loading');
+  el('statusPill').classList.remove('warn', 'fallback', 'demo');
+  el('statusText').textContent = 'Loading…';
+
   const [catResult, socResult] = await Promise.allSettled([loadFullCatalogue(), loadSocrates()]);
   if (catResult.status === 'fulfilled') {
     catalogData = catResult.value;
@@ -741,18 +1500,23 @@ el('caStart').value = toDateTimeLocalInputValue(new Date(), timeMode);
       el('statusText').textContent = `Fallback (${allObjects.length})`;
     }
     if (catalogData.warning) {
-      el('feedWarning').hidden = false;
+      currentWarnings.push(catalogData.warning);
+      if (banner) banner.hidden = false;
       el('feedWarning').textContent = catalogData.warning;
     }
 
-    // KPIs
-    const active = allObjects.filter((o) => o.objectType === 'PAYLOAD' && o.status !== 'Defunct').length;
+    // KPIs — explicit PAYLOAD status classification (never count Unknown/missing as Operational)
+    lastPayloadBreakdown = computePayloadStatusBreakdown(allObjects);
     const debRb = allObjects.filter((o) => o.objectType === 'DEBRIS' || o.objectType === 'ROCKET BODY').length;
-    const stale = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > 14 * 86400000).length;
+    const stale = allObjects.filter((o) => o.epoch && (Date.now() - o.epoch.getTime()) > STALE_MS).length;
+    const updLabel = catalogData.sourceUpdatedAt ? formatDisplayDateTime(catalogData.sourceUpdatedAt, { mode: timeMode }) : 'Unavailable';
     el('kpiTotal').textContent = allObjects.length.toLocaleString();
-    el('kpiActive').textContent = active.toLocaleString();
+    el('kpiActive').textContent = lastPayloadBreakdown.confirmedOperational.toLocaleString();
+    if (el('kpiActiveBreakdown')) {
+      el('kpiActiveBreakdown').textContent = formatPayloadBreakdownSummary(lastPayloadBreakdown);
+    }
     el('kpiDebrisPct').textContent = allObjects.length ? `${((debRb / allObjects.length) * 100).toFixed(1)}%` : '0%';
-    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Stale (>14d): ${stale.toLocaleString()}`;
+    el('kpiFreshness').textContent = `${catalogData.format} (${catalogData.cacheHit ? 'Cached' : 'Live'}) · Retrieved: ${formatDisplayDateTime(catalogData.fetchedAt, { mode: timeMode })} · Updated: ${updLabel} · Stale (>14d): ${stale.toLocaleString()}`;
 
     lastAltBins = buildAltitudeBins(altMode);
     lastIncBins = buildInclinationBins();
@@ -763,19 +1527,44 @@ el('caStart').value = toDateTimeLocalInputValue(new Date(), timeMode);
     drawDonutChart();
 
     const params = new URLSearchParams(window.location.search);
-    const prefA = params.get('objectA') || allObjects[0]?.id || '';
-    const prefB = allObjects[1]?.id || allObjects[0]?.id || '';
+    const paramA = params.get('objectA');
+    const paramB = params.get('objectB');
+    const prefA = paramA || allObjects[0]?.id || '';
+    const prefB = paramB || allObjects[1]?.id || allObjects[0]?.id || '';
+    const missingUrl = [];
+    if (paramA && !allObjects.some((o) => String(o.id) === String(paramA))) missingUrl.push(paramA);
+    if (paramB && !allObjects.some((o) => String(o.id) === String(paramB))) missingUrl.push(paramB);
     populatePairSelect(el('selectA'), '', prefA);
     populatePairSelect(el('selectB'), '', prefB);
-    if (allObjects.length >= 2) runClosestApproach();
+    if (missingUrl.length) {
+      clearComparisonState({
+        message: `Requested URL object ID(s) not found in loaded catalogue: ${missingUrl.join(', ')}.`
+      });
+    } else if (allObjects.length >= 2) {
+      runClosestApproach();
+    }
   } else {
+    el('statusPill').classList.remove('loading');
     el('statusPill').classList.add('warn');
     el('statusText').textContent = 'Error';
+    const msg = 'Unable to load the orbital catalogue from the server. Check network connectivity and click Retry.';
+    currentWarnings.push(msg);
+    if (banner) banner.hidden = false;
+    el('feedWarning').textContent = msg;
   }
 
   if (socResult.status === 'fulfilled') {
-    renderSocrates(socResult.value);
+    const val = socResult.value;
+    const isUnavail = Boolean(val?.source === 'unavailable' || val?.unavailable || (val?.warning && (!Array.isArray(val?.events) || !val.events.length)));
+    renderSocrates(isUnavail ? { ...val, unavailable: true } : val);
   } else {
-    renderSocrates({ events: [], warning: 'SOCRATES endpoint unavailable.' });
+    const socMsg = 'SOCRATES endpoint unavailable. Click Retry to reload provider-reported conjunctions.';
+    currentWarnings.push(socMsg);
+    if (banner) banner.hidden = false;
+    el('feedWarning').textContent = currentWarnings.join(' · ');
+    renderSocrates({ events: [], source: 'unavailable', unavailable: true, warning: socMsg });
   }
-})();
+}
+
+el('retryFeedBtn')?.addEventListener('click', loadDataFeeds);
+loadDataFeeds();

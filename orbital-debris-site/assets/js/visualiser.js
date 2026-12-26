@@ -12,12 +12,18 @@ import {
   getTimeDisplayMode,
   setTimeDisplayMode,
   formatDisplayDateTime,
-  formatElementAge
+  formatElementAge,
+  isSpaceStationObject
 } from './orbital-core.js';
 import { createOrbitalScene, getObjectColorHex } from './orbital-scene.js';
 import { classifySpacecraftModel } from './spacecraft-models.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
+import { openReportPreview } from './report-export.js';
+import { computeVisualiserCounters } from './visualiser-counters.js';
+
+const REFERENCE_FRAME = 'TEME / GMST / UTC';
+let lastAiAnalysis = null;
 
 // Mutually exclusive categories: precedence ensures every parsed object belongs to EXACTLY one bucket
 function getCategoryKey(o) {
@@ -499,6 +505,22 @@ function renderCategoryToggles() {
   }
 }
 
+function syncPopulationCounters(overrideStats = null) {
+  const stats = overrideStats || sceneApi.getPopulationStats();
+  const counters = computeVisualiserCounters(stats, allObjects.length);
+  const loadedEl = el('loadedCountLabel');
+  const visibleEl = el('visibleCountLabel');
+  const densityNote = el('densityNote');
+  const densityShownEl = el('densityShownLabel');
+  if (loadedEl) loadedEl.textContent = counters.loadedText;
+  if (visibleEl) visibleEl.textContent = counters.visibleText;
+  if (densityShownEl) densityShownEl.textContent = counters.displayedText;
+  if (densityNote) {
+    densityNote.hidden = counters.loaded === 0 && !allObjects.length;
+  }
+  return counters;
+}
+
 function updateTransparencyPanel() {
   if (!el('tpRaw')) return;
   const stats = sceneApi.getPopulationStats();
@@ -543,16 +565,6 @@ function updateTransparencyPanel() {
   el('tpStaleCount').textContent = Number.isFinite(summary.staleTleCount)
     ? summary.staleTleCount.toLocaleString()
     : 'Unavailable';
-
-  const densityNote = el('densityNote');
-  if (densityNote) {
-    if (stats.thinnedByDensity > 0) {
-      densityNote.hidden = false;
-      el('densityShownLabel').textContent = `Shown: ${stats.displayVisible.toLocaleString()} (${stats.thinnedByDensity.toLocaleString()} thinned)`;
-    } else {
-      densityNote.hidden = true;
-    }
-  }
 }
 
 function syncOrbitDisplay() {
@@ -597,10 +609,8 @@ function syncOrbitDisplay() {
 }
 
 function applyFilters() {
-  const { visible } = sceneApi.applyVisibilityFilter(isObjVisible);
-  const stats = sceneApi.getPopulationStats();
-  el('visibleCountLabel').textContent = `Visible: ${visible.toLocaleString()}`;
-  el('loadedCountLabel').textContent = `Loaded: ${stats.totalLoaded.toLocaleString()}`;
+  sceneApi.applyVisibilityFilter(isObjVisible);
+  syncPopulationCounters();
   el('activeFilterBadge').textContent = `${countActiveAttrFilters()} active`;
   updateTransparencyPanel();
   syncOrbitDisplay();
@@ -900,6 +910,7 @@ el('markerDensitySlider')?.addEventListener('input', (e) => {
   const v = Number(e.target.value);
   el('markerDensityVal').textContent = `${Math.round(v * 100)}%`;
   sceneApi.setMarkerOptions({ density: v });
+  syncPopulationCounters();
   updateTransparencyPanel();
 });
 el('toggleBoost')?.addEventListener('change', (e) => {
@@ -935,6 +946,7 @@ el('perfReduceBtn')?.addEventListener('click', () => {
   el('markerDensitySlider').value = String(nextDensity);
   el('markerDensityVal').textContent = '50%';
   sceneApi.setMarkerOptions({ density: nextDensity });
+  syncPopulationCounters();
   updateTransparencyPanel();
   el('perfChip').hidden = true;
   perfHintDismissed = true;
@@ -1106,8 +1118,7 @@ function tick(nowMs) {
     lastPopUpdateMs = nowMs;
     const changed = sceneApi.updatePopulation(simDate, 5500);
     if (changed) {
-      const stats = sceneApi.getPopulationStats();
-      el('visibleCountLabel').textContent = `Visible: ${stats.visible.toLocaleString()}`;
+      syncPopulationCounters();
       updateTransparencyPanel();
     }
     sceneApi.updateFocusedObject(simDate);
@@ -1129,51 +1140,139 @@ function tick(nowMs) {
   requestAnimationFrame(tick);
 }
 
-// Mount AI Analyst
+// Mount AI Analyst (multi-mode with full orbital element grounding)
+function buildSelectedObjectContext() {
+  if (!selectedObject) return null;
+  const m = selectedObject.meanElements;
+  const normDeg = (v) => (Number.isFinite(v) ? Number((((v % 360) + 360) % 360).toFixed(2)) : null);
+  const st = propagateObject(selectedObject, simDate);
+  const osc = st ? stateToElements(st) : null;
+  const periodSec = osc ? orbitalPeriodSeconds(osc.a) : NaN;
+  const peKm = osc && Number.isFinite(osc.a) && Number.isFinite(osc.e) ? Math.round(osc.a * (1 - osc.e) - EARTH_RADIUS_KM) : null;
+  const apKm = osc && Number.isFinite(osc.a) && Number.isFinite(osc.e) ? Math.round(osc.a * (1 + osc.e) - EARTH_RADIUS_KM) : null;
+  const ageObj = selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate) : null;
+  return {
+    id: selectedObject.id,
+    name: selectedObject.name,
+    type: selectedObject.objectType,
+    constellation: selectedObject.constellation,
+    status: selectedObject.status,
+    regime: selectedObject.regime,
+    country: selectedObject.country,
+    referenceFrame: REFERENCE_FRAME,
+    meanAltKm: Number.isFinite(m?.meanAltKm) ? Math.round(m.meanAltKm) : null,
+    semiMajorAxisKm: osc && Number.isFinite(osc.a) ? Number(osc.a.toFixed(1)) : null,
+    perigeeAltKm: peKm,
+    apogeeAltKm: apKm,
+    eccentricity: osc && Number.isFinite(osc.e) ? Number(osc.e.toFixed(5)) : (Number.isFinite(m?.eccentricity) ? Number(m.eccentricity.toFixed(5)) : null),
+    inclinationDeg: Number.isFinite(m?.inclinationDeg) ? Number(m.inclinationDeg.toFixed(2)) : null,
+    raanDeg: m ? normDeg(m.raanDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.raan * 180) / Math.PI) : null),
+    argpDeg: m ? normDeg(m.argPericenterDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.argp * 180) / Math.PI) : null),
+    meanAnomalyDeg: m ? normDeg(m.meanAnomalyDeg) : (selectedObject.elements ? normDeg((selectedObject.elements.meanAnomaly * 180) / Math.PI) : null),
+    meanMotionRevDay: Number.isFinite(m?.meanMotionRevPerDay) ? Number(m.meanMotionRevPerDay.toFixed(4)) : null,
+    periodMin: Number.isFinite(periodSec) ? Number((periodSec / 60).toFixed(2)) : null,
+    modelClass: classifySpacecraftModel(selectedObject).label,
+    epoch: selectedObject.epoch?.toISOString?.() || null,
+    elementAge: ageObj?.text || null,
+    propStatus: el('objPropStatus')?.textContent || null
+  };
+}
+
 mountAiAnalyst(el('aiAnalyst'), {
   title: 'AI Orbital Analyst',
-  mode: 'visualiser',
-  presets: [
-    'Summarise the selected object and orbital regime',
-    'Explain why LEO hosts the densest constellation traffic',
-    'What are the limitations of SGP4 TLE propagation?'
-  ],
-  getContext: () => {
-    let selAlt = null;
-    let selInc = null;
-    let selModel = null;
-    if (selectedObject) {
-      const m = selectedObject.meanElements;
-      selAlt = Number.isFinite(m?.meanAltKm) ? Math.round(m.meanAltKm) : null;
-      selInc = Number.isFinite(m?.inclinationDeg) ? Number(m.inclinationDeg.toFixed(1)) : null;
-      selModel = classifySpacecraftModel(selectedObject).label;
+  environment: 'observed',
+  modes: [
+    {
+      key: 'visualiser',
+      label: 'Population',
+      env: 'observed',
+      presets: [
+        'Explain why LEO hosts the densest constellation traffic',
+        'What are the limitations of SGP4 TLE propagation?'
+      ]
+    },
+    {
+      key: 'object',
+      label: 'Selected Object',
+      env: 'observed',
+      presets: [
+        'Summarise the selected object and orbital regime',
+        'Assess the element freshness and caveats for this object'
+      ]
+    },
+    {
+      key: 'general',
+      label: 'Overview',
+      env: 'observed',
+      presets: [
+        'What can and cannot be concluded from mean-element catalogues?'
+      ]
     }
-    return {
-      source: catalogData?.format || 'unknown',
-      dataState: catalogData?.partial ? 'partial' : deriveDataStatusLabel(catalogData).toLowerCase(),
-      fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
-      simulationTimeUtc: simDate.toISOString(),
-      simulationSpeed: speed,
-      clockMode,
-      totalLoaded: allObjects.length,
-      visibleCount: sceneApi.getPopulationStats().visible,
-      enabledCategories: Array.from(enabledCategories),
-      selectedObject: selectedObject ? {
-        id: selectedObject.id,
-        name: selectedObject.name,
-        type: selectedObject.objectType,
-        constellation: selectedObject.constellation,
-        status: selectedObject.status,
-        regime: selectedObject.regime,
-        country: selectedObject.country,
-        meanAltKm: selAlt,
-        inclinationDeg: selInc,
-        modelClass: selModel,
-        epoch: selectedObject.epoch?.toISOString?.() || null,
-        elementAge: selectedObject.epoch ? formatElementAge(selectedObject.epoch, simDate).text : null
-      } : null
-    };
+  ],
+  getContext: () => ({
+    source: catalogData?.format || 'unknown',
+    dataState: catalogData?.partial ? 'partial' : deriveDataStatusLabel(catalogData).toLowerCase(),
+    referenceFrame: REFERENCE_FRAME,
+    fetchedAt: catalogData?.fetchedAt?.toISOString?.() || null,
+    simulationTimeUtc: simDate.toISOString(),
+    simulationSpeed: speed,
+    clockMode,
+    totalLoaded: allObjects.length,
+    visibleCount: sceneApi.getPopulationStats().visible,
+    enabledCategories: Array.from(enabledCategories),
+    selectedObject: buildSelectedObjectContext()
+  }),
+  onAnalysisComplete: (analysis) => { lastAiAnalysis = analysis; }
+});
+
+// Export Scientific Analysis Report
+el('visExportReportBtn')?.addEventListener('click', () => {
+  const sel = buildSelectedObjectContext();
+  const warnings = [];
+  const summary = catalogData?.summary || {};
+  if (sel && selectedObject?.epoch) {
+    const age = formatElementAge(selectedObject.epoch, simDate);
+    if (age.stale) warnings.push(`Selected object ${sel.name} (${sel.id}) has stale orbital elements (${age.text}).`);
   }
+  if (catalogData?.source === 'celestrak-fallback') {
+    warnings.push('Using CelesTrak GP Stations fallback dataset rather than the full KeepTrack V4 catalogue.');
+  }
+  const objects = sel ? [{
+    id: sel.id,
+    name: sel.name,
+    fields: [
+      { label: 'Category / Type', value: `${sel.constellation || sel.type || '—'} (${sel.type || '—'})` },
+      { label: 'Regime / Status', value: `${sel.regime || '—'} · ${sel.status || '—'}` },
+      { label: 'Semi-major Axis / Mean Alt', value: `${sel.semiMajorAxisKm ?? '—'} km / ${sel.meanAltKm ?? '—'} km` },
+      { label: 'Perigee / Apogee', value: `${sel.perigeeAltKm ?? '—'} / ${sel.apogeeAltKm ?? '—'} km` },
+      { label: 'Eccentricity / Inclination', value: `${sel.eccentricity ?? '—'} · ${sel.inclinationDeg ?? '—'}°` },
+      { label: 'RAAN (Ω) / Arg. Perigee (ω) / M', value: `${sel.raanDeg ?? '—'}° / ${sel.argpDeg ?? '—'}° / ${sel.meanAnomalyDeg ?? '—'}°` },
+      { label: 'Mean Motion / Period', value: `${sel.meanMotionRevDay ?? '—'} rev/d · ${sel.periodMin ?? '—'} min` },
+      { label: 'Element Epoch / Age', value: `${sel.epoch || '—'} (${sel.elementAge || '—'})` }
+    ]
+  }] : [];
+
+  openReportPreview({
+    title: sel ? `Object Telemetry Report — ${sel.name}` : '3D Orbital Population Report',
+    analysisType: sel ? 'Object Inspection (Visualiser)' : 'Population Overview (Visualiser)',
+    environment: 'observed',
+    referenceFrame: REFERENCE_FRAME,
+    provenance: [
+      { label: 'Catalogue Source', value: catalogData?.format || 'Unavailable' },
+      { label: 'Data State', value: deriveDataStatusLabel(catalogData) },
+      { label: 'Retrieved At (UTC)', value: catalogData?.fetchedAt?.toISOString?.() || 'Unavailable' },
+      { label: 'Median Element Age', value: Number.isFinite(summary.medianTleAgeHours) ? `${summary.medianTleAgeHours.toFixed(1)} hours` : 'Unavailable' },
+      { label: 'Stale Elements (>14d)', value: Number.isFinite(summary.staleTleCount) ? summary.staleTleCount.toLocaleString() : 'Unavailable' }
+    ],
+    warnings,
+    objects,
+    results: [
+      { label: 'Simulation Time (UTC)', value: simDate.toISOString(), tag: 'Locally Calculated' },
+      { label: 'Catalogue Loaded / Visible', value: `${allObjects.length.toLocaleString()} / ${sceneApi.getPopulationStats().visible.toLocaleString()}`, tag: 'Provider-Reported' },
+      { label: 'Selected Object Propagation', value: sel?.propStatus || 'No object selected', tag: 'Locally Calculated' }
+    ],
+    aiAnalysis: lastAiAnalysis
+  });
 });
 
 function updateStatusBadge(data) {
@@ -1253,6 +1352,7 @@ async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageT
 
   populateDynamicFilterOptions();
   renderCategoryToggles();
+  syncPopulationCounters({ totalLoaded: allObjects.length, visible: 0, displayVisible: 0, thinnedByDensity: 0 });
 
   const result = await sceneApi.setPopulationProgressive(allObjects, simDate, {
     colorFn: getObjectColorHex,
@@ -1263,6 +1363,13 @@ async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageT
     onProgress: ({ processed, total }) => {
       if (myGen !== loadGeneration) return;
       const pct = total > 0 ? Math.round((processed / total) * 100) : 100;
+      const stats = sceneApi.getPopulationStats();
+      syncPopulationCounters({
+        totalLoaded: total,
+        visible: stats.visible,
+        displayVisible: stats.displayVisible,
+        thinnedByDensity: stats.thinnedByDensity
+      });
       setLoadingChip({
         visible: true,
         text: stageText,
@@ -1278,7 +1385,8 @@ async function mountCatalogueDataset(dataset, { myGen, isPartial = false, stageT
   const defaultPick =
     keepSelected ||
     (initialSelectId && allObjects.find((o) => String(o.id) === initialSelectId)) ||
-    allObjects.find((o) => /ISS \(ZARYA\)|ISS|ZARYA/i.test(o.name) && isObjVisible(o)) ||
+    allObjects.find((o) => String(o.id ?? '').trim().replace(/^0+(?=\d)/, '') === '25544' && isObjVisible(o)) ||
+    allObjects.find((o) => isSpaceStationObject(o) && isObjVisible(o)) ||
     allObjects.find((o) => isObjVisible(o) && o.constellation === 'Starlink') ||
     allObjects.find(isObjVisible) ||
     allObjects[0];
@@ -1428,9 +1536,67 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
 el('refreshBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
 el('loadingRetryBtn')?.addEventListener('click', () => loadCatalogueAndMount({ refresh: true }));
 
+// Hydrate relocated live catalogue snapshot strip from /api/catalogue/status
+async function hydrateCatalogueSnapshot() {
+  const totalEl = el('snapTotal');
+  const ageEl = el('snapMedianAge');
+  const staleEl = el('snapStale');
+  const srcEl = el('snapSource');
+  const noteEl = el('snapNote');
+  if (!totalEl || !ageEl || !staleEl || !srcEl) return;
+  try {
+    const res = await fetch('/api/catalogue/status', { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const state = data.catalogueState || (data.isPending ? 'pending' : null);
+    if (state === 'pending' || state === 'loading') {
+      totalEl.textContent = 'Pending…';
+      ageEl.textContent = '—';
+      staleEl.textContent = '—';
+      srcEl.textContent = state === 'loading' ? 'Initialising…' : 'Pending init';
+      if (noteEl) {
+        noteEl.textContent = data.pendingReason || 'Server catalogue has not finished initializing on this instance yet.';
+      }
+      return;
+    }
+    if (state === 'failed') {
+      totalEl.textContent = 'Unavailable';
+      ageEl.textContent = '—';
+      staleEl.textContent = '—';
+      srcEl.textContent = 'Unavailable';
+      if (noteEl) {
+        noteEl.textContent = data.lastError || 'Server catalogue initialization failed.';
+      }
+      return;
+    }
+    const rawTotal = data.totalObjects ?? data.summary?.totalObjects;
+    const rawMed = data.medianTleAgeHours ?? data.summary?.medianTleAgeHours;
+    const rawStale = data.staleTleCount ?? data.summary?.staleTleCount;
+    const total = rawTotal === null || rawTotal === undefined || rawTotal === '' ? NaN : Number(rawTotal);
+    const medHours = rawMed === null || rawMed === undefined || rawMed === '' ? NaN : Number(rawMed);
+    const stale = rawStale === null || rawStale === undefined || rawStale === '' ? NaN : Number(rawStale);
+    totalEl.textContent = Number.isFinite(total) ? total.toLocaleString() : 'Unavailable';
+    ageEl.textContent = Number.isFinite(medHours)
+      ? (medHours < 48 ? `${medHours.toFixed(1)} h` : `${(medHours / 24).toFixed(1)} d`)
+      : 'Unavailable';
+    staleEl.textContent = Number.isFinite(stale) ? stale.toLocaleString() : 'Unavailable';
+    const src = data.source || 'unavailable';
+    srcEl.textContent = src === 'keeptrack' ? 'KeepTrack V4' : (src === 'celestrak-fallback' ? 'CelesTrak Fallback' : src);
+    if (noteEl && data.fetchedAt) {
+      noteEl.textContent = `Server snapshot retrieved ${data.fetchedAt}. Mean SGP4/SDP4 orbital elements (TEME / GMST / UTC) — not live telemetry or covariance.`;
+    }
+  } catch {
+    totalEl.textContent = 'Unavailable';
+    ageEl.textContent = '—';
+    staleEl.textContent = '—';
+    srcEl.textContent = 'Offline / Pending';
+  }
+}
+
 // Boot Catalogue & start render loop immediately so Earth and progressive chunks display smoothly
 syncTzButtonUI();
 updateClockModeBadge();
 el('utcClock').textContent = formatClock(simDate);
 requestAnimationFrame(tick);
+void hydrateCatalogueSnapshot();
 loadCatalogueAndMount({ refresh: false });

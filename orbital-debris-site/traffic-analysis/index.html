@@ -39,8 +39,10 @@
 
     <nav class="cr-nav" id="crNav" aria-label="Primary modules">
       <a href="/visualiser">Visualiser</a>
-      <a href="/traffic-analysis" class="active" aria-current="page">Traffic Analysis</a>
+      <a href="/traffic-analysis" class="active" aria-current="page">Traffic</a>
       <a href="/trajectory-lab">Trajectory Lab</a>
+      <a href="/data-observatory">Data</a>
+      <a href="/sustainability-observatory">Sustainability</a>
       <a href="#aiAnalyst">AI Analyst</a>
     </nav>
 
@@ -56,7 +58,10 @@
   </header>
 
   <main class="ta-main">
-    <p class="field-note" id="feedWarning" role="alert" hidden style="margin:0 0 12px;color:#fcd38d"></p>
+    <div class="ta-alert-banner" id="feedWarningBanner" role="alert" hidden>
+      <p class="field-note" id="feedWarning" style="margin:0;color:#fcd38d"></p>
+      <button type="button" class="cr-btn cr-btn-sm" id="retryFeedBtn">Retry</button>
+    </div>
 
     <!-- Top Bento Row -->
     <section class="ta-bento-top" aria-label="Catalogue overview metrics and distributions">
@@ -74,7 +79,7 @@
             <div class="ta-kpi-icon" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="8" width="6" height="8" rx="1"/><rect x="2" y="10" width="6" height="4"/><rect x="16" y="10" width="6" height="4"/></svg>
             </div>
-            <div><strong id="kpiActive">—</strong><span>Active Payloads</span></div>
+            <div><strong id="kpiActive">—</strong><span id="kpiActiveLabel">Operational Payloads</span><small id="kpiActiveBreakdown" style="display:block;font-size:0.68rem;color:#94a3b8;margin-top:2px"></small></div>
           </div>
           <div class="ta-kpi-item">
             <div class="ta-kpi-icon amber" aria-hidden="true">
@@ -86,7 +91,7 @@
             <div class="ta-kpi-icon" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/></svg>
             </div>
-            <div><strong id="kpiClose">—</strong><span id="kpiCloseLabel">Close Approaches (&lt;10 km)</span></div>
+            <div><strong id="kpiClose">—</strong><span id="kpiCloseLabel">Upcoming (&lt;10 km)</span><small id="kpiCloseBreakdown" style="display:block;font-size:0.68rem;color:#94a3b8;margin-top:2px"></small></div>
           </div>
         </div>
         <div class="ta-kpi-foot" id="kpiFreshness">Source: — · Stale (&gt;14d): —</div>
@@ -97,7 +102,7 @@
         <div class="ta-card-head">
           <div>
             <h2 class="cr-card-title">Altitude Distribution</h2>
-            <span class="cr-card-sub" id="altSourceSub">Mean altitude from catalogue orbital elements</span>
+            <span class="cr-card-sub" id="altSourceSub">Semi-major-axis-derived altitude (a − Rₑ) · not time-averaged for eccentric orbits</span>
           </div>
           <div class="ta-seg-toggle" role="tablist" aria-label="Altitude range">
             <button type="button" class="active" data-alt-mode="leo" role="tab" aria-selected="true">LEO</button>
@@ -131,8 +136,9 @@
       <article class="cr-card ta-socrates-card">
         <div class="ta-card-head">
           <div>
-            <h2 class="cr-card-title">⚠ SOCRATES Conjunctions</h2>
-            <span class="cr-card-sub" id="socSourceTag">Provider-reported (KeepTrack V4)</span>
+            <h2 class="cr-card-title">⚠ SOCRATES Proximity Alerts</h2>
+            <span class="cr-card-sub" id="socSourceTag">Provider-reported (KeepTrack V4) · Proximity alert ≠ confirmed collision</span>
+            <span class="cr-card-sub" id="socRefTime" style="display:block;font-size:0.68rem;color:#7e98b0;margin-top:2px"></span>
           </div>
         </div>
         <div class="ta-socrates-list" id="socratesList">
@@ -148,7 +154,10 @@
             <h2 class="cr-card-title">Closest Approach Analysis</h2>
             <span class="cr-card-sub" id="caModelTag">Local SGP4 geometric screening · not covariance Pc</span>
           </div>
-          <a class="cr-btn cr-btn-sm" id="caOpenVisLink" href="/visualiser">Open in 3D ↗</a>
+          <div class="ta-ca-actions">
+            <button type="button" class="cr-btn cr-btn-sm" id="taExportReportBtn">Export Report</button>
+            <a class="cr-btn cr-btn-sm" id="caOpenVisLink" href="/visualiser">Open in 3D ↗</a>
+          </div>
         </div>
 
         <div class="ta-ca-body">
@@ -158,13 +167,25 @@
               <div>Min Distance: <strong id="caMinDist">—</strong></div>
               <div>Relative Speed: <strong id="caRelSpeed">—</strong></div>
               <div>TCA: <strong id="caTca">—</strong></div>
-              <div>Epochs: <strong id="caEpochs" style="font-size:11px;color:#9cb7cf">—</strong></div>
+              <div>Coord. Frame: <strong id="caFrame" style="font-size:11px;color:#9cb7cf">TEME / GMST / UTC</strong></div>
+              <div style="grid-column:1 / -1">Epochs: <strong id="caEpochs" style="font-size:11px;color:#9cb7cf">—</strong></div>
             </div>
             <p class="field-note" id="caStatusMsg" style="margin-top:6px"></p>
+            <div class="ta-pair-meta" id="pairMetaGrid" aria-label="Selected pair metadata and data quality" hidden></div>
           </div>
           <div class="ta-ca-mini-scene">
             <canvas id="pairCanvas" aria-label="Mini 3D orbital pair view"></canvas>
           </div>
+        </div>
+
+        <div class="ta-soc-compare" id="socComparePanel" hidden aria-label="SOCRATES provider data versus local SGP4 comparison">
+          <div class="ta-soc-compare-head">
+            <strong>Provider-Reported (SOCRATES) vs Local SGP4 Screening</strong>
+            <button type="button" class="cr-btn cr-btn-sm" id="clearSocCompareBtn">Dismiss</button>
+          </div>
+          <p class="field-note ta-soc-warn" id="socCompareWarn" hidden></p>
+          <div class="ta-compare-grid" id="socCompareGrid"></div>
+          <p class="field-note" id="socCompareNote" style="margin-top:8px;color:#94a3b8"></p>
         </div>
 
         <div class="ta-ca-controls">
@@ -254,11 +275,11 @@
       <h3 id="socModalTitle">SOCRATES Reported Conjunctions</h3>
       <button type="button" class="cr-btn cr-btn-sm" id="closeSocModalBtn">Close</button>
     </div>
-    <p class="field-note">Provider-reported screening metrics from KeepTrack API V4 (<code>/v4/socrates/latest</code>). Distinct from local browser SGP4 calculations.</p>
+    <p class="field-note">Provider-reported screening alerts from KeepTrack API V4 (<code>/v4/socrates/latest</code>). Proximity alerts ≠ confirmed collisions or operational covariance-backed Pc. Distinct from local browser SGP4 calculations. Inspect feed quality flags in <a href="/data-observatory" style="color:#7cdbf0">Data Observatory →</a></p>
     <div class="socrates-table-wrap">
       <table class="socrates-table">
         <thead>
-          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob</th><th>Action</th></tr>
+          <tr><th id="socTcaHeader">TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Min Range</th><th>Rel Speed</th><th>Max Prob (unitless, non-Pc)</th><th>Action</th></tr>
         </thead>
         <tbody id="socModalBody"></tbody>
       </table>

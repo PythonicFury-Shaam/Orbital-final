@@ -17,6 +17,8 @@
     { "src": "^/visualiser/?$", "dest": "/visualiser/index.html" },
     { "src": "^/traffic-analysis/?$", "dest": "/traffic-analysis/index.html" },
     { "src": "^/trajectory-lab/?$", "dest": "/trajectory-lab/index.html" },
+    { "src": "^/data-observatory/?$", "dest": "/data-observatory/index.html" },
+    { "src": "^/sustainability-observatory/?$", "dest": "/sustainability-observatory/index.html" },
     { "handle": "filesystem" }
   ]
 }

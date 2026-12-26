@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isSpaceStationObject } from './orbital-core.js';
 
 /**
  * Procedural aerospace PBR spacecraft models & honest classification metadata.
@@ -87,7 +88,7 @@ export function classifySpacecraftModel(object) {
     key = 'debris';
   } else if (type === 'ROCKET BODY') {
     key = 'rocket_body';
-  } else if (constellation === 'Space Stations' || /ISS|ZARYA|TIANGONG|TIANHE|MENGTIAN|WENTIAN/i.test(name)) {
+  } else if (isSpaceStationObject(object)) {
     key = 'station';
   } else if (['GPS', 'Galileo', 'GLONASS', 'BeiDou'].includes(constellation) || /navigation|gnss|navstar/i.test(`${category} ${name}`)) {
     key = 'navigation';

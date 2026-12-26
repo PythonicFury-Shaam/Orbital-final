@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORBITAL — Data Observatory</title>
+  <meta name="description" content="Explore the provenance, freshness, exclusions, and uncertainty boundaries of orbital tracking data: Known, Estimated, and Unknown." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/modules.css" />
+  <link rel="stylesheet" href="/transitions.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/assets/vendor/three.module.js",
+        "satellite.js": "/assets/vendor/satellite.es.js"
+      }
+    }
+  </script>
+</head>
+<body class="cr-page">
+  <header class="cr-topbar">
+    <a class="cr-brand" href="/" aria-label="ORBITAL Home">
+      <svg viewBox="0 0 46 34" fill="none" aria-hidden="true">
+        <ellipse cx="23" cy="17" rx="20" ry="7.5" transform="rotate(-24 23 17)" stroke="#38d9f5" stroke-width="2" opacity="0.92"/>
+        <circle cx="23" cy="17" r="9.5" fill="url(#orbG4)" stroke="#7cebff" stroke-width="1.2"/>
+        <path d="M5.5 23.2C9.8 25.4 20.4 23.8 30.8 18.7C35.9 16.2 39.8 13.4 41.3 11.2" stroke="#9bf2ff" stroke-width="2.1" stroke-linecap="round"/>
+        <defs>
+          <radialGradient id="orbG4" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#38d9f5"/>
+            <stop offset="65%" stop-color="#0b4f73"/>
+            <stop offset="100%" stop-color="#041c2c"/>
+          </radialGradient>
+        </defs>
+      </svg>
+      <span>ORBITAL</span>
+    </a>
+
+    <nav class="cr-nav" id="crNav" aria-label="Primary modules">
+      <a href="/visualiser">Visualiser</a>
+      <a href="/traffic-analysis">Traffic</a>
+      <a href="/trajectory-lab">Trajectory Lab</a>
+      <a href="/data-observatory" class="active" aria-current="page">Data</a>
+      <a href="/sustainability-observatory">Sustainability</a>
+      <a href="#aiAnalyst">AI Analyst</a>
+    </nav>
+
+    <div class="cr-status-wrap">
+      <a class="cr-home-link" href="/">Home</a>
+      <div class="cr-status-pill loading" id="statusPill" role="status" aria-live="polite">
+        <span class="cr-status-dot"></span>
+        <span id="statusText">Loading…</span>
+      </div>
+      <button class="cr-menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="crNav" aria-label="Toggle navigation">☰</button>
+    </div>
+  </header>
+
+  <main class="obs-main">
+    <section class="obs-hero">
+      <div>
+        <p class="obs-kicker">DATA TRANSPARENCY &amp; UNCERTAINTY</p>
+        <h1 class="obs-title">Data Observatory</h1>
+        <p class="obs-lead">A tracked orbital catalogue is not a complete census of everything around Earth. Inspect what is directly reported, what is derived from mean orbital elements, and what remains unobserved or unavailable.</p>
+      </div>
+      <div class="obs-hero-actions">
+        <button type="button" class="cr-btn cr-btn-sm" id="obsRefreshBtn">Refresh Snapshot</button>
+        <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="obsExportBtn">Export Data Report</button>
+      </div>
+    </section>
+
+    <div class="ta-alert-banner" id="obsAlertBanner" role="alert" hidden>
+      <p class="field-note" id="obsAlertText" style="margin:0;color:#fcd38d"></p>
+      <button type="button" class="cr-btn cr-btn-sm" id="obsRetryBtn">Retry</button>
+    </div>
+
+    <!-- Live Provenance Strip -->
+    <section class="ov-snap-strip" aria-label="Live catalogue provenance summary">
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Active Provider</span>
+        <strong class="ov-snap-val" id="doSource">Checking…</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Raw Records Returned</span>
+        <strong class="ov-snap-val" id="doRaw">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Usable Mean Elements</span>
+        <strong class="ov-snap-val" id="doUsable">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Retrieved (UTC)</span>
+        <strong class="ov-snap-val obs-val-sm" id="doFetched">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Source Updated (UTC)</span>
+        <strong class="ov-snap-val obs-val-sm" id="doSourceUpdated">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Freshness</span>
+        <strong class="ov-snap-val obs-val-sm" id="doFreshness">—</strong>
+      </div>
+    </section>
+    <p class="obs-micro" id="freshnessLegend" style="margin:6px 0 0"></p>
+
+    <!-- Epistemic Three-Pillar Matrix: KNOWN / ESTIMATED / UNKNOWN -->
+    <section class="obs-pillars" aria-label="Known, Estimated, and Unknown orbital information">
+      <article class="cr-card obs-pillar pillar-known">
+        <div class="obs-pillar-head">
+          <span class="obs-badge badge-known">KNOWN</span>
+          <span class="cr-card-sub">Provider-reported</span>
+        </div>
+        <h2>Tracked Catalogue &amp; Reported Feeds</h2>
+        <p class="obs-pillar-note">Values read directly from the active KeepTrack API V4 or CelesTrak GP snapshot and mirrored SOCRATES feed.</p>
+        <dl class="obs-dl" id="knownDl"></dl>
+      </article>
+
+      <article class="cr-card obs-pillar pillar-estimated">
+        <div class="obs-pillar-head">
+          <span class="obs-badge badge-estimated">ESTIMATED</span>
+          <span class="cr-card-sub">Derived / Modelled</span>
+        </div>
+        <h2>Mean-Element &amp; Freshness Metrics</h2>
+        <p class="obs-pillar-note">Statistics calculated locally from element epochs and classifications. SGP4/SDP4 positions are estimated ephemerides, not live telemetry.</p>
+        <dl class="obs-dl" id="estimatedDl"></dl>
+      </article>
+
+      <article class="cr-card obs-pillar pillar-unknown">
+        <div class="obs-pillar-head">
+          <span class="obs-badge badge-unknown">UNKNOWN</span>
+          <span class="cr-card-sub">Unavailable / Unobserved</span>
+        </div>
+        <h2>Observational &amp; Data Gaps</h2>
+        <p class="obs-pillar-note">Critical quantities absent from public mean-element catalogues. ORBITAL never invents or extrapolates these values.</p>
+        <dl class="obs-dl" id="unknownDl"></dl>
+      </article>
+    </section>
+
+    <!-- Catalogue Accounting Funnel + Discrepancy Transparency -->
+    <section class="obs-grid-2">
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Catalogue Ingestion Accounting</h2>
+            <span class="cr-card-sub">From upstream API response to usable SGP4/SDP4 sets</span>
+          </div>
+        </div>
+        <div class="obs-funnel" id="accountingFunnel"></div>
+        <p class="obs-micro" id="accountingNote">Loading pipeline accounting…</p>
+
+        <details class="obs-details" id="excludedDetails">
+          <summary>Inspect Excluded Record Samples</summary>
+          <p class="field-note" style="margin:6px 0 8px">Records omitted during ingestion because required identifiers or orbital parameters were missing or invalid.</p>
+          <div class="obs-table-wrap">
+            <table class="socrates-table">
+              <thead><tr><th>ID</th><th>Name</th><th>Exclusion Reason</th></tr></thead>
+              <tbody id="excludedSamplesBody"></tbody>
+            </table>
+          </div>
+        </details>
+      </article>
+
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Upstream Source Composition</h2>
+            <span class="cr-card-sub">Where usable records originate inside the active snapshot</span>
+          </div>
+        </div>
+        <div class="obs-bars" id="sourceBars"></div>
+        <div class="obs-callout" id="debrisDiscrepancyBox" hidden></div>
+        <div class="obs-callout obs-callout-info" id="skewnessBox" hidden></div>
+      </article>
+    </section>
+
+    <!-- Object Type Classification & Operational Status Coverage -->
+    <section class="obs-grid-2">
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Object Type Classification</h2>
+            <span class="cr-card-sub">Includes unclassified and unknown records explicitly</span>
+          </div>
+        </div>
+        <div class="obs-table-wrap">
+          <table class="socrates-table">
+            <thead><tr><th>Type</th><th>Count</th><th id="objectTypesShareTh">Share of Usable</th></tr></thead>
+            <tbody id="objectTypesBody"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Reported Operational Status</h2>
+            <span class="cr-card-sub">Provider-assigned spacecraft status tags</span>
+          </div>
+        </div>
+        <div class="obs-table-wrap">
+          <table class="socrates-table">
+            <thead><tr><th>Status</th><th>Count</th><th id="statusesShareTh">Share of Usable</th></tr></thead>
+            <tbody id="statusesBody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- SOCRATES Data Quality Audit -->
+    <section class="cr-card obs-panel">
+      <div class="ta-card-head">
+        <div>
+          <h2 class="cr-card-title">SOCRATES Screening Feed Diagnostics</h2>
+          <span class="cr-card-sub">Live temporal &amp; quality audit on mirrored <code>/api/socrates</code> records — historical events are separated from upcoming alerts (proximity alert ≠ confirmed collision)</span>
+        </div>
+        <a class="cr-btn cr-btn-sm" href="/traffic-analysis">Inspect in Traffic Analysis →</a>
+      </div>
+      <div class="obs-socrates-grid" id="socratesQualityGrid"></div>
+      <p class="obs-micro" id="socratesQualityNote">Checking SOCRATES feed quality…</p>
+    </section>
+
+    <section class="ai-analyst-wrap" id="aiAnalyst"></section>
+
+    <footer class="cr-footer-attr">
+      <span>Data Observatory reflects live snapshot fields from <code>/api/catalogue/summary</code>, <code>/api/catalogue/status</code>, and <code>/api/socrates</code>. Missing values are reported honestly as unavailable.</span>
+      <span>Data via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0, non-commercial use) &amp; <a href="https://celestrak.org/" target="_blank" rel="noopener noreferrer">CelesTrak</a>.</span>
+    </footer>
+  </main>
+
+  <script type="module" src="/assets/js/data-observatory.js"></script>
+</body>
+</html>

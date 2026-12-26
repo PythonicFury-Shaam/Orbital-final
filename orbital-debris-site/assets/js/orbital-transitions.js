@@ -6,6 +6,8 @@ const DESTINATION_META = {
   visualiser: { kicker: 'Earth & Orbital Environment', title: '3D Visualiser', duration: 640 },
   traffic: { kicker: 'Congestion & Satellite Networks', title: 'Traffic Analysis', duration: 620 },
   trajectory: { kicker: 'Keplerian Maneuvers & Paths', title: 'Trajectory Lab', duration: 600 },
+  observatory: { kicker: 'Provenance, Freshness & Gaps', title: 'Data Observatory', duration: 580 },
+  sustainability: { kicker: 'Long-Term Stewardship & Scenarios', title: 'Sustainability Observatory', duration: 600 },
   analyst: { kicker: 'Observation to Insight', title: 'AI Orbital Analyst', duration: 500 },
   home: { kicker: 'Orbital Overview', title: 'ORBITAL', duration: 480 }
 };
@@ -50,6 +52,8 @@ export function inferDestination(href) {
     if (p === '/visualiser') return 'visualiser';
     if (p === '/traffic-analysis') return 'traffic';
     if (p === '/trajectory-lab') return 'trajectory';
+    if (p === '/data-observatory') return 'observatory';
+    if (p === '/sustainability-observatory') return 'sustainability';
     return null;
   } catch {
     return null;

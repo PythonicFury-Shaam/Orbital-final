@@ -373,6 +373,32 @@ export function parseTle(text) {
   return objects;
 }
 
+const VERIFIED_STATION_IDS = new Set([
+  '25544', // ISS (ZARYA)
+  '48274', // CSS (TIANHE)
+  '53239', // WENTIAN
+  '54216'  // MENGTIAN
+]);
+const NON_STATION_IDS = new Set([
+  '8709' // UME (ISS) — JAXA Ionosphere Sounding Satellite, NOT the International Space Station
+]);
+const NON_STATION_TOKEN_RE = /\b(?:DEB|DEBRIS|R\/B|ROCKET BODY|FRAG|ADAPTER|SHROUD|TOOLBAG|COVER|PANEL)\b/i;
+const EXACT_STATION_NAME_RE = /^(?:INTERNATIONAL\s+SPACE\s+STATION(?:\s*\(ISS\))?|ISS(?:\s*\((?:ZARYA|NAUKA|PIRS|POISK|RASSVET)\))?|ZARYA|TIANGONG(?:[- ]?\d+)?|TIANHE|WENTIAN|MENGTIAN|CSS\s*\((?:TIANHE|WENTIAN|MENGTIAN)\))$/i;
+
+export function isSpaceStationObject(object) {
+  const type = String(object?.objectType || '').toUpperCase();
+  if (type === 'DEBRIS' || type === 'ROCKET BODY' || type === 'UNCLASSIFIED') return false;
+  const name = String(object?.name || '').trim();
+  const idNorm = String(object?.id ?? '').trim().replace(/^0+(?=\d)/, '');
+  if (idNorm && NON_STATION_IDS.has(idNorm)) return false;
+  if (idNorm && VERIFIED_STATION_IDS.has(idNorm)) return true;
+  if (NON_STATION_TOKEN_RE.test(name)) return false;
+  if (EXACT_STATION_NAME_RE.test(name)) return true;
+  const constellation = String(object?.constellation || '').trim();
+  if (constellation === 'Space Stations' && !/\bUME\b/i.test(name)) return true;
+  return false;
+}
+
 export function parseOmm(records) {
   if (!Array.isArray(records)) throw new Error('The CelesTrak OMM response was not a JSON array.');
   return records.flatMap((record) => {
@@ -403,16 +429,18 @@ export function parseOmm(records) {
     const satrec = satellite.json2satrec({ ...record, TIME_SYSTEM: 'UTC', EPOCH: epoch.toISOString() });
     if (!satrec || satrec.error !== 0) return [];
     const name = String(record.OBJECT_NAME ?? record.OBJECT_ID ?? 'Unnamed tracked object');
+    const objectType = String(record.OBJECT_TYPE ?? 'PAYLOAD').toUpperCase();
+    const isStation = isSpaceStationObject({ id, name, objectType });
     const regime = ecc >= 0.25 ? 'HEO' : nRevDay >= 0.9 && nRevDay <= 1.12 ? 'GEO' : meanAltKm < 2000 ? 'LEO' : 'MEO';
     return [{
       id,
       name,
       kind: 'sgp4',
       source: 'CelesTrak GP OMM JSON',
-      objectType: String(record.OBJECT_TYPE ?? 'PAYLOAD').toUpperCase(),
+      objectType,
       status: 'Operational',
-      constellation: /ISS|ZARYA|TIANGONG|TIANHE|MENGTIAN|WENTIAN/i.test(name) ? 'Space Stations' : 'Other',
-      category: /ISS|ZARYA|TIANGONG|TIANHE/i.test(name) ? 'Space Station' : 'Active / Other Payload',
+      constellation: isStation ? 'Space Stations' : 'Other',
+      category: isStation ? 'Space Station' : 'Active / Other Payload',
       regime,
       country: String(record.COUNTRY_CODE || 'INTL'),
       purpose: '',
@@ -613,7 +641,10 @@ function hydrateCataloguePayload(payload, { cacheHit = false, refreshCooldownSec
   const objects = payload.objects.map(expandTuple);
   const expandMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tExpStart;
   const fetchedAt = payload.fetchedAt ? new Date(payload.fetchedAt) : new Date();
-  const sourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : fetchedAt;
+  const parsedSourceUpdatedAt = payload.sourceUpdatedAt ? new Date(payload.sourceUpdatedAt) : null;
+  const sourceUpdatedAt = parsedSourceUpdatedAt && Number.isFinite(parsedSourceUpdatedAt.getTime())
+    ? parsedSourceUpdatedAt
+    : null;
   const accounting = payload.accounting || payload.summary?.accounting || {
     rawReturned: objects.length,
     duplicatesRemoved: 0,
@@ -850,8 +881,17 @@ export async function askOrbitalAnalystStream({
     'EMPTY_QUESTION',
     'INVALID_REQUEST',
     'MODEL_UNAVAILABLE',
-    'PAYLOAD_TOO_LARGE'
+    'PAYLOAD_TOO_LARGE',
+    'TIMEOUT',
+    'SERVICE_UNAVAILABLE',
+    'UPSTREAM_INTERNAL',
+    'CONNECTION_ERROR',
+    'UPSTREAM_ERROR',
+    'INCOMPLETE_RESPONSE',
+    'BUDGET_EXCEEDED',
+    'STREAM_CANCELLED'
   ]);
+  const EARLY_FALLBACK_MAX_MS = 10000;
 
   const tryNonStreamingFallback = async (reasonErr) => {
     if (signal?.aborted || reasonErr?.name === 'AbortError') throw reasonErr;
@@ -897,14 +937,21 @@ export async function askOrbitalAnalystStream({
         const err = new Error(json.error || `AI analysis failed (HTTP ${response.status}).`);
         err.code = json.code || `HTTP_${response.status}`;
         err.retryable = Boolean(json.retryable ?? (response.status >= 500 || response.status === 429));
-        // If streaming route is specifically unsupported/misrouted (404/502/504), try non-streaming once
-        if (response.status === 404 || response.status === 502 || response.status === 504) {
+        err.requestId = json.requestId || response.headers.get('x-request-id') || null;
+        // Only fall back when the streaming route itself is missing (404) or returned an unstructured 502/504 gateway error.
+        if (response.status === 404 || (!json.code && (response.status === 502 || response.status === 504))) {
           return await tryNonStreamingFallback(err);
         }
         throw err;
       }
       const answer = typeof json.answer === 'string' ? json.answer : '';
-      if (!answer) return await tryNonStreamingFallback(new Error('AI service returned an empty response.'));
+      if (!answer) {
+        const err = new Error('AI service returned an empty response. Please retry.');
+        err.code = 'EMPTY_RESPONSE';
+        err.retryable = true;
+        err.requestId = json.requestId || response.headers.get('x-request-id') || null;
+        throw err;
+      }
       if (onMeta) onMeta(json);
       if (onDelta) onDelta(answer, answer);
       return {
@@ -959,6 +1006,8 @@ export async function askOrbitalAnalystStream({
         const err = new Error(parsed?.error || 'AI stream interrupted.');
         err.code = parsed?.code || 'STREAM_ERROR';
         err.retryable = Boolean(parsed?.retryable ?? true);
+        err.requestId = parsed?.requestId || metaInfo.requestId || response.headers.get('x-request-id') || null;
+        err.fromServerEvent = true;
         throw err;
       }
     };
@@ -979,7 +1028,13 @@ export async function askOrbitalAnalystStream({
       const err = new Error('The AI model returned an empty stream. Please retry.');
       err.code = 'EMPTY_RESPONSE';
       err.retryable = true;
-      return await tryNonStreamingFallback(err);
+      err.requestId = doneInfo.requestId || metaInfo.requestId || response.headers.get('x-request-id') || null;
+      const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart;
+      // Only fall back on an early unexpected EOF before an explicit server `done` event.
+      if (!Object.keys(doneInfo).length && elapsedMs < EARLY_FALLBACK_MAX_MS) {
+        return await tryNonStreamingFallback(err);
+      }
+      throw err;
     }
 
     return {
@@ -991,14 +1046,13 @@ export async function askOrbitalAnalystStream({
       totalMs: doneInfo.totalMs ?? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart)
     };
   } catch (err) {
-    if (!receivedAnyDelta && !signal?.aborted && err?.name !== 'AbortError' && !NON_FALLBACK_CODES.has(err?.code)) {
-      if (err?.code === 'EMPTY_RESPONSE' || err?.code === 'STREAM_ERROR') {
-        try {
-          return await tryNonStreamingFallback(err);
-        } catch {
-          throw err;
-        }
-      }
+    // Never issue a redundant non-streaming request after an explicit server SSE error event.
+    if (err?.fromServerEvent || receivedAnyDelta || signal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
+    const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - tStart;
+    if (!NON_FALLBACK_CODES.has(err?.code) && err?.code === 'STREAM_ERROR' && elapsedMs < EARLY_FALLBACK_MAX_MS) {
+      return await tryNonStreamingFallback(err);
     }
     throw err;
   } finally {
@@ -1046,7 +1100,7 @@ export async function loadCatalog() {
       format,
       attribution: 'Orbital elements via CelesTrak public GP feed (limited stations subset).',
       fetchedAt,
-      sourceUpdatedAt: fetchedAt,
+      sourceUpdatedAt: null,
       accounting: {
         rawReturned: objects.length,
         duplicatesRemoved: 0,
@@ -1070,35 +1124,137 @@ export async function loadCatalog() {
   }
 }
 
+/**
+ * Safeguarded solver for the elliptic Kepler equation M = E - e * sin(E).
+ * Supported range: finite M and 0 <= e < 1.
+ * Uses symmetry reduction to M in [0, pi], a guaranteed root bracket
+ * [M, min(pi, M + e)], and bracketed Newton-Raphson with bisection fallback.
+ * Never silently returns an unconverged estimate.
+ */
+export function solveEllipticKepler(meanAnomalyRad, eccentricity, { tol = 1e-13, maxIterations = 80 } = {}) {
+  const e = Number(eccentricity);
+  const rawM = Number(meanAnomalyRad);
+  if (!Number.isFinite(rawM) || !Number.isFinite(e)) {
+    return { converged: false, eccentricAnomaly: NaN, residual: NaN, iterations: 0, reason: 'non-finite-input' };
+  }
+  if (e < 0 || e >= 1) {
+    return { converged: false, eccentricAnomaly: NaN, residual: NaN, iterations: 0, reason: 'eccentricity-out-of-range' };
+  }
+  const safeTol = Number.isFinite(tol) && tol > 0 ? tol : 1e-13;
+  const safeMaxIter = Number.isInteger(maxIterations) && maxIterations > 0 ? maxIterations : 80;
+
+  let M = rawM % TWO_PI;
+  if (M < 0) M += TWO_PI;
+  if (e === 0 || M === 0 || M === Math.PI) {
+    return { converged: true, eccentricAnomaly: M, residual: 0, iterations: 0, reason: 'exact' };
+  }
+
+  // Exploit odd symmetry about pi so we solve on [0, pi] where f'(E) = 1 - e cos(E) > 0 strictly
+  const mirror = M > Math.PI;
+  const Ms = mirror ? TWO_PI - M : M;
+  let lo = Ms;
+  let hi = Math.min(Math.PI, Ms + e);
+
+  // Initial guess strictly inside [lo, hi]
+  let E;
+  if (e < 0.8) {
+    E = Ms + e * Math.sin(Ms);
+  } else {
+    // Cubic small-angle starter for high e near periapsis (e -> 1, M -> 0)
+    const cubic = Math.cbrt(6 * Ms);
+    E = Number.isFinite(cubic) ? cubic : 0.5 * (lo + hi);
+  }
+  if (!Number.isFinite(E) || E <= lo || E >= hi) {
+    E = 0.5 * (lo + hi);
+  }
+
+  let converged = false;
+  let iterations = 0;
+  let residual = NaN;
+
+  for (let iter = 1; iter <= safeMaxIter; iter += 1) {
+    iterations = iter;
+    const f = E - e * Math.sin(E) - Ms;
+    residual = f;
+    if (!Number.isFinite(f)) {
+      return { converged: false, eccentricAnomaly: NaN, residual: NaN, iterations, reason: 'non-finite-iterate' };
+    }
+    if (f < 0) lo = E;
+    else hi = E;
+
+    const fp = 1 - e * Math.cos(E);
+    const step = Number.isFinite(fp) && fp > 0 ? f / fp : NaN;
+    if (Math.abs(f) <= safeTol && (hi - lo <= Math.max(safeTol, 1e-12) || (Number.isFinite(step) && Math.abs(step) <= Math.max(safeTol, 1e-12)))) {
+      converged = true;
+      break;
+    }
+
+    let next = Number.isFinite(step) ? E - step : NaN;
+    if (!Number.isFinite(next) || next <= lo || next >= hi) {
+      next = 0.5 * (lo + hi);
+    }
+    // Terminate if floating-point bracket is exhausted and residual is already tiny
+    if (next === E || hi - lo <= 4 * Number.EPSILON * Math.max(1, E)) {
+      E = next;
+      residual = E - e * Math.sin(E) - Ms;
+      converged = Number.isFinite(residual) && Math.abs(residual) <= Math.max(safeTol * 100, 1e-11);
+      break;
+    }
+    E = next;
+  }
+
+  if (!converged) {
+    return {
+      converged: false,
+      eccentricAnomaly: NaN,
+      residual: Number.isFinite(residual) ? residual : NaN,
+      iterations,
+      reason: 'max-iterations-exceeded'
+    };
+  }
+
+  const finalE = mirror ? TWO_PI - E : E;
+  const finalResidual = (finalE - e * Math.sin(finalE)) - M;
+  if (!Number.isFinite(finalE) || !Number.isFinite(finalResidual)) {
+    return { converged: false, eccentricAnomaly: NaN, residual: NaN, iterations, reason: 'non-finite-solution' };
+  }
+  return { converged: true, eccentricAnomaly: finalE, residual: finalResidual, iterations, reason: 'ok' };
+}
+
 export function propagateKepler(elements, date, epoch = new Date()) {
+  if (!elements || typeof elements !== 'object') return null;
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return null;
+  if (!(epoch instanceof Date) || !Number.isFinite(epoch.getTime())) return null;
   const a = Number(elements.a);
   const e = Number(elements.e);
   if (!Number.isFinite(a) || a <= EARTH_RADIUS_KM || !Number.isFinite(e) || e < 0 || e >= 1 ||
       a * (1 - e) <= EARTH_RADIUS_KM) return null;
+  const iRad = elements.i === undefined ? 0 : Number(elements.i);
+  const raanRad = elements.raan === undefined ? 0 : Number(elements.raan);
+  const argpRad = elements.argp === undefined ? 0 : Number(elements.argp);
+  const m0Rad = elements.meanAnomaly === undefined ? 0 : Number(elements.meanAnomaly);
+  if (![iRad, raanRad, argpRad, m0Rad].every(Number.isFinite)) return null;
+
   const meanMotion = Math.sqrt(EARTH_MU_KM3_S2 / (a * a * a));
   const elapsedSeconds = (date.getTime() - epoch.getTime()) / 1000;
-  let meanAnomaly = ((Number(elements.meanAnomaly) || 0) + meanMotion * elapsedSeconds) % TWO_PI;
-  if (meanAnomaly < 0) meanAnomaly += TWO_PI;
+  const meanAnomaly = ((m0Rad + meanMotion * elapsedSeconds) % TWO_PI + TWO_PI) % TWO_PI;
 
-  let eccentricAnomaly = meanAnomaly;
-  for (let iteration = 0; iteration < 12; iteration += 1) {
-    const correction = (eccentricAnomaly - e * Math.sin(eccentricAnomaly) - meanAnomaly) /
-      (1 - e * Math.cos(eccentricAnomaly));
-    eccentricAnomaly -= correction;
-    if (Math.abs(correction) < 1e-12) break;
-  }
+  const solved = solveEllipticKepler(meanAnomaly, e);
+  if (!solved.converged) return null;
+  const eccentricAnomaly = solved.eccentricAnomaly;
 
   const denominator = 1 - e * Math.cos(eccentricAnomaly);
+  if (!Number.isFinite(denominator) || denominator <= 0) return null;
   const x = a * (Math.cos(eccentricAnomaly) - e);
   const y = a * Math.sqrt(1 - e * e) * Math.sin(eccentricAnomaly);
   const vx = -a * meanMotion * Math.sin(eccentricAnomaly) / denominator;
   const vy = a * meanMotion * Math.sqrt(1 - e * e) * Math.cos(eccentricAnomaly) / denominator;
-  const cosO = Math.cos(elements.raan || 0);
-  const sinO = Math.sin(elements.raan || 0);
-  const cosI = Math.cos(elements.i || 0);
-  const sinI = Math.sin(elements.i || 0);
-  const cosW = Math.cos(elements.argp || 0);
-  const sinW = Math.sin(elements.argp || 0);
+  const cosO = Math.cos(raanRad);
+  const sinO = Math.sin(raanRad);
+  const cosI = Math.cos(iRad);
+  const sinI = Math.sin(iRad);
+  const cosW = Math.cos(argpRad);
+  const sinW = Math.sin(argpRad);
   const transform = (px, py) => ({
     x: (cosO * cosW - sinO * sinW * cosI) * px + (-cosO * sinW - sinO * cosW * cosI) * py,
     y: (sinO * cosW + cosO * sinW * cosI) * px + (-sinO * sinW + cosO * cosW * cosI) * py,
@@ -1253,6 +1409,14 @@ export function vectorMagnitude(vector) {
   return Math.hypot(vector.x, vector.y, vector.z);
 }
 
+const EQUATORIAL_SIN_I_TOL = 1e-10;
+const CIRCULAR_ECC_TOL = 1e-10;
+
+function wrapTwoPi(angle) {
+  const wrapped = angle % TWO_PI;
+  return wrapped < 0 ? wrapped + TWO_PI : wrapped;
+}
+
 export function stateToElements(state) {
   const r = state.position;
   const v = state.velocity;
@@ -1264,8 +1428,12 @@ export function stateToElements(state) {
     z: r.x * v.y - r.y * v.x
   };
   const hMagnitude = vectorMagnitude(h);
+  if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(hMagnitude) || hMagnitude <= 0) {
+    return { a: NaN, e: NaN, i: NaN, raan: NaN, argp: NaN, meanAnomaly: NaN };
+  }
   const node = { x: -h.y, y: h.x, z: 0 };
-  const nodeMagnitude = vectorMagnitude(node);
+  const nodeMagnitude = Math.hypot(node.x, node.y);
+  const sinI = nodeMagnitude / hMagnitude;
   const eccentricityVector = {
     x: (v.y * h.z - v.z * h.y) / EARTH_MU_KM3_S2 - r.x / radius,
     y: (v.z * h.x - v.x * h.z) / EARTH_MU_KM3_S2 - r.y / radius,
@@ -1273,34 +1441,83 @@ export function stateToElements(state) {
   };
   const eccentricity = vectorMagnitude(eccentricityVector);
   const specificEnergy = speedSquared / 2 - EARTH_MU_KM3_S2 / radius;
-  const a = -EARTH_MU_KM3_S2 / (2 * specificEnergy);
-  const i = Math.acos(Math.max(-1, Math.min(1, h.z / hMagnitude)));
-  const raan = nodeMagnitude > 1e-10 ? Math.atan2(node.y, node.x) : 0;
+  const a = Math.abs(specificEnergy) > 1e-15 ? -EARTH_MU_KM3_S2 / (2 * specificEnergy) : Infinity;
+
+  // Use atan2(|n|, h_z) to preserve precision near i = 0 and i = pi
+  const i = Math.atan2(nodeMagnitude, h.z);
+  const isEquatorial = sinI <= EQUATORIAL_SIN_I_TOL;
+  const isCircular = eccentricity <= CIRCULAR_ECC_TOL;
+  const isRetrogradeEquatorial = isEquatorial && h.z < 0;
+
+  let raan = 0;
   let argp = 0;
-  if (eccentricity > 1e-10 && nodeMagnitude > 1e-10) {
-    argp = Math.acos(Math.max(-1, Math.min(1,
-      (node.x * eccentricityVector.x + node.y * eccentricityVector.y) / (nodeMagnitude * eccentricity))));
-    if (eccentricityVector.z < 0) argp = TWO_PI - argp;
-  }
-  let trueAnomaly;
-  if (eccentricity > 1e-10) {
-    trueAnomaly = Math.acos(Math.max(-1, Math.min(1,
-      (eccentricityVector.x * r.x + eccentricityVector.y * r.y + eccentricityVector.z * r.z) /
-      (eccentricity * radius))));
-    if (r.x * v.x + r.y * v.y + r.z * v.z < 0) trueAnomaly = TWO_PI - trueAnomaly;
-  } else if (nodeMagnitude > 1e-10) {
-    trueAnomaly = Math.acos(Math.max(-1, Math.min(1,
-      (node.x * r.x + node.y * r.y) / (nodeMagnitude * radius))));
-    if (r.z < 0) trueAnomaly = TWO_PI - trueAnomaly;
+  let trueAnomaly = 0;
+
+  if (!isEquatorial) {
+    raan = wrapTwoPi(Math.atan2(node.y, node.x));
+    const nHat = { x: node.x / nodeMagnitude, y: node.y / nodeMagnitude, z: 0 };
+    // pHat = (h x nHat) / |h|: unit vector in the orbital plane 90 deg ahead of ascending node
+    const pHat = {
+      x: (h.y * nHat.z - h.z * nHat.y) / hMagnitude,
+      y: (h.z * nHat.x - h.x * nHat.z) / hMagnitude,
+      z: (h.x * nHat.y - h.y * nHat.x) / hMagnitude
+    };
+    if (!isCircular) {
+      const eDotN = eccentricityVector.x * nHat.x + eccentricityVector.y * nHat.y + eccentricityVector.z * nHat.z;
+      const eDotP = eccentricityVector.x * pHat.x + eccentricityVector.y * pHat.y + eccentricityVector.z * pHat.z;
+      argp = wrapTwoPi(Math.atan2(eDotP, eDotN));
+      const eHat = {
+        x: eccentricityVector.x / eccentricity,
+        y: eccentricityVector.y / eccentricity,
+        z: eccentricityVector.z / eccentricity
+      };
+      const qHat = {
+        x: (h.y * eHat.z - h.z * eHat.y) / hMagnitude,
+        y: (h.z * eHat.x - h.x * eHat.z) / hMagnitude,
+        z: (h.x * eHat.y - h.y * eHat.x) / hMagnitude
+      };
+      const rDotE = r.x * eHat.x + r.y * eHat.y + r.z * eHat.z;
+      const rDotQ = r.x * qHat.x + r.y * qHat.y + r.z * qHat.z;
+      trueAnomaly = wrapTwoPi(Math.atan2(rDotQ, rDotE));
+    } else {
+      // Circular inclined: set argp = 0 and measure argument of latitude from ascending node
+      argp = 0;
+      const rDotN = r.x * nHat.x + r.y * nHat.y + r.z * nHat.z;
+      const rDotP = r.x * pHat.x + r.y * pHat.y + r.z * pHat.z;
+      trueAnomaly = wrapTwoPi(Math.atan2(rDotP, rDotN));
+    }
   } else {
-    trueAnomaly = Math.atan2(r.y, r.x);
-    if (trueAnomaly < 0) trueAnomaly += TWO_PI;
+    // Equatorial (prograde i ≈ 0 or retrograde i ≈ pi): set raan = 0 so the undefined node
+    // collapses into longitude of periapsis (eccentric) or true longitude (circular).
+    // Note: in the Rz(0)Rx(i)Rz(w) perifocal->ECI transform, cos(pi) = -1 flips the y-axis sign.
+    raan = 0;
+    const ySign = isRetrogradeEquatorial ? -1 : 1;
+    if (!isCircular) {
+      argp = wrapTwoPi(Math.atan2(ySign * eccentricityVector.y, eccentricityVector.x));
+      const eHat = {
+        x: eccentricityVector.x / eccentricity,
+        y: eccentricityVector.y / eccentricity,
+        z: eccentricityVector.z / eccentricity
+      };
+      const qHat = {
+        x: (h.y * eHat.z - h.z * eHat.y) / hMagnitude,
+        y: (h.z * eHat.x - h.x * eHat.z) / hMagnitude,
+        z: (h.x * eHat.y - h.y * eHat.x) / hMagnitude
+      };
+      const rDotE = r.x * eHat.x + r.y * eHat.y + r.z * eHat.z;
+      const rDotQ = r.x * qHat.x + r.y * qHat.y + r.z * qHat.z;
+      trueAnomaly = wrapTwoPi(Math.atan2(rDotQ, rDotE));
+    } else {
+      argp = 0;
+      trueAnomaly = wrapTwoPi(Math.atan2(ySign * r.y, r.x));
+    }
   }
+
   const eccentricAnomaly = 2 * Math.atan2(
     Math.sqrt(Math.max(0, 1 - eccentricity)) * Math.sin(trueAnomaly / 2),
     Math.sqrt(1 + eccentricity) * Math.cos(trueAnomaly / 2)
   );
-  const meanAnomaly = ((eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly)) % TWO_PI + TWO_PI) % TWO_PI;
+  const meanAnomaly = wrapTwoPi(eccentricAnomaly - eccentricity * Math.sin(eccentricAnomaly));
   return { a, e: eccentricity, i, raan, argp, meanAnomaly };
 }
 

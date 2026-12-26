@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORBITAL — Sustainability Observatory</title>
+  <meta name="description" content="Live orbital crowding snapshot, debris attribution, sustainability pillars, and transparent qualitative scenario pressure comparison." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/modules.css" />
+  <link rel="stylesheet" href="/transitions.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/assets/vendor/three.module.js",
+        "satellite.js": "/assets/vendor/satellite.es.js"
+      }
+    }
+  </script>
+</head>
+<body class="cr-page">
+  <header class="cr-topbar">
+    <a class="cr-brand" href="/" aria-label="ORBITAL Home">
+      <svg viewBox="0 0 46 34" fill="none" aria-hidden="true">
+        <ellipse cx="23" cy="17" rx="20" ry="7.5" transform="rotate(-24 23 17)" stroke="#38d9f5" stroke-width="2" opacity="0.92"/>
+        <circle cx="23" cy="17" r="9.5" fill="url(#orbG5)" stroke="#7cebff" stroke-width="1.2"/>
+        <path d="M5.5 23.2C9.8 25.4 20.4 23.8 30.8 18.7C35.9 16.2 39.8 13.4 41.3 11.2" stroke="#9bf2ff" stroke-width="2.1" stroke-linecap="round"/>
+        <defs>
+          <radialGradient id="orbG5" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#38d9f5"/>
+            <stop offset="65%" stop-color="#0b4f73"/>
+            <stop offset="100%" stop-color="#041c2c"/>
+          </radialGradient>
+        </defs>
+      </svg>
+      <span>ORBITAL</span>
+    </a>
+
+    <nav class="cr-nav" id="crNav" aria-label="Primary modules">
+      <a href="/visualiser">Visualiser</a>
+      <a href="/traffic-analysis">Traffic</a>
+      <a href="/trajectory-lab">Trajectory Lab</a>
+      <a href="/data-observatory">Data</a>
+      <a href="/sustainability-observatory" class="active" aria-current="page">Sustainability</a>
+      <a href="#aiAnalyst">AI Analyst</a>
+    </nav>
+
+    <div class="cr-status-wrap">
+      <a class="cr-home-link" href="/">Home</a>
+      <div class="cr-status-pill loading" id="statusPill" role="status" aria-live="polite">
+        <span class="cr-status-dot"></span>
+        <span id="statusText">Loading…</span>
+      </div>
+      <button class="cr-menu-btn" id="menuBtn" type="button" aria-expanded="false" aria-controls="crNav" aria-label="Toggle navigation">☰</button>
+    </div>
+  </header>
+
+  <main class="obs-main">
+    <section class="obs-hero">
+      <div>
+        <p class="obs-kicker">LONG-TERM ORBITAL STEWARDSHIP</p>
+        <h1 class="obs-title">Sustainability Observatory</h1>
+        <p class="obs-lead">Examine the current tracked burden across Earth’s orbital shells alongside an explicitly qualitative comparison of mitigation policies. Observed snapshot data and illustrative scenario indices are kept strictly separate.</p>
+      </div>
+      <div class="obs-hero-actions">
+        <button type="button" class="cr-btn cr-btn-sm" id="susRefreshBtn">Refresh Snapshot</button>
+        <button type="button" class="cr-btn cr-btn-primary cr-btn-sm" id="susExportBtn">Export Sustainability Report</button>
+      </div>
+    </section>
+
+    <div class="ta-alert-banner" id="susAlertBanner" role="alert" hidden>
+      <p class="field-note" id="susAlertText" style="margin:0;color:#fcd38d"></p>
+      <button type="button" class="cr-btn cr-btn-sm" id="susRetryBtn">Retry</button>
+    </div>
+
+    <!-- Observed Live Orbital Burden Strip -->
+    <section class="ov-snap-strip" aria-label="Current tracked orbital burden metrics">
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">LEO Share (Observed)</span>
+        <strong class="ov-snap-val" id="susLeoShare">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Inactive + Defunct</span>
+        <strong class="ov-snap-val" id="susInactiveDefunct">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Rocket Bodies</span>
+        <strong class="ov-snap-val" id="susRocketBodies">—</strong>
+      </div>
+      <div class="ov-snap-cell">
+        <span class="ov-snap-label">Classified Debris : Operational Records</span>
+        <strong class="ov-snap-val" id="susDebrisRatio">—</strong>
+        <small class="obs-q-note">Ratio of catalogue classifications only — not a collision-risk indicator or physical hazard measure.</small>
+      </div>
+    </section>
+
+    <!-- Honest Historical Time-Series Disclosure -->
+    <div class="sus-disclosure" role="note">
+      <span class="obs-badge badge-unknown">NO HISTORICAL TIME-SERIES</span>
+      <p>Multi-year historical debris growth and launch-rate curves are <strong>not supplied</strong> by the active KeepTrack/CelesTrak snapshot. The charts below display the current tracked snapshot distribution only — no past trend line has been reconstructed or estimated.</p>
+    </div>
+
+    <!-- Live Snapshot Charts -->
+    <section class="obs-grid-2" aria-label="Observed orbital burden distributions">
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Altitude Shell Composition</h2>
+            <span class="cr-card-sub">Current tracked object count per mean-altitude bin</span>
+          </div>
+          <span class="obs-badge badge-known">OBSERVED</span>
+        </div>
+        <div class="sus-canvas-box">
+          <canvas id="susAltChart" aria-label="Altitude shell composition bar chart"></canvas>
+          <div class="ta-tooltip" id="susAltTooltip" hidden></div>
+        </div>
+        <p class="obs-micro" id="susAltNote">Awaiting live catalogue snapshot…</p>
+      </article>
+
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Attributed Debris by Country Code</h2>
+            <span class="cr-card-sub">Top catalogue-attributed debris counts (<code>debrisCountries</code>)</span>
+          </div>
+          <span class="obs-badge badge-known">OBSERVED</span>
+        </div>
+        <div class="sus-canvas-box">
+          <canvas id="susCountryChart" aria-label="Attributed debris by country bar chart"></canvas>
+          <div class="ta-tooltip" id="susCountryTooltip" hidden></div>
+        </div>
+        <p class="obs-micro" id="susCountryNote">Country codes represent catalogue attribution or provider metadata only. They do not necessarily establish current ownership, operational control, or responsibility for an object’s present condition (and reflect provider tags such as RU vs RU/SU).</p>
+      </article>
+    </section>
+
+    <!-- Operational Status Burden + Sustainability Pillars -->
+    <section class="obs-grid-2">
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Spacecraft &amp; Catalogue Status Burden</h2>
+            <span class="cr-card-sub">Share of usable records by provider-reported status</span>
+          </div>
+        </div>
+        <div class="obs-bars" id="susStatusBars"></div>
+        <p class="obs-micro">Inactive, defunct, and unknown-status objects may contribute to long-term orbital congestion. Catalogue status alone does not establish whether an object retains manoeuvring or collision-avoidance capability.</p>
+      </article>
+
+      <article class="cr-card obs-panel">
+        <div class="ta-card-head">
+          <div>
+            <h2 class="cr-card-title">Core Orbital Sustainability Pillars</h2>
+            <span class="cr-card-sub">General educational context — separate from live catalogue calculations</span>
+          </div>
+        </div>
+        <div class="sus-pillars">
+          <div class="sus-pillar">
+            <h3>Fragmentation &amp; Kessler Feedback</h3>
+            <p>High-energy breakups can generate large numbers of trackable and untrackable fragments. Orbital decay varies widely with altitude, eccentricity, area-to-mass ratio, solar activity, and atmospheric density rather than a single threshold. Kessler-style cascading fragmentation is a potential process dependent on orbital population and collision conditions, not an inevitable outcome.</p>
+          </div>
+          <div class="sus-pillar">
+            <h3>Post-Mission Disposal (PMD)</h3>
+            <p>Shortening end-of-life disposal timelines—such as comparing a 5-year policy scenario against legacy 25-year guidelines—aims to reduce how long derelict objects remain in congested LEO regions. Disposal rules differ by jurisdiction and are not a single universal legal requirement.</p>
+          </div>
+          <div class="sus-pillar">
+            <h3>Active Debris Removal (ADR)</h3>
+            <p>Removing large spent rocket bodies and defunct spacecraft is conceptually distinct from—and far less difficult than—capturing vast numbers of smaller, harder-to-track debris fragments, which remains an unsolved operational challenge.</p>
+          </div>
+          <div class="sus-pillar">
+            <h3>Conjunction Coordination</h3>
+            <p>Owner-operator ephemeris sharing and agreed manoeuvring protocols reduce uncoordinated avoidance burns. Public SOCRATES screening reports are not equivalent to covariance-backed operational Conjunction Data Messages (CDMs).</p>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Interactive Qualitative Scenario Comparison -->
+    <section class="cr-card obs-panel sus-scenario-card" aria-label="Qualitative orbital sustainability scenario comparison">
+      <div class="ta-card-head">
+        <div>
+          <h2 class="cr-card-title">Qualitative Scenario Pressure Comparison</h2>
+          <span class="cr-card-sub">Dimensionless relative pressure index (0–100) comparing policy levers against a legacy reference</span>
+        </div>
+        <span class="obs-badge badge-estimated">ILLUSTRATIVE QUALITATIVE MODEL — NOT A FORECAST</span>
+      </div>
+
+      <p class="sus-model-note">This tool does <strong>not</strong> simulate or forecast future debris counts, collision probabilities (P<sub>c</sub>), or breakup events. Each slider adjusts a transparent, deterministic qualitative weight to show directional trade-offs relative to a fixed Baseline Reference (Scenario A).</p>
+
+      <div class="sus-scenario-grid">
+        <div class="sus-controls">
+          <div class="sus-ctrl-head">
+            <strong>Scenario B — Policy Controls</strong>
+            <button type="button" class="cr-btn cr-btn-sm" id="susResetScenarioBtn">Reset</button>
+          </div>
+
+          <label class="vis-field">
+            <span>Post-Mission Disposal (PMD) Rule</span>
+            <select id="susPmdRule" class="cr-select">
+              <option value="low">Low Compliance (weak enforcement)</option>
+              <option value="25yr">25-Year Legacy Guideline (Baseline)</option>
+              <option value="5yr" selected>5-Year Disposal Policy Scenario (not universal law)</option>
+              <option value="1yr">Rapid De-orbit / Active EOL</option>
+            </select>
+          </label>
+
+          <label class="vis-field">
+            <span class="vis-slider-head"><span>Launch Cadence Assumption</span><strong id="susCadenceVal">Moderate</strong></span>
+            <input type="range" id="susCadence" class="cr-range" min="1" max="5" step="1" value="3" />
+          </label>
+
+          <label class="vis-field">
+            <span class="vis-slider-head"><span>Fragmentation Sensitivity</span><strong id="susFragVal">Baseline</strong></span>
+            <input type="range" id="susFrag" class="cr-range" min="1" max="5" step="1" value="3" />
+          </label>
+
+          <label class="vis-field">
+            <span class="vis-slider-head"><span>Active Debris Removal Effort</span><strong id="susAdrVal">Targeted</strong></span>
+            <input type="range" id="susAdr" class="cr-range" min="0" max="4" step="1" value="2" />
+          </label>
+
+          <div class="sus-presets">
+            <button type="button" class="cr-btn cr-btn-sm" data-sus-preset="strict">Strict Stewardship</button>
+            <button type="button" class="cr-btn cr-btn-sm" data-sus-preset="high-launch">High-Cadence Growth</button>
+            <button type="button" class="cr-btn cr-btn-sm" data-sus-preset="baseline">Match Baseline</button>
+          </div>
+        </div>
+
+        <div class="sus-results">
+          <div class="sus-legend">
+            <span><i class="sus-swatch baseline"></i> Scenario A — Legacy Baseline</span>
+            <span><i class="sus-swatch active"></i> Scenario B — Selected Policy</span>
+          </div>
+          <div class="sus-pressure-list" id="susPressureList"></div>
+          <p class="obs-micro" id="susPressureSummary">Adjust Scenario B controls to compare relative directional pressure across four qualitative dimensions.</p>
+        </div>
+      </div>
+
+      <details class="obs-details" open>
+        <summary>Model Inputs, Assumptions &amp; Explicit Limitations</summary>
+        <div class="obs-table-wrap" style="margin-top:8px">
+          <table class="socrates-table">
+            <thead><tr><th>Element</th><th>Specification</th><th>Status</th></tr></thead>
+            <tbody id="susAssumptionsBody"></tbody>
+          </table>
+        </div>
+      </details>
+
+      <details class="obs-details" id="susMethodologyDetails">
+        <summary>Methodology &amp; Illustrative Weighting Transparency</summary>
+        <p class="obs-micro" style="margin-top:8px">All numerical weights, baseline anchors, and clamping bounds below are <strong>illustrative educational weighting assumptions</strong>. They have <strong>no empirical calibration or scientific validation</strong> against historical orbital evolution or certified debris models, and they do not predict physical object counts or collision risk.</p>
+        <div class="obs-table-wrap" style="margin-top:8px">
+          <table class="socrates-table">
+            <thead><tr><th>Dimension</th><th>Illustrative Formula &amp; Weights (Baseline + PMD + Inputs)</th><th>Basis</th></tr></thead>
+            <tbody id="susMethodologyBody"></tbody>
+          </table>
+        </div>
+        <p class="obs-micro" style="margin-top:8px"><strong>Why an 8–98 clamped range?</strong> The index uses arbitrary interior bounds (8 to 98) on a dimensionless 0–100 scale to avoid suggesting absolute zero risk or absolute certainty at either extreme. It is a display choice for directional comparison only, not a physical limit.</p>
+        <p class="obs-micro" style="margin-top:6px"><strong>Legacy Baseline (Scenario A):</strong> Fixed reference using the 25-year PMD guideline (offset 0), Moderate launch cadence (step 3 of 5), Baseline fragmentation sensitivity (step 3 of 5), and No ADR (step 0 of 4), anchored at illustrative values 58, 64, 56, and 54. Policy note: the 5-year disposal option is a policy scenario reflecting rules adopted in some jurisdictions, not a universal legal requirement.</p>
+      </details>
+    </section>
+
+    <section class="ai-analyst-wrap" id="aiAnalyst"></section>
+
+    <footer class="cr-footer-attr">
+      <span>Observed counts come from <code>/api/catalogue/summary</code> and <code>/api/catalogue/status</code>. Qualitative pressure indices are illustrative educational weights — never debris count projections.</span>
+      <span>Data via <a href="https://api.keeptrack.space/v4/docs" target="_blank" rel="noopener noreferrer">KeepTrack API V4</a> (CC BY-NC 4.0, non-commercial use) &amp; <a href="https://celestrak.org/" target="_blank" rel="noopener noreferrer">CelesTrak</a>.</span>
+    </footer>
+  </main>
+
+  <script type="module" src="/assets/js/sustainability-observatory.js"></script>
+</body>
+</html>

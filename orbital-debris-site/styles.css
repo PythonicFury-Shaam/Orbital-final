@@ -70,9 +70,9 @@ body:not(.module-page) .topbar .top-cta{white-space:nowrap}
    ===================================================================== */
 body.cinematic-home{background:#02060e}
 
-/* Sticky scroll portal wrapping the 100vw x 100dvh viewport */
-.journey-stage{position:relative;height:210dvh;width:100%;background:#02060e}
-.hero.journey-viewport{position:sticky;top:0;width:100vw;max-width:100%;height:100dvh;min-height:520px;overflow:hidden;background:#02060e;isolation:isolate;contain:layout paint style}
+/* Sticky 100vw x 100svh/100dvh cinematic scroll-portal stage (text cycle stays completely independent of scroll) */
+.journey-stage{position:relative;height:210vh;height:210svh;height:210dvh;min-height:560px;width:100%;background:#02060e}
+.hero.journey-viewport{position:sticky;top:0;width:100vw;max-width:100%;height:100vh;height:100svh;height:100dvh;min-height:560px;overflow:hidden;background:#02060e;isolation:isolate;contain:layout paint style}
 
 .hero-media{position:absolute;inset:0;z-index:0;background:#02060e;overflow:hidden}
 .hero-earth-layer,.hero-video,.portal-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
@@ -97,10 +97,10 @@ body.cinematic-home{background:#02060e}
 .hero-play-btn:hover{border-color:var(--cyan);background:rgba(8,28,44,.95);transform:translate(-50%,-50%) scale(1.03)}
 .hero-play-icon{color:var(--cyan);font-size:12px}
 
-/* Three-stage text container strictly synchronised to the 7.25s video timeline — never driven by scroll */
+/* Three-stage text container running on a uniform 13.05s repeating cycle — never driven by scroll */
 .story-stages{position:absolute;z-index:4;left:5.5%;right:5.5%;bottom:clamp(112px,15.5vh,164px);max-width:600px;min-height:190px;display:flex;align-items:flex-end;pointer-events:none}
 
-/* Opacity & transform are driven directly per frame from video.currentTime (zero CSS transition drift) */
+/* Opacity & transform are driven directly per frame from a monotonic clock (zero CSS transition drift) */
 .intro-stage{position:absolute;left:0;bottom:0;width:100%;opacity:0;visibility:hidden;transform:translate3d(0,10px,0);will-change:opacity,transform}
 
 .hero-title{margin:0;font-size:clamp(50px,7.6vw,106px);line-height:.9;letter-spacing:-.058em;font-weight:500;color:#f5f9fc;text-shadow:0 4px 28px rgba(2,6,14,.68);text-wrap:balance}
@@ -117,11 +117,23 @@ body.cinematic-home{background:#02060e}
 .stage-capabilities li{position:relative;padding-left:18px;font:400 12px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:#eaf4fb;text-shadow:0 2px 14px rgba(2,6,14,.86)}
 .stage-capabilities li::before{content:'';position:absolute;left:0;top:.62em;width:9px;height:1px;background:var(--cyan)}
 
-/* Subtle passive 3-state progress hairlines in bottom-left (mirrors exact video-synchronised state) */
+/* Subtle passive 3-state progress hairlines in bottom-left (mirrors active text stage) */
 .stage-ticks{position:absolute;z-index:5;left:5.5%;bottom:clamp(28px,4.5vh,44px);display:flex;align-items:center;gap:8px;pointer-events:none;transition:opacity .28s ease}
 .stage-ticks span{display:block;width:18px;height:2px;background:rgba(214,230,245,.26);transition:background .22s ease,width .22s ease}
 .stage-ticks span.is-active{width:34px;background:var(--cyan)}
 .hero[data-phase="portal"] .stage-ticks{opacity:0;visibility:hidden}
+
+/* Compact subordinate layer presenting ORBITAL's three areas of exploration inside the pinned hero */
+.hero-env-layer{position:absolute;z-index:4;right:5.5%;bottom:clamp(28px,4.5vh,44px);max-width:312px;display:flex;flex-direction:column;gap:10px;pointer-events:none;transition:opacity .28s ease,visibility .28s ease}
+.hero[data-phase="portal"] .hero-env-layer{opacity:0;visibility:hidden}
+.hero-env-item{padding-left:11px;border-left:1px solid rgba(119,216,232,.52)}
+.hero-env-investigate{border-left-color:rgba(233,164,94,.56)}
+.hero-env-understand{border-left-color:rgba(110,231,183,.52)}
+.hero-env-label{display:block;font:500 9px/1.25 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#a8e6f2;text-shadow:0 1px 12px rgba(2,6,14,.92)}
+.hero-env-investigate .hero-env-label{color:#f0c28f}
+.hero-env-understand .hero-env-label{color:#9ce8ca}
+.hero-env-desc{margin:3px 0 0;font:300 11px/1.38 var(--sans);color:rgba(220,234,246,.82);text-shadow:0 1px 12px rgba(2,6,14,.94)}
+.hero-env-modules{display:block;margin-top:3px;font:400 8.5px/1.3 var(--mono);letter-spacing:.05em;color:rgba(170,198,220,.72);text-shadow:0 1px 10px rgba(2,6,14,.94)}
 
 /* Restrained portal phase hairline shown only while scrolling into the Visualiser */
 .portal-status{position:absolute;z-index:7;left:50%;bottom:clamp(30px,5.5vh,52px);transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:10px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .24s ease,visibility .24s}
@@ -140,34 +152,49 @@ body.cinematic-home{background:#02060e}
 /* Accessible focus outlines */
 .hero a:focus-visible,.hero button:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
 
-/* Tablet */
+/* Tablet: move three-pillar guide into a slim top hairline strip so bottom-center scroll cue stays completely unobstructed */
+@media(max-width:1060px){
+  .hero-env-layer{top:clamp(20px,3.2vh,32px);bottom:auto;left:5.5%;right:5.5%;max-width:920px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+}
+
 @media(max-width:980px){
   .story-stages{max-width:520px;bottom:clamp(112px,14vh,148px)}
 }
 
 /* Mobile */
 @media(max-width:620px){
-  .journey-stage{height:165dvh}
-  .hero.journey-viewport{height:100dvh;min-height:100dvh}
+  .journey-stage{height:165vh;height:165svh;height:165dvh;min-height:540px}
+  .hero.journey-viewport{height:100vh;height:100svh;height:100dvh;min-height:540px}
   .hero-video,.hero-earth-layer{object-position:50% 45%}
-  .hero-scrim{background:linear-gradient(180deg,rgba(2,6,14,.35) 0%,rgba(2,6,14,.08) 26%,rgba(2,6,14,.42) 56%,rgba(2,6,14,.92) 100%)}
-  .story-stages{left:6%;right:6%;bottom:118px;max-width:none;min-height:210px}
+  .hero-scrim{background:linear-gradient(180deg,rgba(2,6,14,.58) 0%,rgba(2,6,14,.14) 24%,rgba(2,6,14,.42) 56%,rgba(2,6,14,.92) 100%)}
+  .hero-env-layer{top:max(14px,env(safe-area-inset-top));left:6%;right:6%;max-width:none;gap:10px}
+  .hero-env-item{padding-left:7px}
+  .hero-env-label{font-size:8px;letter-spacing:.1em}
+  .hero-env-desc{margin-top:2px;font-size:9.5px;line-height:1.28;color:rgba(220,234,246,.76)}
+  .hero-env-modules{display:none}
+  .story-stages{left:6%;right:6%;bottom:136px;max-width:none;min-height:210px}
   .hero-title{font-size:clamp(46px,13.5vw,64px)}
   .hero-tagline{font-size:17px;margin-top:10px}
   .stage-headline{font-size:clamp(30px,8.6vw,40px)}
   .stage-desc{font-size:14px;line-height:1.6;margin-top:14px}
   .stage-capabilities{grid-template-columns:1fr;gap:9px;margin-top:16px}
   .stage-capabilities li{font-size:10.5px}
-  .stage-ticks{left:50%;bottom:84px;transform:translateX(-50%)}
-  .hero-scroll-cue{bottom:22px;font-size:8.5px;letter-spacing:.17em}
+  .stage-ticks{left:6%;bottom:92px;transform:none}
+  .hero-scroll-cue{bottom:22px;gap:8px;font-size:9.5px;letter-spacing:.18em}
   .portal-status{bottom:28px}
+}
+
+/* Very short viewports: prioritise the looping animation and text cycle */
+@media(max-height:580px){
+  .hero-env-desc{display:none}
 }
 
 /* Under reduced motion: remove spatial movement, keep simpler pure-opacity transitions & independent text cycling */
 @media(prefers-reduced-motion:reduce){
   .journey-stage{height:auto}
-  .hero.journey-viewport{position:relative;height:100dvh;min-height:520px}
+  .hero.journey-viewport{position:relative;height:100vh;height:100svh;height:100dvh;min-height:520px}
   .portal-canvas,.portal-status{display:none}
+  .hero-env-layer{transition:none}
   .intro-stage,.intro-stage.is-exiting,.stage-desc-delayed,.stage-capabilities li{transform:none!important;transition:opacity .45s ease,visibility .45s!important;animation:none!important}
   .intro-stage.is-active .stage-capabilities li{transition-delay:0s!important}
   .hero-scroll-arrow{animation:none}

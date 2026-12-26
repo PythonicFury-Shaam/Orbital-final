@@ -39,8 +39,10 @@
 
     <nav class="cr-nav" id="crNav" aria-label="Primary modules">
       <a href="/visualiser">Visualiser</a>
-      <a href="/traffic-analysis">Traffic Analysis</a>
+      <a href="/traffic-analysis">Traffic</a>
       <a href="/trajectory-lab" class="active" aria-current="page">Trajectory Lab</a>
+      <a href="/data-observatory">Data</a>
+      <a href="/sustainability-observatory">Sustainability</a>
       <a href="#aiAnalyst">AI Analyst</a>
     </nav>
 
@@ -60,7 +62,7 @@
       <div class="lab-cr-left">
         <div class="lab-heading-block">
           <h1>Trajectory Lab</h1>
-          <p>Experiment with orbital mechanics and test scenarios in a clean two-body sandbox.</p>
+          <p>Computational experimentation environment for idealised two-body mechanics — not a real-time orbital prediction service.</p>
           <span class="lab-synth-badge">SYNTHETIC SCENARIO · IDEALISED TWO-BODY MODEL</span>
         </div>
 
@@ -79,7 +81,7 @@
               <output class="lab-field-val" id="dvOut">100 m/s</output>
             </div>
             <input type="range" id="dvRange" class="cr-range" min="0" max="500" step="5" value="100" />
-            <div class="lab-help-text" id="tipDv" hidden>Impulsive velocity change applied instantaneously at the spacecraft's current position in the RSW/RTN frame. Prograde raises apoapsis; retrograde lowers periapsis.</div>
+            <div class="lab-help-text" id="tipDv" hidden>Impulsive velocity change applied instantaneously at the spacecraft's current position in the RSW/RTN frame. Prograde raises apoapsis; retrograde lowers periapsis. This idealised two-body model omits atmospheric drag and does not simulate atmospheric re-entry or predict de-orbit lifetime.</div>
           </div>
 
           <div class="lab-field">
@@ -94,6 +96,12 @@
               <option value="radial-out">Radial Out (zenith)</option>
               <option value="radial-in">Radial In (nadir)</option>
             </select>
+          </div>
+
+          <div class="lab-preset-row" aria-label="Quick educational maneuver presets">
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="50" data-dir="prograde">LEO Raise +50 m/s</button>
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="120" data-dir="retrograde">Perigee-lowering impulse</button>
+            <button type="button" class="cr-btn cr-btn-sm lab-preset-btn" data-dv="150" data-dir="normal">Plane Change +150 m/s</button>
           </div>
 
           <button type="button" class="cr-btn cr-btn-primary lab-run-btn" id="runManeuverBtn">
@@ -113,7 +121,7 @@
           <div class="lab-field">
             <div class="lab-field-head"><label for="elInc">Inclination (i) <button type="button" class="lab-help-btn" data-tip="tipInc" aria-label="Explain inclination">?</button></label><output class="lab-field-val" id="elIncOut">53.2°</output></div>
             <input type="range" id="elInc" class="cr-range" min="0" max="120" step="0.5" value="53.2" />
-            <div class="lab-help-text" id="tipInc" hidden>Angle between the orbital plane and Earth's equator. 97–98° gives sun-synchronous polar LEO orbits.</div>
+            <div class="lab-help-text" id="tipInc" hidden>Angle between the orbital plane and Earth's equator. A sun-synchronous orbit keeps a nearly constant angle to the Sun because Earth's oblateness causes the orbital node to precess at a suitable rate. The required inclination depends on altitude and eccentricity, so inclination alone (including 97–98°) does not establish a sun-synchronous orbit.</div>
           </div>
           <div class="lab-field">
             <div class="lab-field-head"><label for="elRaan">RAAN (Ω)</label><output class="lab-field-val" id="elRaanOut">35°</output></div>
@@ -127,6 +135,7 @@
             <button type="button" class="cr-btn cr-btn-primary" id="applyElementsBtn">Apply Baseline</button>
             <button type="button" class="cr-btn" id="resetElementsBtn">Reset</button>
           </div>
+          <p class="field-note" id="elementsNote" role="alert" aria-live="polite" hidden></p>
         </div>
 
         <!-- Tab 3: Fragmentation -->
@@ -185,6 +194,7 @@
             <button type="button" class="cr-btn cr-btn-sm" id="labPlayBtn" aria-pressed="true">Pause</button>
             <button type="button" class="cr-btn cr-btn-sm" id="labPlaneBtn" aria-pressed="true">Plane</button>
             <button type="button" class="cr-btn cr-btn-sm" id="labResetCamBtn">Reset View</button>
+            <button type="button" class="cr-btn cr-btn-sm" id="labExportReportBtn">Export Report</button>
           </div>
 
           <div class="lab-scene-legend" aria-label="Orbit legend">
@@ -194,9 +204,9 @@
 
           <div class="lab-scene-metrics" aria-live="polite">
             <div class="lab-scene-metric">
-              <span>New Altitude</span>
+              <span>Apoapsis Altitude</span>
               <strong id="metricAlt">~ 550 km</strong>
-              <small id="metricApsides">Pe 550 · Ap 550 km</small>
+              <small id="metricApsides">Pe 550 · Ap 550 km · Mean uses a − Earth radius</small>
             </div>
             <div class="lab-scene-metric">
               <span>New Period</span>
@@ -216,6 +226,21 @@
           <input type="range" id="labScrub" class="cr-range" min="0" max="120" value="0" aria-label="Scrub simulation minutes" />
           <strong id="labTimeOut">+0 min</strong>
         </div>
+
+        <section class="cr-card lab-delta-card" aria-label="Baseline versus modified orbital parameters">
+          <div class="ta-card-head" style="margin-bottom:8px">
+            <div>
+              <h2 class="cr-card-title">Baseline vs Modified Comparison</h2>
+              <span class="cr-card-sub">Exact two-body RSW/RTN impulsive outputs &amp; deltas (synthetic model)</span>
+            </div>
+          </div>
+          <div class="lab-comp-table-wrap">
+            <table class="lab-comp-table lab-delta-table">
+              <thead><tr><th>Parameter</th><th>Baseline</th><th>Modified</th><th>Delta (Δ)</th></tr></thead>
+              <tbody id="labDeltaTableBody"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
     </section>
 
