@@ -119,8 +119,8 @@ test('shouldShowLearnInvite logic covers enabled, dismissed and chosen-mode comb
   assert.equal(shouldShowLearnInvite(null), true);
 
   assert.equal(LEARN_INVITE_COPY.title, 'New to ORBITAL?');
-  assert.ok(LEARN_INVITE_COPY.body.includes('Learn as You Explore'));
-  assert.equal(LEARN_INVITE_COPY.accept, 'Learn as You Explore');
+  assert.ok(LEARN_INVITE_COPY.body.includes('orbital environment'));
+  assert.equal(LEARN_INVITE_COPY.accept, 'Learn as You Explore →');
   assert.ok(LEARN_INVITE_COPY.dismiss.length > 0);
 });
 
@@ -624,4 +624,90 @@ test('Behaviour: dismissing the invitation keeps learning off and persists acros
     globalThis.document = prevDoc;
     globalThis.window = prevWin;
   }
+});
+
+test('Contextual invitation: signal stays opt-in, beacon opens the whisper card, and accepting opens the existing Learn dock', async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevScroll = globalThis.scrollY;
+  const { doc, win, body, storage } = createMiniDom();
+  globalThis.document = doc;
+  globalThis.window = win;
+  try {
+    const { learnStore } = await import('../orbital-debris-site/assets/js/learn-state.js');
+    const learnUi = await import('../orbital-debris-site/assets/js/learn-ui.js');
+    const { getIntelligenceState, resetIntelligenceState } = await import('../orbital-debris-site/assets/js/orbital-intelligence.js');
+    resetIntelligenceState();
+    learnUi.cleanupExploreAndUnderstand();
+    storage.removeItem(LEARN_COMPANION_KEY);
+    storage.removeItem(LEARN_INVITE_KEY);
+    storage.removeItem(LEARN_MODE_KEY);
+    learnStore.setLearnMode(false);
+    storage.removeItem(LEARN_MODE_KEY);
+    learnUi.initExploreAndUnderstand({ module: 'visualiser', getLiveContext: () => ({}) });
+
+    assert.equal(doc.documentElement.getAttribute('data-eu-module'), 'visualiser', 'visualiser module marker drives its safe-corner placement');
+    const invite = body.querySelector('#euLearnInvite');
+    assert.ok(invite, 'invitation exists');
+    assert.equal(invite.hidden, false);
+    assert.equal(learnStore.isLearnMode(), false, 'invitation never auto-activates learning');
+    assert.ok(invite.allText().includes('New to ORBITAL?'), 'invitation uses the new contextual copy');
+    assert.ok(invite.allText().includes('Discover how to explore Earth'), 'invitation explains the discovery value');
+    const acceptBtn = invite.querySelector('#euInviteAcceptBtn');
+    const dismissBtn = invite.querySelector('#euInviteDismissBtn');
+    const beacon = invite.querySelector('#euInviteBeaconBtn');
+    assert.ok(acceptBtn && dismissBtn && beacon, 'beacon, accept and dismiss controls exist');
+    assert.equal(beacon.getAttribute('aria-controls'), 'euInviteCard');
+    assert.equal(beacon.getAttribute('aria-expanded'), 'false', 'narrow layouts start collapsed to a signal');
+    assert.equal(invite.querySelector('.kc-avatar') !== null, true, 'invitation hosts the shared ORBITAL Intelligence character');
+
+    // Beacon click opens the whisper card and lands focus on the real action.
+    beacon.click();
+    assert.equal(beacon.getAttribute('aria-expanded'), 'true');
+    assert.equal(doc.activeElement, acceptBtn, 'keyboard/tap users land on the accept action');
+
+    // Focus entering the card keeps it open for keyboard users; focus leaving collapses it again on narrow layouts.
+    invite.listeners.get('focusin')?.forEach((fn) => fn({ target: acceptBtn }));
+    invite.listeners.get('focusout')?.forEach((fn) => fn({ relatedTarget: body }));
+    assert.equal(beacon.getAttribute('aria-expanded'), 'false');
+
+    beacon.click();
+    acceptBtn.click();
+    assert.equal(learnStore.isLearnMode(), true, 'accepting opens the existing Learn as You Explore experience');
+    assert.equal(getIntelligenceState(), 'attention', 'opening Learn is acknowledged by the shared character');
+    const bar = body.querySelector('#euGuidanceBar');
+    assert.ok(bar && bar.hidden === false, 'existing learning dock appears');
+    assert.equal(bar.classList.contains('is-minimized'), true, 'the learning panel never auto-expands');
+    assert.equal(doc.activeElement, bar.querySelector('#euCompanionExpandBtn'));
+    learnUi.cleanupExploreAndUnderstand();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    if (prevScroll !== undefined) globalThis.scrollY = prevScroll;
+  }
+});
+
+test('Contextual invitation: compact safe-corner layout, accessible beacon states and reduced-motion CSS contract', () => {
+  const css = readSite('modules.css');
+  const ui = readSite('assets/js/learn-ui.js');
+  assert.ok(css.includes('html[data-eu-module="visualiser"] .eu-invite{left:18px;right:auto;bottom:2px}'), 'visualiser invitation sits in the safe bottom-left corner');
+  assert.ok(css.includes('.eu-invite[data-open="false"] .eu-invite-content{display:none}'), 'collapsed signal hides the card content');
+  assert.ok(css.includes('.eu-invite[data-open="true"]{padding:5px 9px;width:min(310px,calc(100vw - 24px));align-items:flex-start;border-radius:16px}'), 'expanded card is compact and never full-width on desktop');
+  assert.ok(css.includes('@media(max-width:1199px)'), 'tablet breakpoint compacts the signal');
+  assert.ok(css.includes('.eu-invite[data-open="false"] .eu-signal-kicker{display:none}'), 'tablet/mobile signal is a compact pill');
+  assert.ok(css.includes('left:12px;bottom:12px'), 'mobile invitation anchors bottom-left');
+  assert.ok(css.includes('.eu-signal-beacon:focus-visible{outline:2px solid var(--cr-cyan);outline-offset:4px}'), 'visible keyboard focus on the invitation signal');
+  assert.ok(css.includes('@keyframes eu-signal-orbit'), 'gentle orbital animation is defined');
+  const rmIndex = css.indexOf('@media(prefers-reduced-motion:reduce)');
+  const rmBlock = css.slice(rmIndex);
+  assert.ok(rmBlock.includes('.eu-signal-rings::before') && rmBlock.includes('animation:none!important'), 'reduced motion disables invitation animation');
+  assert.ok(rmBlock.includes('.eu-invite{transition:none}'), 'reduced motion removes invitation transitions');
+  assert.ok(ui.includes("'aria-expanded': learnInviteEl.dataset.open === 'true' ? 'true' : 'false'"), 'beacon exposes expanded state');
+  assert.ok(ui.includes("'aria-controls': 'euInviteCard'"), 'beacon is programmatically tied to the card');
+  assert.ok(ui.includes("'aria-label': `${LEARN_INVITE_COPY.title} ${LEARN_INVITE_COPY.body} Open the learning invitation`"), 'beacon has an understandable screen-reader label');
+  assert.equal(/eu-invite[^{]*\{[^}]*width\s*:\s*100vw/.test(css), false, 'invitation is never a full-width mobile banner');
+  assert.ok(css.includes('.eu-invite.eu-invite-away{opacity:0;visibility:hidden;pointer-events:none;transform:translateY(8px)}'), 'narrow-layout signal fades out when the canvas leaves view');
+  assert.ok(ui.includes('function guardInviteOverCanvas()'), 'invitation guards the canvas/panel boundary on stacked mobile layouts');
+  assert.ok(ui.includes("if (currentModule !== 'visualiser' || typeof IntersectionObserver !== 'function'"), 'canvas fade only applies to the Visualiser and when observation is supported');
+  assert.ok(ui.includes('inviteCanvasObserver.disconnect()'), 'observer is cleaned up with the learning UI');
 });

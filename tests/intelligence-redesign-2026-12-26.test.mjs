@@ -221,6 +221,7 @@ test('AI Analyst lifecycle drives the intelligence: thinking → explaining → 
     body.append(container);
     const api = ai.mountAiAnalyst(container, { mode: 'traffic', title: 'AI Orbital Analyst', getContext: () => ({ totalObjects: 11 }) });
     assert.ok(api && typeof api.runQuestion === 'function');
+    assert.equal(getIntelligenceState(), 'idle', 'mounting the AI Analyst must not trigger thinking without a real request');
 
     const band = container.querySelector('.ai-intel-band');
     assert.ok(band, 'intelligence band is rendered inside the AI Analyst');
