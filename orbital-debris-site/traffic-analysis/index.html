@@ -115,16 +115,19 @@
         </div>
       </article>
 
-      <!-- Constellation Breakdown Donut -->
+      <!-- Traffic Composition Wheel -->
       <article class="cr-card ta-donut-card">
         <div class="ta-card-head">
           <div>
-            <h2 class="cr-card-title">Constellation Breakdown</h2>
-            <span class="cr-card-sub">Click slice to inspect in 3D</span>
+            <h2 class="cr-card-title">Traffic Composition Wheel</h2>
+            <span class="cr-card-sub">Tracked objects by constellation group · select a segment to inspect in 3D</span>
           </div>
         </div>
         <div class="ta-donut-wrap">
-          <svg class="ta-donut-svg" id="donutSvg" viewBox="0 0 154 154" aria-label="Constellation breakdown donut chart"></svg>
+          <div class="ta-wheel-stage" id="wheelStage">
+            <svg class="ta-wheel-svg" id="donutSvg" viewBox="0 0 200 200" role="group" aria-label="Traffic composition wheel: share of tracked objects by constellation group"></svg>
+            <div class="ta-wheel-tooltip" id="donutTooltip" role="status" aria-live="polite" hidden></div>
+          </div>
           <div class="ta-donut-legend" id="donutLegend"></div>
         </div>
       </article>
