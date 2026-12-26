@@ -5,6 +5,8 @@
 export const LEARN_MODE_KEY = 'orbital:learnMode';
 export const LEARN_LEVEL_KEY = 'orbital:learnLevel';
 export const LEARN_MISSION_KEY = 'orbital:learnMission';
+export const LEARN_CHECKS_KEY = 'orbital:learnChecks';
+export const LEARN_COMPANION_KEY = 'orbital:learnCompanion';
 
 const DEFAULT_MISSION_STATE = Object.freeze({
   activeMissionId: null,
@@ -13,6 +15,8 @@ const DEFAULT_MISSION_STATE = Object.freeze({
   completedMissions: [],
   minimized: false
 });
+
+const VALID_COMPANION_MODES = new Set(['explain', 'explore', 'discover', 'challenge']);
 
 function getDefaultStorage() {
   try {
@@ -89,11 +93,36 @@ export function createLearnStore(storageOverride = undefined) {
     }
   };
 
+  const getChecksMap = () => {
+    const raw = readStr(LEARN_CHECKS_KEY);
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const getCompanionPrefs = () => {
+    const raw = readStr(LEARN_COMPANION_KEY);
+    if (!raw) return { mode: 'explain', minimized: false };
+    try {
+      const parsed = JSON.parse(raw);
+      const mode = VALID_COMPANION_MODES.has(parsed?.mode) ? parsed.mode : 'explain';
+      return { mode, minimized: Boolean(parsed?.minimized) };
+    } catch {
+      return { mode: 'explain', minimized: false };
+    }
+  };
+
   const snapshot = () => ({
     mode: getMode(),
     learnEnabled: isLearnMode(),
     explainLevel: getExplainLevel(),
-    mission: getMissionState()
+    mission: getMissionState(),
+    checks: getChecksMap(),
+    companion: getCompanionPrefs()
   });
 
   const emit = () => {
@@ -191,6 +220,52 @@ export function createLearnStore(storageOverride = undefined) {
         completedStepsByMission: nextBy,
         completedMissions: cur.completedMissions.filter((id) => id !== missionId)
       });
+    },
+    getCheckState(checkId) {
+      if (!checkId) return null;
+      const map = getChecksMap();
+      return map[checkId] || null;
+    },
+    getCompletedCheckIds() {
+      const map = getChecksMap();
+      return Object.entries(map).filter(([, v]) => Boolean(v?.answered)).map(([k]) => k);
+    },
+    recordCheckAnswer(checkId, optionId, isCorrect) {
+      if (!checkId) return snapshot();
+      const map = getChecksMap();
+      const prev = map[checkId] || {};
+      map[checkId] = {
+        answered: true,
+        lastOptionId: String(optionId || ''),
+        correct: Boolean(isCorrect),
+        attempts: Number(prev.attempts || 0) + 1
+      };
+      writeStr(LEARN_CHECKS_KEY, JSON.stringify(map));
+      return emit();
+    },
+    resetChecks() {
+      writeStr(LEARN_CHECKS_KEY, JSON.stringify({}));
+      return emit();
+    },
+    getCompanionMode() {
+      return getCompanionPrefs().mode;
+    },
+    setCompanionMode(mode) {
+      const nextMode = VALID_COMPANION_MODES.has(mode) ? mode : 'explain';
+      const cur = getCompanionPrefs();
+      if (cur.mode === nextMode) return snapshot();
+      writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, mode: nextMode }));
+      return emit();
+    },
+    isCompanionMinimized() {
+      return getCompanionPrefs().minimized;
+    },
+    setCompanionMinimized(minimized) {
+      const cur = getCompanionPrefs();
+      const nextMin = Boolean(minimized);
+      if (cur.minimized === nextMin) return snapshot();
+      writeStr(LEARN_COMPANION_KEY, JSON.stringify({ ...cur, minimized: nextMin }));
+      return emit();
     },
     snapshot,
     subscribe(cb) {

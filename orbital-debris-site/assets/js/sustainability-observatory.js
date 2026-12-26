@@ -2,7 +2,7 @@ import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
 import { classifyDataFreshness } from './observatory-status.js';
-import { initExploreAndUnderstand, refreshLearnContext } from './learn-ui.js';
+import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
 
 initOrbitalTransitions({ page: 'sustainability' });
 
@@ -582,8 +582,21 @@ el('susRefreshBtn')?.addEventListener('click', loadAll);
 el('susRetryBtn')?.addEventListener('click', loadAll);
 
 for (const id of ['susPmdRule', 'susCadence', 'susFrag', 'susAdr']) {
-  el(id)?.addEventListener('input', renderScenario);
-  el(id)?.addEventListener('change', renderScenario);
+  const evtName = id === 'susPmdRule'
+    ? 'pmd-changed'
+    : (id === 'susCadence' ? 'cadence-changed' : (id === 'susFrag' ? 'frag-sensitivity-changed' : 'adr-changed'));
+  const notify = () => {
+    renderScenario();
+    const sc = computeQualitativeScenario();
+    const keys = ['congestion', 'legacy', 'frag', 'coord'];
+    const avgDelta = keys.reduce((acc, k) => acc + (sc.selected.scores[k] - sc.baseline.scores[k]), 0) / keys.length;
+    const valueLabel = id === 'susCadence'
+      ? sc.selected.cadenceLevel
+      : (id === 'susFrag' ? sc.selected.fragSensitivity : (id === 'susAdr' ? sc.selected.adrEffort : sc.selected.pmdRule));
+    reportLearnInteraction(evtName, { pmdLabel: sc.selected.pmdRule, valueLabel, avgDelta });
+  };
+  el(id)?.addEventListener('input', notify);
+  el(id)?.addEventListener('change', notify);
 }
 
 el('susResetScenarioBtn')?.addEventListener('click', () => {
@@ -614,6 +627,32 @@ document.querySelectorAll('[data-sus-preset]').forEach((btn) => {
       el('susAdr').value = '0';
     }
     renderScenario();
+    const sc = computeQualitativeScenario();
+    const keys = ['congestion', 'legacy', 'frag', 'coord'];
+    const avgDelta = keys.reduce((acc, k) => acc + (sc.selected.scores[k] - sc.baseline.scores[k]), 0) / keys.length;
+    reportLearnInteraction('preset-selected', { pmdLabel: sc.selected.pmdRule, valueLabel: btn.textContent?.trim() || preset, avgDelta });
+  });
+});
+
+el('susAltChart')?.addEventListener('click', () => {
+  reportLearnInteraction('chart-selected', {
+    chartTitle: 'Altitude shell congestion snapshot',
+    conceptId: 'orbital-congestion',
+    explain: 'Shows where tracked objects currently reside across altitude bins. Lower shells naturally decay faster via atmospheric drag; higher shells persist for decades to centuries.'
+  });
+});
+el('susCountryChart')?.addEventListener('click', () => {
+  reportLearnInteraction('chart-selected', {
+    chartTitle: 'Attributed debris by country code',
+    conceptId: 'space-debris',
+    explain: 'Catalogue attribution reflects historical launches and breakup events recorded in public feeds—not a live policy score or complete inventory of tiny untracked fragments.'
+  });
+});
+el('susStatusBars')?.addEventListener('click', () => {
+  reportLearnInteraction('chart-selected', {
+    chartTitle: 'Operational status distribution',
+    conceptId: 'artificial-satellite',
+    explain: 'Compares confirmed Operational, Inactive, Defunct, and Unknown status records. Unknown values remain explicitly labelled rather than counted as active.'
   });
 });
 

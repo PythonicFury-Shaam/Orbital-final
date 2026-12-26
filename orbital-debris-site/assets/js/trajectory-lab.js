@@ -11,7 +11,7 @@ import { createOrbitalScene } from './orbital-scene.js';
 import { mountAiAnalyst } from './ai-analyst.js';
 import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
-import { initExploreAndUnderstand, refreshLearnContext } from './learn-ui.js';
+import { initExploreAndUnderstand, reportLearnInteraction } from './learn-ui.js';
 
 const MU_KM3_S2 = 398600.4418;
 
@@ -313,9 +313,11 @@ function updateMetricsUI() {
 // Run Maneuver (Orbital Change tab)
 el('dvRange').addEventListener('input', (e) => {
   el('dvOut').textContent = `${e.target.value} m/s`;
-  refreshLearnContext();
+  reportLearnInteraction('dv-changed', { dvMs: Number(e.target.value) });
 });
-el('dvDir')?.addEventListener('change', () => refreshLearnContext());
+el('dvDir')?.addEventListener('change', (e) => {
+  reportLearnInteraction('dir-changed', { direction: e.target.value });
+});
 
 function runManeuver() {
   const dv = parseStrictInputNumber(el('dvRange').value);
@@ -349,7 +351,18 @@ function runManeuver() {
       ? `Note: idealised perigee drops to ${Math.round(pe)} km. This two-body model omits atmospheric drag and does not simulate re-entry or predict de-orbit lifetime.`
       : `Applied ${lastAppliedDv} m/s ${lastAppliedDir} in RSW frame. New Pe ${Math.round(pe)} km / Ap ${Math.round(ap)} km.`;
     rebuildOrbits();
-    refreshLearnContext();
+    const bStats = computeOrbitStats(baseElements);
+    reportLearnInteraction('maneuver-run', {
+      dvMs: lastAppliedDv,
+      direction: dir,
+      directionLabel: lastAppliedDir,
+      peKm: modCheck.peAlt,
+      apKm: modCheck.apAlt,
+      deltaPeKm: Number.isFinite(bStats.peKm) ? modCheck.peAlt - bStats.peKm : NaN,
+      deltaApKm: Number.isFinite(bStats.apKm) ? modCheck.apAlt - bStats.apKm : NaN,
+      deltaIncDeg: Number.isFinite(bStats.incDeg) ? (modElements.i / DEG) - bStats.incDeg : NaN,
+      deltaPeriodMin: Number.isFinite(bStats.periodMin) ? modCheck.periodMin - bStats.periodMin : NaN
+    });
     return true;
   } catch (err) {
     el('maneuverNote').textContent = err?.message || 'Maneuver failed.';
@@ -379,7 +392,10 @@ const syncElOuts = () => {
   el('elRaanOut').textContent = Number.isFinite(raan) ? `${raan}°` : '—';
   el('elEccOut').textContent = Number.isFinite(ecc) ? ecc.toFixed(3) : '—';
 };
-['elAlt', 'elInc', 'elRaan', 'elEcc'].forEach((id) => el(id).addEventListener('input', syncElOuts));
+['elAlt', 'elInc', 'elRaan', 'elEcc'].forEach((id) => el(id).addEventListener('input', () => {
+  syncElOuts();
+  reportLearnInteraction('element-changed', { field: id });
+}));
 
 el('applyElementsBtn').addEventListener('click', () => {
   const alt = parseStrictInputNumber(el('elAlt').value);
@@ -411,6 +427,7 @@ el('applyElementsBtn').addEventListener('click', () => {
   const ok = runManeuver();
   if (ok) {
     setElementsNote(`Applied baseline: Pe ${Math.round(check.peAlt)} km · Ap ${Math.round(check.apAlt)} km · T ${check.periodMin.toFixed(1)} min.`, false);
+    reportLearnInteraction('elements-applied');
   } else {
     // Restore previous valid baseline if applying the maneuver against the candidate failed
     baseElements = prevBase;
@@ -498,6 +515,7 @@ el('runFragBtn').addEventListener('click', () => {
     fragments.push({ elements: newElements, mesh });
   }
   updateMarkers(simMinutes);
+  reportLearnInteraction('fragmentation-run', { count: fragments.length, spread });
 });
 
 // Sustainability Comparison Tab
@@ -576,8 +594,14 @@ function drawComparisonChart() {
     ctx.fillText(String(p.s), gx + barW + 8 + barW / 2, 126 - sh);
   });
 }
-el('compScenario').addEventListener('change', drawComparisonChart);
-el('compBand').addEventListener('change', drawComparisonChart);
+el('compScenario').addEventListener('change', () => {
+  drawComparisonChart();
+  reportLearnInteraction('comparison-changed', { scenario: SCENARIOS[el('compScenario').value]?.label || el('compScenario').value });
+});
+el('compBand').addEventListener('change', () => {
+  drawComparisonChart();
+  reportLearnInteraction('comparison-changed', { scenario: `${SCENARIOS[el('compScenario').value]?.label || ''} (${el('compBand').value} km)` });
+});
 
 const SIM_DURATION_MIN = 120;
 const SIM_SPEED_MIN_PER_SEC = 4.5;

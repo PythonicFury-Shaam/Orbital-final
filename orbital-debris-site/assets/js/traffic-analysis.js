@@ -24,7 +24,7 @@ import {
   buildLocalScreeningProvenance
 } from './traffic-integrity.js';
 import { classifyDataFreshness } from './observatory-status.js';
-import { initExploreAndUnderstand, notifyLearnAction, refreshLearnContext } from './learn-ui.js';
+import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
 
 const el = (id) => document.getElementById(id);
 const STALE_MS = 14 * 86400000;
@@ -473,6 +473,7 @@ document.querySelectorAll('[data-alt-mode]').forEach((btn) => {
     });
     lastAltBins = buildAltitudeBins(altMode);
     redrawAlt();
+    reportLearnInteraction('alt-mode-toggled', { mode: altMode });
   });
 });
 
@@ -799,6 +800,7 @@ el('clearSocCompareBtn')?.addEventListener('click', () => {
 function loadSocratesEvent(ev) {
   const id1 = String(ev?.SAT1 || ev?.NORAD_CAT_ID_1 || ev?.id1 || '').trim();
   const id2 = String(ev?.SAT2 || ev?.NORAD_CAT_ID_2 || ev?.id2 || '').trim();
+  reportLearnInteraction('socrates-event-selected', { id1, id2 });
   const missingIds = [];
   if (!id1) missingIds.push('SAT1 (missing ID)');
   if (!id2) missingIds.push('SAT2 (missing ID)');
@@ -954,8 +956,14 @@ function runClosestApproach() {
     el('sepScrubVal').textContent = formatDisplayTimeOnly(result.series[0].date, { mode: timeMode });
     drawSepChart();
     renderPairScene(objA, objB, result);
-    notifyLearnAction('ca-computed');
-    refreshLearnContext();
+    reportLearnInteraction('ca-computed', {
+      activePair: {
+        nameA: objA.name,
+        nameB: objB.name,
+        minDistKm: closest.separationKm,
+        relSpeedKmS: closest.relativeVelocityKmS
+      }
+    });
   } catch (err) {
     lastMissingSocratesIds = [];
     clearComparisonState({
@@ -1264,7 +1272,10 @@ function renderSocrates(payload) {
   el('socViewAllBtn').hidden = false;
 }
 
-el('socViewAllBtn').addEventListener('click', () => el('socModal').showModal());
+el('socViewAllBtn').addEventListener('click', () => {
+  el('socModal').showModal();
+  reportLearnInteraction('socrates-opened');
+});
 el('closeSocModalBtn').addEventListener('click', () => el('socModal').close());
 
 // Build AI & Report Context
@@ -1640,6 +1651,28 @@ initExploreAndUnderstand({
       relSpeedKmS: lastCaResult?.closest?.relativeVelocityKmS ?? null
     } : null
   })
+});
+
+el('altChart')?.addEventListener('click', () => {
+  reportLearnInteraction('chart-selected', {
+    chartTitle: 'Altitude distribution histogram',
+    conceptId: 'altitude',
+    explain: 'Each bar counts tracked objects inside an altitude band. Tall peaks show crowded shells—especially around 500–850 km in LEO—while untracked tiny debris stays absent.'
+  });
+});
+el('incChart')?.addEventListener('click', () => {
+  reportLearnInteraction('chart-selected', {
+    chartTitle: 'Inclination distribution chart',
+    conceptId: 'inclination',
+    explain: 'Inclination groups show popular orbital tilts—like ~53° broadband shells or ~97–99° Sun-synchronous lanes where many objects cross paths.'
+  });
+});
+el('countryChart')?.addEventListener('click', () => {
+  reportLearnInteraction('chart-selected', {
+    chartTitle: 'Debris attribution by country code',
+    conceptId: 'space-debris',
+    explain: 'Attribution metadata reflects the launching/operating code recorded in public catalogues—useful context for historical breakup legacy, not a legal ruling.'
+  });
 });
 
 el('retryFeedBtn')?.addEventListener('click', loadDataFeeds);

@@ -22,7 +22,7 @@ import { initOrbitalTransitions } from './orbital-transitions.js';
 import { openReportPreview } from './report-export.js';
 import { computeVisualiserCounters } from './visualiser-counters.js';
 import { classifyDataFreshness } from './observatory-status.js';
-import { initExploreAndUnderstand, notifyLearnAction, refreshLearnContext } from './learn-ui.js';
+import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
 
 const REFERENCE_FRAME = 'TEME / GMST / UTC';
 let lastAiAnalysis = null;
@@ -629,6 +629,9 @@ function applyFilters() {
   updateTransparencyPanel();
   syncOrbitDisplay();
   renderSearchResults();
+  if (allObjects.length) {
+    reportLearnInteraction('filter-changed', { visibleCount: allObjects.filter(isObjVisible).length });
+  }
 }
 
 function resetAllFilters() {
@@ -764,8 +767,7 @@ function selectObject(obj, focusCamera = false) {
   el('compareObjLink').href = `/traffic-analysis?objectA=${encodeURIComponent(obj.id)}`;
   updateSelectedLiveTelemetry();
   renderSearchResults();
-  notifyLearnAction('object-selected');
-  refreshLearnContext();
+  reportLearnInteraction('object-selected');
 }
 
 function updateSelectedLiveTelemetry() {
@@ -901,6 +903,7 @@ document.querySelectorAll('#orbitModeGroup [data-orbit-mode]').forEach((btn) => 
       b.classList.toggle('active', active);
       b.setAttribute('aria-checked', String(active));
     });
+    reportLearnInteraction('orbit-mode-changed', { mode: orbitMode });
     syncOrbitDisplay();
   });
 });
@@ -941,9 +944,11 @@ el('toggleHighlight')?.addEventListener('change', (e) => {
 el('toggleShells')?.addEventListener('change', (e) => {
   const show = e.target.checked;
   sceneApi.layers.forEach((mesh) => { mesh.visible = show; });
+  reportLearnInteraction('shells-toggled', { visible: show });
 });
 el('togglePlane')?.addEventListener('change', (e) => {
   sceneApi.setSelectedPlaneVisible(e.target.checked);
+  reportLearnInteraction('plane-toggled', { visible: e.target.checked });
 });
 el('toggleHover')?.addEventListener('change', (e) => {
   hoverEnabled = e.target.checked;
@@ -952,7 +957,10 @@ el('toggleHover')?.addEventListener('change', (e) => {
 el('resetCameraBtn')?.addEventListener('click', () => sceneApi.resetCamera());
 el('exitTrackBtn')?.addEventListener('click', () => sceneApi.exitTrackMode());
 el('focusObjBtn')?.addEventListener('click', () => {
-  if (selectedObject) sceneApi.inspectObject(selectedObject, simDate);
+  if (selectedObject) {
+    sceneApi.inspectObject(selectedObject, simDate);
+    reportLearnInteraction('inspect-3d');
+  }
 });
 el('clearSelectionBtn')?.addEventListener('click', clearSelection);
 el('searchInput')?.addEventListener('input', renderSearchResults);
@@ -1047,6 +1055,7 @@ el('tzToggleBtn').addEventListener('click', () => {
   timeMode = setTimeDisplayMode(timeMode === 'utc' ? 'local' : 'utc');
   syncTzButtonUI();
   el('utcClock').textContent = formatClock(simDate);
+  reportLearnInteraction('time-mode-toggled', { mode: timeMode });
   if (selectedObject?.epoch) {
     el('objEpoch').textContent = formatDisplayDateTime(selectedObject.epoch, { mode: timeMode, includeZone: true, includeSeconds: false });
   }
@@ -1566,6 +1575,7 @@ async function loadCatalogueAndMount({ refresh = false } = {}) {
       isError: true,
       showRetry: true
     });
+    reportLearnInteraction('catalogue-unavailable');
   } finally {
     if (myGen === loadGeneration && refreshBtn) {
       refreshBtn.disabled = false;

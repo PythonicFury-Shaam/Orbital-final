@@ -1,4 +1,6 @@
 import { askOrbitalAnalystStream } from './orbital-core.js';
+import { AI_LEARNING_PROMPTS, findExplainableTerms } from './learn-content.js';
+import { openExplainDrawer, reportLearnInteraction } from './learn-ui.js';
 
 function appendFormattedText(container, text) {
   container.replaceChildren();
@@ -168,6 +170,71 @@ export function mountAiAnalyst(container, {
   output.setAttribute('aria-live', 'polite');
   output.hidden = true;
 
+  // Learn-mode only: beginner guide + better scientific question starters
+  const learnGuide = document.createElement('div');
+  learnGuide.className = 'eu-ai-guide';
+  const learnGuideTitle = document.createElement('span');
+  learnGuideTitle.className = 'eu-kicker';
+  learnGuideTitle.textContent = 'ASK LIKE A SCIENTIST · LEARN MODE';
+  const learnGuideNote = document.createElement('p');
+  learnGuideNote.className = 'eu-ai-guide-text';
+  learnGuideNote.textContent = 'The AI reads only the real snapshot shown on this page—it never computes new trajectories or collision probabilities. Curated Explore & Understand lessons work even if AI is offline.';
+  const learnPromptRow = document.createElement('div');
+  learnPromptRow.className = 'eu-ai-prompt-row';
+  const moduleKeyGuess = (() => {
+    const k = String(activeModeObj.key || mode || '').toLowerCase();
+    if (k.includes('traffic') || k.includes('conjunction')) return 'traffic';
+    if (k.includes('trajectory') || k.includes('lab')) return 'trajectory';
+    if (k.includes('observatory')) return 'observatory';
+    if (k.includes('sustainability')) return 'sustainability';
+    return 'visualiser';
+  })();
+  const learnPrompts = AI_LEARNING_PROMPTS[moduleKeyGuess] || AI_LEARNING_PROMPTS.visualiser;
+  learnPrompts.forEach((qText) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'eu-chip-btn';
+    chip.textContent = qText;
+    chip.addEventListener('click', () => {
+      input.value = qText;
+      input.focus();
+      reportLearnInteraction('ai-interacted', { moduleKey: moduleKeyGuess });
+    });
+    learnPromptRow.append(chip);
+  });
+  learnGuide.append(learnGuideTitle, learnGuideNote, learnPromptRow);
+
+  // Learn-mode only: explainable scientific term chips detected locally in AI answers
+  const termChipsWrap = document.createElement('div');
+  termChipsWrap.className = 'eu-ai-terms';
+  termChipsWrap.hidden = true;
+
+  function renderExplainableTermChips(answerText) {
+    termChipsWrap.replaceChildren();
+    const terms = findExplainableTerms(answerText, 8);
+    if (!terms.length) {
+      termChipsWrap.hidden = true;
+      return terms;
+    }
+    const lbl = document.createElement('span');
+    lbl.className = 'eu-kicker';
+    lbl.textContent = 'EXPLAIN TERMS IN THIS ANSWER:';
+    termChipsWrap.append(lbl);
+    const list = document.createElement('div');
+    list.className = 'eu-rel-chips';
+    terms.forEach((t) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'eu-chip-btn';
+      btn.textContent = t.title;
+      btn.addEventListener('click', () => openExplainDrawer(t.conceptId, { opener: btn }));
+      list.append(btn);
+    });
+    termChipsWrap.append(list);
+    termChipsWrap.hidden = false;
+    return terms;
+  }
+
   const evidenceDetails = document.createElement('details');
   evidenceDetails.className = 'ai-evidence';
   evidenceDetails.hidden = true;
@@ -273,6 +340,8 @@ export function mountAiAnalyst(container, {
     output.replaceChildren();
 
     activeController = new AbortController();
+    termChipsWrap.hidden = true;
+    reportLearnInteraction('ai-interacted', { moduleKey: moduleKeyGuess });
     let streamMeta = null;
     let receivedAny = false;
     const context = typeof getContext === 'function' ? getContext() : null;
@@ -312,6 +381,8 @@ export function mountAiAnalyst(container, {
 
       output.hidden = false;
       appendFormattedText(output, result.answer);
+      const matchedTerms = renderExplainableTermChips(result.answer);
+      reportLearnInteraction('ai-answer-received', { terms: matchedTerms });
       copyBtn.hidden = false;
 
       lastAnalysis = {
@@ -353,10 +424,11 @@ export function mountAiAnalyst(container, {
         statusLine.setAttribute('role', 'alert');
         statusLine.classList.add('error');
         if (error?.code === 'KEY_MISSING') {
-          statusLine.textContent = 'AI Orbital Analyst is currently unavailable: GEMINI_API_KEY is not configured on the server. All orbital data, screening, and modelling tools remain active.';
+          statusLine.textContent = 'AI Orbital Analyst is currently unavailable: GEMINI_API_KEY is not configured on the server. All orbital data, screening, modelling, and Explore & Understand learning tools remain active.';
         } else {
           statusLine.textContent = error instanceof Error ? error.message : 'Unable to reach AI analyst.';
         }
+        reportLearnInteraction('ai-unavailable', { code: error?.code || 'UNAVAILABLE' });
         if (error?.retryable !== false) {
           retryBtn.hidden = false;
         }
@@ -395,9 +467,9 @@ export function mountAiAnalyst(container, {
   renderModeTabs();
   renderPresets(activeModeObj.presets);
 
-  container.append(header, disclaimer);
+  container.append(header, disclaimer, learnGuide);
   if (normalizedModes.length > 1) container.append(modeBar);
-  container.append(presetRow, form, statusRow, output, evidenceDetails);
+  container.append(presetRow, form, statusRow, output, termChipsWrap, evidenceDetails);
 
   return {
     runQuestion,

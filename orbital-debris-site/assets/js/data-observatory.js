@@ -8,7 +8,7 @@ import {
   formatUtcTimestamp,
   FRESHNESS_DEFINITIONS
 } from './observatory-status.js';
-import { initExploreAndUnderstand, refreshLearnContext } from './learn-ui.js';
+import { initExploreAndUnderstand, reportLearnInteraction, refreshLearnContext } from './learn-ui.js';
 
 initOrbitalTransitions({ page: 'observatory' });
 
@@ -569,6 +569,25 @@ initExploreAndUnderstand({
       usable: Number.isFinite(Number(resolved.totalObjects)) ? Number(resolved.totalObjects) : null
     };
   }
+});
+
+// Interactive Learn inspection hooks for Data Observatory pillars, funnel & tables
+[
+  ['.pillar-known', 'known'],
+  ['.pillar-estimated', 'estimated'],
+  ['.pillar-unknown', 'unknown'],
+  ['#accountingFunnel', 'funnel'],
+  ['#sourceBars', 'sources'],
+  ['#objectTypesBody', 'types'],
+  ['#statusesBody', 'statuses'],
+  ['#socratesQualityGrid', 'socrates']
+].forEach(([sel, section]) => {
+  const node = document.querySelector?.(sel);
+  node?.addEventListener?.('click', () => {
+    if (document.documentElement?.getAttribute?.('data-learn-mode') === 'learn') {
+      reportLearnInteraction('card-inspected', { section });
+    }
+  });
 });
 
 loadAll();

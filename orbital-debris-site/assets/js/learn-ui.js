@@ -11,8 +11,11 @@ import {
   searchConcepts,
   getMission,
   getAllMissions,
+  getKnowledgeChecks,
+  getKnowledgeCheckById,
   evaluateMissionProgress,
-  buildContextualInsight
+  buildContextualInsight,
+  buildTeachingMoment
 } from './learn-content.js';
 import { learnStore } from './learn-state.js';
 
@@ -137,7 +140,26 @@ let guidanceBarEl = null;
 let missionCardEl = null;
 let modeToggleBtn = null;
 let highlightedTarget = null;
+let pulseTarget = null;
+let pulseTimer = null;
 let pendingAiTriggerObserver = null;
+let unsubscribeStore = null;
+let keydownHandler = null;
+let lastEventName = 'init';
+let lastEventDetail = {};
+let lastTeachingMoment = null;
+let challengeFeedback = null; // { checkId, optionId, isCorrect, text }
+let challengeOverrideId = null;
+let interactionDebounceTimer = null;
+const BOUND_LISTENER_CLEANUPS = [];
+
+const DEBOUNCED_EVENTS = new Set([
+  'dv-changed',
+  'element-changed',
+  'cadence-changed',
+  'frag-sensitivity-changed',
+  'adr-changed'
+]);
 
 function mk(tag, attrs = {}, text = null) {
   const node = document.createElement(tag);
@@ -277,14 +299,136 @@ function mountTopbarToggle() {
   else wrap.insertBefore(modeToggleBtn, wrap.firstChild);
 }
 
-// ---------- Contextual Guidance Strip ----------
+function clearPulseHighlight() {
+  if (pulseTimer) {
+    clearTimeout(pulseTimer);
+    pulseTimer = null;
+  }
+  if (pulseTarget) {
+    pulseTarget.classList.remove('eu-learn-pulse');
+    pulseTarget = null;
+  }
+}
+
+function pulseSelector(selector) {
+  clearPulseHighlight();
+  if (!selector || typeof document === 'undefined') return;
+  const node = document.querySelector(selector);
+  if (!node) return;
+  pulseTarget = node;
+  node.classList.add('eu-learn-pulse');
+  try {
+    node.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
+  } catch {}
+  pulseTimer = setTimeout(() => {
+    clearPulseHighlight();
+  }, 3600);
+}
+
+function computeCurrentTeachingMoment() {
+  let ctxData = {};
+  try { ctxData = liveContextGetter() || {}; } catch { ctxData = {}; }
+  const level = learnStore.getExplainLevel();
+  lastTeachingMoment = buildTeachingMoment({
+    module: currentModule,
+    event: lastEventName,
+    detail: lastEventDetail,
+    context: ctxData,
+    level
+  });
+  return { ctxData, insight: buildContextualInsight({ module: currentModule, data: ctxData }), moment: lastTeachingMoment };
+}
+
+function renderChallengeBody(container, moment) {
+  const override = challengeOverrideId ? getKnowledgeCheckById(challengeOverrideId) : null;
+  const check = override || moment.challenge;
+  if (!check) {
+    container.append(mk('p', { className: 'eu-companion-text' }, 'No quick challenge available for this view yet — try interacting with another control.'));
+    return;
+  }
+  const saved = learnStore.getCheckState(check.id);
+  const metaRow = mk('div', { className: 'eu-comp-meta-row' });
+  metaRow.append(mk('span', { className: 'eu-ev-tag ' + (EVIDENCE_CLASS_MAP[check.evidenceTag] || 'eu-ev-science') }, check.evidenceTag || 'Established Science'));
+  const doneCount = learnStore.getCompletedCheckIds().length;
+  const totalChecks = getKnowledgeChecks().length;
+  metaRow.append(mk('span', { className: 'eu-comp-progress-txt' }, `${doneCount}/${totalChecks} explored`));
+  container.append(metaRow);
+
+  container.append(mk('p', { className: 'eu-challenge-prompt' }, check.prompt));
+  if (check.tryActionHint) {
+    container.append(mk('p', { className: 'eu-challenge-hint' }, `Hint: ${check.tryActionHint}`));
+  }
+
+  const optsWrap = mk('div', { className: 'eu-challenge-opts', role: 'group', 'aria-label': 'Knowledge check choices' });
+  const activeFeedback = challengeFeedback?.checkId === check.id
+    ? challengeFeedback
+    : (saved?.answered ? (() => {
+      const opt = check.options.find((o) => o.id === saved.lastOptionId);
+      return opt ? { checkId: check.id, optionId: opt.id, isCorrect: Boolean(opt.isCorrect), text: opt.feedback } : null;
+    })() : null);
+
+  for (const opt of check.options) {
+    const isPicked = activeFeedback?.optionId === opt.id;
+    const cls = ['eu-challenge-opt'];
+    if (isPicked) cls.push(opt.isCorrect ? 'is-correct' : 'is-try-again');
+    const btn = mk('button', {
+      type: 'button',
+      className: cls.join(' '),
+      'aria-pressed': String(Boolean(isPicked))
+    }, opt.label);
+    btn.addEventListener('click', () => {
+      challengeFeedback = {
+        checkId: check.id,
+        optionId: opt.id,
+        isCorrect: Boolean(opt.isCorrect),
+        text: opt.feedback
+      };
+      learnStore.recordCheckAnswer(check.id, opt.id, opt.isCorrect);
+      renderGuidanceStrip();
+    });
+    optsWrap.append(btn);
+  }
+  container.append(optsWrap);
+
+  if (activeFeedback) {
+    const fb = mk('div', {
+      className: activeFeedback.isCorrect ? 'eu-challenge-fb is-correct' : 'eu-challenge-fb is-try-again',
+      role: 'status'
+    });
+    fb.append(
+      mk('strong', {}, activeFeedback.isCorrect ? 'Nice insight — ' : 'Close — let’s clarify: '),
+      document.createTextNode(activeFeedback.text)
+    );
+    container.append(fb);
+  }
+
+  const rowBtns = mk('div', { className: 'eu-comp-inline-actions' });
+  const skipBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm' }, 'Try another question');
+  skipBtn.addEventListener('click', () => {
+    const pool = getKnowledgeChecks(currentModule);
+    const allPool = pool.length > 1 ? pool : getKnowledgeChecks();
+    const curIdx = allPool.findIndex((c) => c.id === check.id);
+    const next = allPool[(curIdx + 1) % allPool.length];
+    if (next) {
+      challengeOverrideId = next.id;
+      challengeFeedback = null;
+      renderGuidanceStrip();
+    }
+  });
+  const deepBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm' }, 'Explain concept');
+  deepBtn.addEventListener('click', () => openExplainDrawer(check.conceptId, { opener: deepBtn }));
+  rowBtns.append(skipBtn, deepBtn);
+  container.append(rowBtns);
+}
+
+// ---------- Real-Time 4-Mode Learning Companion ----------
 function mountGuidanceStrip() {
   if (guidanceBarEl || typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return;
   guidanceBarEl = mk('aside', {
     id: 'euGuidanceBar',
-    className: 'eu-guidance-bar',
+    className: 'eu-guidance-bar eu-companion',
     role: 'region',
-    'aria-label': 'Explore and Understand contextual learning guide',
+    'aria-label': 'Real-time Explore and Understand Learning Companion',
     hidden: !learnStore.isLearnMode()
   });
   if (currentModule === 'visualiser') {
@@ -298,42 +442,172 @@ function renderGuidanceStrip() {
   if (!guidanceBarEl) return;
   const enabled = learnStore.isLearnMode();
   guidanceBarEl.hidden = !enabled;
-  if (!enabled) return;
+  if (!enabled) {
+    clearPulseHighlight();
+    return;
+  }
 
-  let ctxData = {};
-  try { ctxData = liveContextGetter() || {}; } catch { ctxData = {}; }
-  const insight = buildContextualInsight({ module: currentModule, data: ctxData });
+  const { moment } = computeCurrentTeachingMoment();
   const snap = learnStore.snapshot();
+  const compMode = snap.companion?.mode || 'explain';
+  const isMinimized = Boolean(snap.companion?.minimized);
   const completedCount = snap.mission.completedMissions.length;
+  const level = snap.explainLevel;
 
+  guidanceBarEl.classList.toggle('is-minimized', isMinimized);
   guidanceBarEl.replaceChildren();
 
-  const inner = mk('div', { className: 'eu-guidance-inner' });
-  const copy = mk('div', { className: 'eu-guidance-copy' });
-  const headRow = mk('div', { className: 'eu-guidance-head' });
-  headRow.append(
-    mk('span', { className: 'eu-kicker' }, 'LEARN MODE'),
-    mk('strong', { className: 'eu-guidance-title' }, insight.heading)
-  );
-  copy.append(headRow, mk('p', { className: 'eu-guidance-text' }, insight.summary));
-
-  const chips = mk('div', { className: 'eu-guidance-chips' });
-  for (const cid of insight.suggestedConcepts.slice(0, 4)) {
-    const concept = getConcept(cid);
-    if (!concept) continue;
-    const chip = mk('button', {
+  // Minimised compact pill bar (mobile sheet / desktop unobtrusive mode)
+  if (isMinimized) {
+    const mini = mk('div', { className: 'eu-comp-mini' });
+    const miniText = mk('div', { className: 'eu-comp-mini-copy' });
+    miniText.append(
+      mk('span', { className: 'eu-kicker' }, moment.badge),
+      mk('strong', { className: 'eu-comp-mini-title' }, moment.title)
+    );
+    const miniBtns = mk('div', { className: 'eu-comp-mini-btns' });
+    const expandBtn = mk('button', {
       type: 'button',
-      className: 'eu-chip-btn'
-    }, concept.title);
-    chip.addEventListener('click', () => openExplainDrawer(cid, { opener: chip }));
-    chips.append(chip);
+      className: 'cr-btn cr-btn-sm cr-btn-primary eu-btn-nowrap',
+      id: 'euCompanionExpandBtn'
+    }, 'Expand guide');
+    expandBtn.addEventListener('click', () => learnStore.setCompanionMinimized(false));
+    const exitBtn = mk('button', {
+      type: 'button',
+      className: 'cr-btn cr-btn-sm eu-btn-nowrap',
+      id: 'euExitLearnBtn'
+    }, 'Explore');
+    exitBtn.addEventListener('click', () => learnStore.setLearnMode(false));
+    miniBtns.append(expandBtn, exitBtn);
+    mini.append(miniText, miniBtns);
+    guidanceBarEl.append(mini);
+    return;
   }
-  copy.append(chips);
 
-  const actions = mk('div', { className: 'eu-guidance-actions' });
+  // Header row: badge + evidence tag + title + inline L1/L2/L3 + controls
+  const head = mk('div', { className: 'eu-comp-head' });
+  const titleBlock = mk('div', { className: 'eu-comp-title-block' });
+  const badgeRow = mk('div', { className: 'eu-comp-badge-row' });
+  badgeRow.append(
+    mk('span', { className: 'eu-kicker' }, moment.badge),
+    mk('span', { className: `eu-ev-tag ${EVIDENCE_CLASS_MAP[moment.evidenceTag] || 'eu-ev-science'}` }, moment.evidenceTag)
+  );
+  titleBlock.append(badgeRow, mk('strong', { className: 'eu-guidance-title' }, moment.title));
+
+  const controls = mk('div', { className: 'eu-comp-head-controls' });
+  const levelPills = mk('div', { className: 'eu-comp-levels', role: 'group', 'aria-label': 'Explanation depth' });
+  for (const lv of EXPLAIN_LEVELS) {
+    const lb = mk('button', {
+      type: 'button',
+      className: lv.level === level ? 'eu-comp-lv active' : 'eu-comp-lv',
+      'aria-pressed': String(lv.level === level),
+      title: `${lv.label}: ${lv.description}`
+    }, `L${lv.level}`);
+    lb.addEventListener('click', () => {
+      learnStore.setExplainLevel(lv.level);
+    });
+    levelPills.append(lb);
+  }
+  const minBtn = mk('button', {
+    type: 'button',
+    className: 'cr-btn cr-btn-sm eu-comp-icon-btn',
+    id: 'euCompanionMinBtn',
+    'aria-label': 'Minimise learning companion',
+    title: 'Minimise companion'
+  }, '–');
+  minBtn.addEventListener('click', () => learnStore.setCompanionMinimized(true));
+  const exitBtn = mk('button', {
+    type: 'button',
+    className: 'cr-btn cr-btn-sm eu-btn-nowrap',
+    id: 'euExitLearnBtn',
+    title: 'Return to clean technical Explore mode (preserves all page state)'
+  }, 'Explore');
+  exitBtn.addEventListener('click', () => learnStore.setLearnMode(false));
+  controls.append(levelPills, minBtn, exitBtn);
+  head.append(titleBlock, controls);
+
+  // 4-mode interactive tabs: Explain | Explore | Discover | Challenge
+  const tabRow = mk('div', { className: 'eu-comp-tabs', role: 'tablist', 'aria-label': 'Learning companion mode' });
+  for (const t of [
+    { key: 'explain', label: 'Explain' },
+    { key: 'explore', label: 'Explore' },
+    { key: 'discover', label: 'Discover' },
+    { key: 'challenge', label: 'Challenge' }
+  ]) {
+    const active = compMode === t.key;
+    const tb = mk('button', {
+      type: 'button',
+      role: 'tab',
+      className: active ? 'eu-comp-tab active' : 'eu-comp-tab',
+      'data-eu-comp-tab': t.key,
+      'aria-selected': String(active)
+    }, t.label);
+    tb.addEventListener('click', () => {
+      learnStore.setCompanionMode(t.key);
+    });
+    tabRow.append(tb);
+  }
+
+  // Active tab panel body
+  const body = mk('div', { className: 'eu-comp-body', role: 'tabpanel' });
+  if (compMode === 'explain') {
+    body.append(mk('p', { className: 'eu-guidance-text' }, moment.explain));
+    const act = mk('div', { className: 'eu-comp-inline-actions' });
+    const deepBtn = mk('button', {
+      type: 'button',
+      className: 'eu-chip-btn active',
+      id: 'euDeepDiveBtn'
+    }, 'Full explanation (6 questions) →');
+    deepBtn.addEventListener('click', () => openExplainDrawer(moment.conceptId, { opener: deepBtn }));
+    act.append(deepBtn);
+    if (moment.highlightSelector) {
+      const hlBtn = mk('button', { type: 'button', className: 'eu-chip-btn' }, 'Show on page');
+      hlBtn.addEventListener('click', () => pulseSelector(moment.highlightSelector));
+      act.append(hlBtn);
+    }
+    body.append(act);
+  } else if (compMode === 'explore') {
+    body.append(mk('p', { className: 'eu-guidance-text' }, moment.explore.text));
+    const act = mk('div', { className: 'eu-comp-inline-actions' });
+    if (moment.explore.href) {
+      act.append(mk('a', { href: moment.explore.href, className: 'cr-btn cr-btn-sm cr-btn-primary' }, `${moment.explore.actionLabel || 'Open module'} →`));
+    }
+    if (moment.explore.targetSelector) {
+      const hlBtn = mk('button', {
+        type: 'button',
+        className: 'cr-btn cr-btn-sm cr-btn-primary'
+      }, moment.explore.actionLabel || 'Highlight control');
+      hlBtn.addEventListener('click', () => pulseSelector(moment.explore.targetSelector));
+      act.append(hlBtn);
+    }
+    const missionBtn = mk('button', { type: 'button', className: 'cr-btn cr-btn-sm' }, 'Start guided mission');
+    missionBtn.addEventListener('click', () => openMissionsDrawer({ opener: missionBtn }));
+    act.append(missionBtn);
+    body.append(act);
+  } else if (compMode === 'discover') {
+    body.append(mk('p', { className: 'eu-guidance-text' }, moment.discover.text));
+    const act = mk('div', { className: 'eu-comp-inline-actions' });
+    if (moment.discover.relatedConceptId) {
+      const relBtn = mk('button', {
+        type: 'button',
+        className: 'eu-chip-btn active'
+      }, `Explore: ${moment.discover.relatedLabel} →`);
+      relBtn.addEventListener('click', () => openExplainDrawer(moment.discover.relatedConceptId, { opener: relBtn }));
+      act.append(relBtn);
+    }
+    const glossBtn = mk('button', { type: 'button', className: 'eu-chip-btn' }, `Browse ${getAllConcepts().length} concepts`);
+    glossBtn.addEventListener('click', () => openGlossaryDrawer({ opener: glossBtn }));
+    act.append(glossBtn);
+    body.append(act);
+  } else {
+    renderChallengeBody(body, moment);
+  }
+
+  // Footer utility strip: Missions + Glossary + offline integrity note
+  const foot = mk('div', { className: 'eu-comp-foot' });
   const missionsBtn = mk('button', {
     type: 'button',
-    className: 'cr-btn cr-btn-sm cr-btn-primary eu-btn-nowrap',
+    className: 'cr-btn cr-btn-sm eu-btn-nowrap',
     id: 'euOpenMissionsBtn'
   }, `Missions (${completedCount}/${getAllMissions().length})`);
   missionsBtn.addEventListener('click', () => openMissionsDrawer({ opener: missionsBtn }));
@@ -342,20 +616,14 @@ function renderGuidanceStrip() {
     type: 'button',
     className: 'cr-btn cr-btn-sm eu-btn-nowrap',
     id: 'euOpenGlossaryBtn'
-  }, 'Glossary');
+  }, `Glossary (${getAllConcepts().length})`);
   glossaryBtn.addEventListener('click', () => openGlossaryDrawer({ opener: glossaryBtn }));
 
-  const exitBtn = mk('button', {
-    type: 'button',
-    className: 'cr-btn cr-btn-sm eu-btn-nowrap',
-    id: 'euExitLearnBtn',
-    title: 'Return to clean technical Explore mode (keeps your current state)'
-  }, 'Explore');
-  exitBtn.addEventListener('click', () => learnStore.setLearnMode(false));
+  const levelObj = EXPLAIN_LEVELS.find((l) => l.level === level) || EXPLAIN_LEVELS[0];
+  const note = mk('span', { className: 'eu-comp-note' }, `L${levelObj.level} ${levelObj.label} · Offline ready`);
+  foot.append(missionsBtn, glossaryBtn, note);
 
-  actions.append(missionsBtn, glossaryBtn, exitBtn);
-  inner.append(copy, actions);
-  guidanceBarEl.append(inner);
+  guidanceBarEl.append(head, tabRow, body, foot);
 }
 
 // ---------- Universal Explain Triggers ----------
@@ -982,6 +1250,29 @@ export function notifyLearnAction(actionEvent, _meta = {}) {
   }
 }
 
+export function getLastTeachingMoment() {
+  return lastTeachingMoment;
+}
+
+export function reportLearnInteraction(eventType, detail = {}) {
+  const evt = String(eventType || 'init');
+  lastEventName = evt;
+  lastEventDetail = detail && typeof detail === 'object' ? detail : {};
+  challengeOverrideId = null;
+  challengeFeedback = null;
+  notifyLearnAction(evt, lastEventDetail);
+
+  if (DEBOUNCED_EVENTS.has(evt)) {
+    if (interactionDebounceTimer) clearTimeout(interactionDebounceTimer);
+    interactionDebounceTimer = setTimeout(() => {
+      interactionDebounceTimer = null;
+      refreshLearnContext();
+    }, 120);
+    return;
+  }
+  refreshLearnContext();
+}
+
 export function refreshLearnContext() {
   renderGuidanceStrip();
   if (drawerEl?.open && drawerTab === 'explain') {
@@ -989,39 +1280,69 @@ export function refreshLearnContext() {
   }
 }
 
+function addManagedListener(node, event, handler, opts) {
+  if (!node?.addEventListener) return;
+  node.addEventListener(event, handler, opts);
+  BOUND_LISTENER_CLEANUPS.push(() => {
+    try { node.removeEventListener?.(event, handler, opts); } catch {}
+  });
+}
+
 function bindPassiveDomActions() {
   if (typeof document === 'undefined') return;
   const canvasHost = document.getElementById?.('canvasHost');
-  if (canvasHost?.addEventListener) {
-    canvasHost.addEventListener('pointerdown', () => notifyLearnAction('canvas-interacted'), { passive: true });
-  }
+  addManagedListener(canvasHost, 'pointerdown', () => notifyLearnAction('canvas-interacted'), { passive: true });
   const catBox = document.getElementById?.('categoryToggles');
-  if (catBox?.addEventListener) {
-    catBox.addEventListener('change', () => notifyLearnAction('category-toggled'));
-    catBox.addEventListener('click', () => notifyLearnAction('category-toggled'));
-  }
+  addManagedListener(catBox, 'change', () => notifyLearnAction('category-toggled'));
+  addManagedListener(catBox, 'click', () => notifyLearnAction('category-toggled'));
   for (const id of ['catsAllBtn', 'catsNoneBtn']) {
-    document.getElementById?.(id)?.addEventListener?.('click', () => notifyLearnAction('category-toggled'));
+    addManagedListener(document.getElementById?.(id), 'click', () => notifyLearnAction('category-toggled'));
   }
-  document.getElementById?.('toggleShells')?.addEventListener?.('change', () => notifyLearnAction('shells-toggled'));
-  document.getElementById?.('orbitModeGroup')?.addEventListener?.('click', (e) => {
+  addManagedListener(document.getElementById?.('toggleShells'), 'change', () => notifyLearnAction('shells-toggled'));
+  addManagedListener(document.getElementById?.('orbitModeGroup'), 'click', (e) => {
     if (e.target?.closest?.('button[data-orbit-mode]')) notifyLearnAction('orbit-mode-changed');
   });
-  document.getElementById?.('focusObjBtn')?.addEventListener?.('click', () => notifyLearnAction('inspect-3d'));
+  addManagedListener(document.getElementById?.('focusObjBtn'), 'click', () => notifyLearnAction('inspect-3d'));
   document.querySelectorAll?.('[data-alt-mode]')?.forEach((btn) => {
-    btn.addEventListener?.('click', () => notifyLearnAction('alt-mode-toggled'));
+    addManagedListener(btn, 'click', () => notifyLearnAction('alt-mode-toggled'));
   });
-  document.getElementById?.('socViewAllBtn')?.addEventListener?.('click', () => notifyLearnAction('socrates-opened'));
-  document.getElementById?.('dvRange')?.addEventListener?.('input', () => notifyLearnAction('dv-changed'));
-  document.getElementById?.('dvDir')?.addEventListener?.('change', () => notifyLearnAction('dir-changed'));
-  document.getElementById?.('runManeuverBtn')?.addEventListener?.('click', () => notifyLearnAction('maneuver-run'));
+  addManagedListener(document.getElementById?.('socViewAllBtn'), 'click', () => notifyLearnAction('socrates-opened'));
+  addManagedListener(document.getElementById?.('dvRange'), 'input', () => notifyLearnAction('dv-changed'));
+  addManagedListener(document.getElementById?.('dvDir'), 'change', () => notifyLearnAction('dir-changed'));
+  addManagedListener(document.getElementById?.('runManeuverBtn'), 'click', () => notifyLearnAction('maneuver-run'));
   for (const id of ['susPmdRule', 'susCadence', 'susFrag', 'susAdr']) {
-    document.getElementById?.(id)?.addEventListener?.('input', () => notifyLearnAction('scenario-adjusted'));
-    document.getElementById?.(id)?.addEventListener?.('change', () => notifyLearnAction('scenario-adjusted'));
+    addManagedListener(document.getElementById?.(id), 'input', () => notifyLearnAction('scenario-adjusted'));
+    addManagedListener(document.getElementById?.(id), 'change', () => notifyLearnAction('scenario-adjusted'));
   }
   document.querySelectorAll?.('[data-sus-preset]')?.forEach((b) => {
-    b.addEventListener?.('click', () => notifyLearnAction('scenario-adjusted'));
+    addManagedListener(b, 'click', () => notifyLearnAction('scenario-adjusted'));
   });
+}
+
+export function cleanupExploreAndUnderstand() {
+  if (interactionDebounceTimer) {
+    clearTimeout(interactionDebounceTimer);
+    interactionDebounceTimer = null;
+  }
+  clearPulseHighlight();
+  clearMissionHighlight();
+  if (pendingAiTriggerObserver) {
+    try { pendingAiTriggerObserver.disconnect(); } catch {}
+    pendingAiTriggerObserver = null;
+  }
+  if (unsubscribeStore) {
+    try { unsubscribeStore(); } catch {}
+    unsubscribeStore = null;
+  }
+  if (keydownHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('keydown', keydownHandler);
+    keydownHandler = null;
+  }
+  while (BOUND_LISTENER_CLEANUPS.length) {
+    const fn = BOUND_LISTENER_CLEANUPS.pop();
+    try { fn(); } catch {}
+  }
+  initialized = false;
 }
 
 export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext = null } = {}) {
@@ -1034,6 +1355,10 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
     return;
   }
   initialized = true;
+  lastEventName = 'init';
+  lastEventDetail = {};
+  challengeOverrideId = null;
+  challengeFeedback = null;
 
   applyRootModeAttribute(learnStore.isLearnMode());
   mountTopbarToggle();
@@ -1042,7 +1367,7 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
   mountMissionCard();
   bindPassiveDomActions();
 
-  learnStore.subscribe((snap) => {
+  unsubscribeStore = learnStore.subscribe((snap) => {
     applyRootModeAttribute(snap.learnEnabled);
     if (modeToggleBtn) {
       modeToggleBtn.setAttribute('aria-pressed', String(snap.learnEnabled));
@@ -1058,13 +1383,14 @@ export function initExploreAndUnderstand({ module = 'visualiser', getLiveContext
 
   // Accessible keyboard shortcut: Alt+L toggles Learn mode
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('keydown', (e) => {
+    keydownHandler = (e) => {
       if (e.altKey && (e.key === 'l' || e.key === 'L')) {
         const tag = e.target?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         e.preventDefault();
         learnStore.toggleLearnMode();
       }
-    });
+    };
+    document.addEventListener('keydown', keydownHandler);
   }
 }
